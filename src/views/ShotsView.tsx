@@ -934,6 +934,39 @@ function ShotInspector({
     toast(`已从本镜摘掉「${asset.name}」`);
   };
 
+  /** 从电脑选图直接加进本镜：先建成资产（一张图一个资产），再补进参考图清单 */
+  const matInput = useRef<HTMLInputElement | null>(null);
+  const [matBusy, setMatBusy] = useState(false);
+  const guessType = (fileName: string): Asset["type"] => {
+    if (/角色|人物|主角|配角|C0?\d|CHAR/i.test(fileName)) return "character";
+    if (/道具|物件|PROP/i.test(fileName)) return "prop";
+    return "scene";
+  };
+  const pickMaterials = async (files: FileList | null) => {
+    if (!files || !files.length) return;
+    setMatBusy(true);
+    try {
+      let last: Asset | null = null;
+      for (const file of Array.from(files)) {
+        const form = new FormData();
+        form.append("name", file.name.replace(/\.[^.]+$/, ""));
+        form.append("type", guessType(file.name));
+        form.append("label", "本镜导入");
+        form.append("file", file);
+        const created = await api.addAsset(project.id, form);
+        last = created.asset;
+      }
+      await onRefresh();
+      if (last) addMaterial(last);
+      toast(`已导入 ${files.length} 个素材并加进本镜`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setMatBusy(false);
+      if (matInput.current) matInput.current.value = "";
+    }
+  };
+
   const atRegexp = (a: Asset) =>
     new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
   const usedPictures = new Set([...source.matchAll(/<Picture\s*(\d+)>/g)].map((m) => Number(m[1])));
@@ -1288,9 +1321,9 @@ function ShotInspector({
           <span className="label">{materials.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
           <select
             className="select"
-            style={{ width: 112, height: 26, padding: "0 7px" }}
+            style={{ width: 108, height: 26, padding: "0 7px" }}
             value=""
-            title="把资产加进这个镜头（补进参考图清单并插入 <Picture N>）"
+            title="把已有资产加进这个镜头（补进参考图清单并插入 <Picture N>）"
             onChange={(e) => {
               const hit = assets.find((a) => a.id === e.target.value);
               if (hit) addMaterial(hit);
@@ -1306,6 +1339,22 @@ function ShotInspector({
                 </option>
               ))}
           </select>
+          <button
+            className="btn ghost sm"
+            title="从电脑里选图片/视频加进本镜（会同时存进资产库）"
+            disabled={matBusy}
+            onClick={() => matInput.current?.click()}
+          >
+            {matBusy ? "导入中…" : "从电脑选"}
+          </button>
+          <input
+            ref={matInput}
+            type="file"
+            multiple
+            accept="image/*,video/*"
+            style={{ display: "none" }}
+            onChange={(e) => void pickMaterials(e.target.files)}
+          />
         </div>
         <div className="mat-grid">
           {materials.map(({ asset, role }) => {
