@@ -1,3 +1,4 @@
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -548,6 +549,66 @@ function Stage({
   );
 }
 
+/* ---- 提示词六面框架 ---- */
+const FIELD_KEYS = ["subject", "scene", "framing", "movement", "light", "style"] as const;
+type FieldKey = (typeof FIELD_KEYS)[number];
+const FIELD_META: Record<FieldKey, { label: string; hint: string; ph: string }> = {
+  subject: {
+    label: "主体与动作",
+    hint: "谁在里面、多大年纪、穿什么、在做什么。动作要写起点和终点，不写「忧郁」这种拍不出来的词。",
+    ph: "@书生阿青 撑一把破油纸伞独自行走，抬脚踩过水洼"
+  },
+  scene: {
+    label: "场景与环境",
+    hint: "在哪、空间关系、材质与天气。光从哪里来留给「光线」那格。",
+    ph: "雨夜的青石长巷，两侧斑驳白墙，屋檐不断滴水"
+  },
+  framing: {
+    label: "景别与机位",
+    hint: "拍多近、从哪个高度看。3D 台回传的机位语言也落到这格。",
+    ph: "中景，机位与胸平齐，正面偏右 15°"
+  },
+  movement: {
+    label: "运镜",
+    hint: "机器怎么动、多快、停在哪；静止也要写明。",
+    ph: "镜头从巷口缓慢推进到近景，末尾停在水洼倒影上"
+  },
+  light: {
+    label: "光线与色彩",
+    hint: "主光方向、色温、反差、色调。写真源，不写「氛围感」。",
+    ph: "冷蓝夜色为主，屋檐下一盏暖黄灯笼作点缀，暗部保留细节"
+  },
+  style: {
+    label: "风格与质感",
+    hint: "胶片颗粒、写实度、焦段、回避项。",
+    ph: "35mm 电影镜头，轻微胶片颗粒，写实不做塑料感，画面内不出现文字"
+  }
+};
+type FieldsDraft = Record<FieldKey, string>;
+const EMPTY_FIELDS: FieldsDraft = { subject: "", scene: "", framing: "", movement: "", light: "", style: "" };
+
+/** 老镜头只有整段 prompt：先整段放进「主体与动作」，等用户自己剪开 */
+function draftOf(shot: Shot): FieldsDraft {
+  const f = shot.fields;
+  if (f) {
+    return {
+      subject: f.subject || "",
+      scene: f.scene || "",
+      framing: f.framing || "",
+      movement: f.movement || "",
+      light: f.light || "",
+      style: f.style || ""
+    };
+  }
+  return { ...EMPTY_FIELDS, subject: String(shot.prompt || "").trim() };
+}
+
+/** 六面拼回一条提示词（投递给 ComfyUI 的就是它） */
+function composeFields(draft: FieldsDraft) {
+  const parts = FIELD_KEYS.map((k) => draft[k].trim().replace(/[。，,；;、\s]+$/, "")).filter(Boolean);
+  return parts.length ? `${parts.join("。")}。` : "";
+}
+
 function ShotInspector({
   project,
   shot,
@@ -563,26 +624,30 @@ function ShotInspector({
   setSelection: (s: Selection) => void;
   chapterId: string;
 }) {
+  const [mode, setMode] = useState<"fields" | "free">("fields");
+  const [draft, setDraft] = useState<FieldsDraft>(() => draftOf(shot));
   const [text, setText] = useState(shot.prompt);
-  const [showExpanded, setShowExpanded] = useState(true);
+  const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
-  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const [activeKey, setActiveKey] = useState<FieldKey | "free">("subject");
+  const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
 
   useEffect(() => {
+    setDraft(draftOf(shot));
     setText(shot.prompt);
     setMention(null);
+    setActiveKey("subject");
   }, [shot.id]);
 
-  // 停止输入 600ms 落盘
-  useEffect(() => {
-    if (text === shot.prompt) return;
+  const composed = composeFields(draft);
+  const source = mode === "fields" ? composed : text;
+
+  /** 停手 600ms 才落盘 */
+  const later = (fn: () => Promise<unknown>) => {
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      void api.patchShot(project.id, shot.id, { prompt: text }).catch(toastError);
-    }, 600);
-    return () => window.clearTimeout(timer.current);
-  }, [text]);
+    timer.current = window.setTimeout(() => void fn().catch(toastError), 600);
+  };
 
   const assets = project.assets;
   const candidates = useMemo(() => {
@@ -591,25 +656,42 @@ function ShotInspector({
     return assets.filter((a) => !q || a.name.toLowerCase().includes(q) || a.type.toLowerCase().includes(q)).slice(0, 8);
   }, [mention, assets]);
 
-  const onInput = (value: string, caret: number) => {
-    setText(value);
-    const before = value.slice(0, caret);
-    const m = /@([\u4e00-\u9fa5A-Za-z0-9_\-]*)$/.exec(before);
+  const onEdit = (key: FieldKey | "free", value: string, caret: number) => {
+    setActiveKey(key);
+    if (key === "free") {
+      setText(value);
+      later(() => api.patchShot(project.id, shot.id, { prompt: value, fields: null }));
+    } else {
+      const next = { ...draft, [key]: value };
+      setDraft(next);
+      later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
+    }
+    const m = /@([\u4e00-\u9fa5A-Za-z0-9_\-]*)$/.exec(value.slice(0, caret));
     if (m) setMention({ query: m[1], start: caret - m[0].length, index: 0 });
     else setMention(null);
   };
 
   const insertMention = (asset: Asset) => {
     if (!mention) return;
-    const area = areaRef.current;
-    const caret = area?.selectionStart ?? text.length;
-    const next = text.slice(0, mention.start) + `@${asset.name} ` + text.slice(caret);
-    setText(next);
+    const key = activeKey;
+    const el = boxes.current[key];
+    const current = key === "free" ? text : draft[key];
+    const caret = el?.selectionStart ?? current.length;
+    const next = current.slice(0, mention.start) + `@${asset.name} ` + current.slice(caret);
     setMention(null);
+    if (key === "free") {
+      setText(next);
+      later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: null }));
+    } else {
+      const nextDraft = { ...draft, [key]: next };
+      setDraft(nextDraft);
+      later(() => api.patchShot(project.id, shot.id, { fields: nextDraft, prompt: composeFields(nextDraft) }));
+    }
     requestAnimationFrame(() => {
-      area?.focus();
+      const target = boxes.current[key];
+      target?.focus();
       const pos = mention.start + asset.name.length + 2;
-      area?.setSelectionRange(pos, pos);
+      target?.setSelectionRange(pos, pos);
     });
   };
 
@@ -622,8 +704,47 @@ function ShotInspector({
     }
   };
 
-  const expanded = expandPrompt(project, text);
-  const referenced = assets.filter((a) => new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text));
+  const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (!mention) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      setMention({ ...mention, index: (mention.index + dir + candidates.length) % Math.max(candidates.length, 1) });
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      if (candidates[mention.index]) {
+        e.preventDefault();
+        insertMention(candidates[mention.index]);
+      }
+    } else if (e.key === "Escape") {
+      setMention(null);
+    }
+  };
+
+  const renderMention = () => (
+    <div className="mention-pop">
+      <div className="mp-head">引用资产（↑↓ 选择，Enter 插入）</div>
+      {candidates.map((a, i) => {
+        const cover = a.variants.find((v) => v.id === a.cover) || a.variants[0];
+        return (
+          <div
+            key={a.id}
+            className={`mention-item${i === mention!.index ? " on" : ""}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              insertMention(a);
+            }}
+          >
+            {cover?.url ? <img className="thumb" src={cover.url} alt="" /> : <span className="thumb" />}
+            <span className="nm">@{a.name}</span>
+            <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const expanded = expandPrompt(project, source);
+  const referenced = assets.filter((a) => new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(source));
 
   return (
     <div className="inspector">
@@ -674,61 +795,70 @@ function ShotInspector({
       </div>
 
       <div className="insp-section grow">
-        <div className="prompt-wrap">
-          <textarea
-            ref={areaRef}
-            className="prompt-area"
-            value={text}
-            placeholder="画面：… 人物：@角色名 动作：… 镜头：… 光线：… 声音：…"
-            onChange={(e) => onInput(e.target.value, e.target.selectionStart ?? 0)}
-            onKeyDown={(e) => {
-              if (!mention) return;
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                const dir = e.key === "ArrowDown" ? 1 : -1;
-                setMention({ ...mention, index: (mention.index + dir + candidates.length) % Math.max(candidates.length, 1) });
-              } else if (e.key === "Enter" || e.key === "Tab") {
-                if (candidates[mention.index]) {
-                  e.preventDefault();
-                  insertMention(candidates[mention.index]);
-                }
-              } else if (e.key === "Escape") {
-                setMention(null);
-              }
-            }}
-            onBlur={() => window.setTimeout(() => setMention(null), 160)}
-          />
-          {mention && candidates.length > 0 && (
-            <div className="mention-pop">
-              <div className="mp-head">引用资产（↑↓ 选择，Enter 插入）</div>
-              {candidates.map((a, i) => {
-                const cover = a.variants.find((v) => v.id === a.cover) || a.variants[0];
-                return (
-                  <div
-                    key={a.id}
-                    className={`mention-item${i === mention.index ? " on" : ""}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      insertMention(a);
-                    }}
-                  >
-                    {cover?.url ? <img className="thumb" src={cover.url} alt="" /> : <span className="thumb" />}
-                    <span className="nm">@{a.name}</span>
-                    <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+        <div className="row" style={{ marginBottom: 8 }}>
+          <button className={`btn sm ${mode === "fields" ? "primary" : "ghost"}`} onClick={() => setMode("fields")}>
+            六面拆开
+          </button>
+          <button className={`btn sm ${mode === "free" ? "primary" : "ghost"}`} onClick={() => setMode("free")}>
+            自由文本
+          </button>
+          <div className="spacer" />
+          <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
+            {source.length} 字 → 投递 {expanded.length} 字
+          </span>
         </div>
+
+        {mode === "fields" ? (
+          <div className="field-grid">
+            {FIELD_KEYS.map((key) => (
+              <div className="field-row" key={key}>
+                <div className="fr-head">
+                  <label>{FIELD_META[key].label}</label>
+                  <span className="fr-hint" title={FIELD_META[key].hint}>
+                    {FIELD_META[key].hint}
+                  </span>
+                </div>
+                <div className="prompt-wrap">
+                  <textarea
+                    ref={(el) => {
+                      boxes.current[key] = el;
+                    }}
+                    className={`field-area${draft[key].trim() ? "" : " empty"}`}
+                    rows={2}
+                    value={draft[key]}
+                    placeholder={FIELD_META[key].ph}
+                    onFocus={() => setActiveKey(key)}
+                    onChange={(e) => onEdit(key, e.target.value, e.target.selectionStart ?? 0)}
+                    onKeyDown={onFieldKeyDown}
+                    onBlur={() => window.setTimeout(() => setMention(null), 160)}
+                  />
+                  {activeKey === key && mention && candidates.length > 0 && renderMention()}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="prompt-wrap">
+            <textarea
+              ref={(el) => {
+                boxes.current.free = el;
+              }}
+              className="prompt-area"
+              value={text}
+              placeholder="整段写：画面：… 人物：@角色名 动作：… 镜头：… 光线：… 声音：…"
+              onFocus={() => setActiveKey("free")}
+              onChange={(e) => onEdit("free", e.target.value, e.target.selectionStart ?? 0)}
+              onKeyDown={onFieldKeyDown}
+              onBlur={() => window.setTimeout(() => setMention(null), 160)}
+            />
+            {activeKey === "free" && mention && candidates.length > 0 && renderMention()}
+          </div>
+        )}
 
         <div className="row" style={{ marginTop: 8 }}>
           <button className="btn ghost sm" onClick={() => setShowExpanded((v) => !v)}>
-            {showExpanded ? "收起展开预览" : "展开预览"}
+            {showExpanded ? "收起合并预览" : "看合并后的提示词"}
           </button>
-          <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
-            {text.length} 字 → 投递 {expanded.length} 字
-          </span>
           <div className="spacer" />
           {referenced.map((a) => (
             <span key={a.id} className="tag accent">
@@ -800,9 +930,26 @@ function ShotInspector({
             <button
               className="btn ghost sm"
               onClick={() => {
-                const line = shot.from3d?.cameraText ? `\n镜头：${shot.from3d.cameraText}` : "";
-                setText((prev) => (prev.includes("镜头：") ? prev : prev + line));
-                toast("已追加到提示词");
+                const line = shot.from3d?.cameraText || "";
+                if (!line) return;
+                if (mode === "free") {
+                  if (text.includes("镜头：")) {
+                    toast("已经追加过了");
+                    return;
+                  }
+                  const next = `${text}\n镜头：${line}`.trim();
+                  setText(next);
+                  later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: null }));
+                } else {
+                  if (draft.framing.includes("镜头：")) {
+                    toast("已经追加过了");
+                    return;
+                  }
+                  const next = { ...draft, framing: draft.framing.trim() ? `${draft.framing.trim()}；${line}` : line };
+                  setDraft(next);
+                  later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
+                }
+                toast("已追加到「景别与机位」");
               }}
             >
               把机位语言追加到提示词

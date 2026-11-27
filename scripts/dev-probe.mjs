@@ -64,13 +64,17 @@ ws.addEventListener("message", (ev) => {
 });
 
 await sleep(6000);
-const clickExpr = process.env.PROBE_CLICK;
-if (clickExpr) {
+const clickFile = process.env.PROBE_CLICK_FILE;
+const clickExpr = clickFile
+  ? (await import("node:fs/promises")).readFile(clickFile, "utf8")
+  : null;
+const clickCode = clickFile ? await clickExpr : process.env.PROBE_CLICK;
+if (clickCode) {
   ws.send(
     JSON.stringify({
       id: ++id,
       method: "Runtime.evaluate",
-      params: { expression: clickExpr, returnByValue: true }
+      params: { expression: clickCode, returnByValue: true, awaitPromise: true }
     })
   );
   await sleep(2500);

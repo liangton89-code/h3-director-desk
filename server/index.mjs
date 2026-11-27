@@ -172,7 +172,7 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
   const found = store.findShot(project, req.params.sid);
   if (!found) throw store.httpError(404, "镜头不存在");
   const body = req.body || {};
-  const allow = ["title", "prompt", "aspect", "length", "firstFrame", "from3d", "preview", "final", "no"];
+  const allow = ["title", "prompt", "fields", "aspect", "length", "firstFrame", "from3d", "preview", "final", "no"];
   for (const key of allow) {
     if (body[key] !== undefined) found.shot[key] = body[key];
   }

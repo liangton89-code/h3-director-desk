@@ -42,11 +42,21 @@ export interface From3D {
   at: string;
 }
 
+export interface ShotFields {
+  subject: string;
+  scene: string;
+  framing: string;
+  movement: string;
+  light: string;
+  style: string;
+}
+
 export interface Shot {
   id: string;
   no: number;
   title: string;
   prompt: string;
+  fields?: ShotFields | null;
   aspect: Aspect | null;
   length: number;
   firstFrame: null | { type: "asset"; assetId: string; variantId?: string } | { type: "file"; file: string };
