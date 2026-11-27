@@ -39,6 +39,9 @@ export const api = {
   importScript: (pid: string, text: string) =>
     request<{ project: Project; added: { chapters: number; shots: number } }>(`/api/projects/${pid}/import-script`, json({ text })),
 
+  reorder: (pid: string, layout: { chapterId: string; shotIds: string[] }[]) =>
+    request<{ project: Project }>(`/api/projects/${pid}/reorder`, json({ layout })),
+
   addShot: (pid: string, cid: string, title?: string) => request<{ shot: Shot }>(`/api/projects/${pid}/chapters/${cid}/shots`, json({ title })),
   patchShot: (pid: string, sid: string, body: Partial<Shot>) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}`, { ...json(body), method: "PATCH" }),
@@ -60,10 +63,16 @@ export const api = {
 
   listWorkflows: () => request<{ workflows: WorkflowInfo[] }>("/api/workflows"),
   getWorkflow: (key: string) =>
-    request<{ workflow: WorkflowInfo & { sheet?: Record<string, string>; loadImages?: string[] } }>(`/api/workflows/${key}`),
+    request<{
+      workflow: WorkflowInfo & {
+        sheet?: Record<string, string>;
+        loadImages?: string[];
+        candidates?: { path: string; node: string; field: string; cls: string; value: unknown }[];
+      };
+    }>(`/api/workflows/${key}`),
   importWorkflow: (form: FormData) => request<{ workflow: WorkflowInfo }>("/api/workflows", { method: "POST", body: form }),
-  patchWorkflow: (key: string, body: { name?: string; note?: string }) =>
-    request<{ workflow: WorkflowInfo }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
+  patchWorkflow: (key: string, body: { name?: string; note?: string; map?: Record<string, { node: string; field: string }> }) =>
+    request<{ meta: unknown }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
 
   previewShot: (pid: string, sid: string) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST" }),
   produceShot: (pid: string, sid: string, body: { workflowKey?: string; params?: Record<string, unknown> }) =>

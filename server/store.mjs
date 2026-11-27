@@ -36,7 +36,9 @@ export function projectDir(id) {
 
 export async function readJson(file, fallback = null) {
   try {
-    return JSON.parse(await fsp.readFile(file, "utf8"));
+    // PowerShell / 记事本另存会带 BOM，JSON.parse 见到 \uFEFF 直接炸，这里统一剥掉
+    const text = (await fsp.readFile(file, "utf8")).replace(/^\uFEFF/, "");
+    return JSON.parse(text);
   } catch {
     return fallback;
   }

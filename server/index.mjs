@@ -102,6 +102,43 @@ app.delete("/api/projects/:id/chapters/:cid", wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// 重排：前端把整棵树按新顺序交回来（章序 + 每章镜头序，可跨章移动）
+app.post("/api/projects/:id/reorder", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const layout = Array.isArray(req.body?.layout) ? req.body.layout : null;
+  if (!layout) throw store.httpError(400, "缺少 layout");
+  const pool = new Map();
+  for (const ch of project.chapters) for (const s of ch.shots) pool.set(s.id, s);
+  const used = new Set();
+  const chapters = [];
+  for (const item of layout) {
+    const ch = project.chapters.find((c) => c.id === item?.chapterId);
+    if (!ch || chapters.includes(ch)) continue;
+    chapters.push(ch);
+    const picked = [];
+    for (const sid of item.shotIds || []) {
+      const s = pool.get(sid);
+      if (!s || used.has(sid)) continue;
+      used.add(sid);
+      picked.push(s);
+    }
+    // 布局里没提到的本章镜头，按原顺序补在后面，不丢
+    for (const s of ch.shots) {
+      if (!used.has(s.id)) {
+        used.add(s.id);
+        picked.push(s);
+      }
+    }
+    ch.shots = picked;
+  }
+  // 布局里没提到的章，保持原顺序接在后面
+  for (const ch of project.chapters) if (!chapters.includes(ch)) chapters.push(ch);
+  project.chapters = chapters;
+  for (const ch of project.chapters) ch.shots.forEach((s, i) => (s.no = i + 1));
+  await store.saveProject(project);
+  res.json({ ok: true, project });
+}));
+
 function makeShot(index) {
   return {
     id: store.newId("shot"),
@@ -400,7 +437,8 @@ app.get("/api/workflows/:key", wrap(async (req, res) => {
       meta: wf.meta,
       nodes: Object.keys(wf.api).length,
       sheet,
-      loadImages
+      loadImages,
+      candidates: workflows.listCandidates(wf.api)
     }
   });
 }));

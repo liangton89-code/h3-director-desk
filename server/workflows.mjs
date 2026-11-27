@@ -42,6 +42,22 @@ function promptScore(node) {
   return score;
 }
 
+function deepFind(nodes, key, want) {
+  // 先浅层（node.inputs[key]），再往下钻 2 层，兼容序列/分段节点把参数包在子对象里的情况
+  const shallow = nodes.find(({ node }) => want(node.inputs?.[key]));
+  if (shallow) return { node: shallow.id, field: key };
+  for (const { id, node } of nodes) {
+    for (const [k, v] of Object.entries(node.inputs || {})) {
+      if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+      for (const [k2, v2] of Object.entries(v)) {
+        if (!want(v2)) continue;
+        if (k2 === key || new RegExp(`(^|_)${key}$`, "i").test(k2)) return { node: id, field: `${k}.${k2}` };
+      }
+    }
+  }
+  return null;
+}
+
 export function detectMap(api) {
   const map = {};
   const nodes = Object.entries(api).map(([id, node]) => ({ id, node, cls: String(node.class_type || "") }));
@@ -55,12 +71,14 @@ export function detectMap(api) {
   }
 
   for (const id of ["width", "height", "length"]) {
-    const hit = nodes.find(({ node }) => typeof node.inputs?.[id] === "number");
-    if (hit) map[id] = { node: hit.id, field: id };
+    const hit = deepFind(nodes, id, (v) => typeof v === "number" && v > 0);
+    if (hit) map[id] = hit;
   }
 
-  const stepsHit = nodes.find(({ node }) => typeof node.inputs?.steps === "number");
-  if (stepsHit) map.steps = { node: stepsHit.id, field: "steps" };
+  const stepsHit =
+    deepFind(nodes, "steps", (v) => typeof v === "number" && v > 0 && v <= 200) ||
+    deepFind(nodes, "sampling_steps", (v) => typeof v === "number" && v > 0 && v <= 200);
+  if (stepsHit) map.steps = stepsHit;
 
   const imageHit = nodes.find(
     ({ cls, node }) => /^LoadImage$/i.test(cls) && typeof node.inputs?.image === "string"
@@ -72,6 +90,19 @@ export function detectMap(api) {
 
   return map;
 }
+
+/** 给「参数绑定」面板用的候选字段清单：节点 id + 可直接写的浅层字段。 */
+export function listCandidates(api) {
+  const out = [];
+  for (const [id, node] of Object.entries(api)) {
+    for (const [field, value] of Object.entries(node.inputs || {})) {
+      if (value && typeof value === "object") continue;
+      out.push({ path: `${id}.${field}`, node: id, field, cls: String(node.class_type || ""), value });
+    }
+  }
+  return out;
+}
+
 
 const BUILTIN_NAMES = {
   "pi-h3-dwd-4step": "pi-H3 四步预览",
@@ -127,12 +158,15 @@ export async function listWorkflows() {
 
 export async function loadWorkflow(key) {
   if (!/^[\w.\-\u4e00-\u9fa5]+$/.test(String(key || ""))) throw httpError(400, "非法工作流 key");
+  const override = (await readJson(path.join(IMPORTED_WF_DIR, `${key}.meta.json`))) || {};
   for (const dir of [IMPORTED_WF_DIR, BUILTIN_WF_DIR]) {
     const file = path.join(dir, `${key}.json`);
     const api = await readJson(file);
     if (!api) continue;
-    const meta = (await readJson(path.join(dir, `${key}.meta.json`))) || {};
-    return { key, api: normalizeApiWorkflow(api), map: meta.map || detectMap(normalizeApiWorkflow(api)), meta };
+    const own = (await readJson(path.join(dir, `${key}.meta.json`))) || {};
+    const meta = { ...own, ...override };
+    const normalized = normalizeApiWorkflow(api);
+    return { key, api: normalized, map: meta.map || detectMap(normalized), meta };
   }
   throw httpError(404, `工作流 ${key} 不存在`);
 }
@@ -153,10 +187,22 @@ export async function importWorkflow(rawJson, fileName) {
 }
 
 export async function saveWorkflowMeta(key, meta) {
+  // meta 一律写进 data/workflows：内置工作流也能改参数绑定，且不弄脏仓库
   const file = path.join(IMPORTED_WF_DIR, `${key}.meta.json`);
   const current = (await readJson(file)) || {};
   await writeJson(file, { ...current, ...meta });
   return { ...current, ...meta };
+}
+
+function writeField(inputs, field, value) {
+  const parts = String(field).split(".");
+  let target = inputs;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    if (!target[key] || typeof target[key] !== "object") target[key] = {};
+    target = target[key];
+  }
+  target[parts[parts.length - 1]] = value;
 }
 
 /** 按映射把参数写进工作流副本；同时保留上游已有的其它字段。 */
@@ -170,7 +216,7 @@ export function applyParams(api, map, params) {
     const node = clone[slot.node];
     if (!node) continue;
     node.inputs = node.inputs || {};
-    node.inputs[slot.field] = value;
+    writeField(node.inputs, slot.field, value);
     applied.push(field);
   }
   for (const [nodeId, patch] of Object.entries(params?.extra || {})) {

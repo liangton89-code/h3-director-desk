@@ -40,6 +40,9 @@ export function ShotsView({
   const [importing, setImporting] = useState(false);
   const [script, setScript] = useState("");
   const [busy, setBusy] = useState(false);
+  // 拖拽重排：拖的是谁、当前落在哪
+  const [drag, setDrag] = useState<{ kind: "chapter" | "shot"; id: string; chapterId: string } | null>(null);
+  const [dropAt, setDropAt] = useState<{ kind: "chapter" | "shot"; id: string } | null>(null);
 
   const chapter = project.chapters.find((c) => c.id === selection.chapterId) || project.chapters[0] || null;
   const shot = chapter?.shots.find((s) => s.id === selection.shotId) || chapter?.shots[0] || null;
@@ -82,6 +85,53 @@ export function ShotsView({
     } catch (error) {
       toastError(error);
     }
+  };
+
+  // 拖拽落点 → 生成新布局 → 交回服务端重排
+  const applyLayout = async (mutate: (layout: { chapterId: string; shotIds: string[] }[]) => void) => {
+    const layout = project.chapters.map((c) => ({ chapterId: c.id, shotIds: c.shots.map((s) => s.id) }));
+    mutate(layout);
+    try {
+      const data = await api.reorder(project.id, layout);
+      setProject(data.project);
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const dropOnChapter = (targetChapterId: string) => {
+    if (!drag) return;
+    if (drag.kind === "chapter") {
+      if (drag.id === targetChapterId) return;
+      void applyLayout((layout) => {
+        const from = layout.findIndex((c) => c.chapterId === drag.id);
+        const to = layout.findIndex((c) => c.chapterId === targetChapterId);
+        if (from < 0 || to < 0) return;
+        const [moved] = layout.splice(from, 1);
+        layout.splice(to, 0, moved);
+      });
+    } else {
+      void applyLayout((layout) => {
+        for (const c of layout) c.shotIds = c.shotIds.filter((id) => id !== drag.id);
+        const target = layout.find((c) => c.chapterId === targetChapterId);
+        target?.shotIds.push(drag.id);
+      });
+    }
+    setDrag(null);
+    setDropAt(null);
+  };
+
+  const dropOnShot = (targetShotId: string, targetChapterId: string) => {
+    if (!drag || drag.kind !== "shot" || drag.id === targetShotId) return;
+    void applyLayout((layout) => {
+      for (const c of layout) c.shotIds = c.shotIds.filter((id) => id !== drag.id);
+      const target = layout.find((c) => c.chapterId === targetChapterId);
+      if (!target) return;
+      const at = target.shotIds.indexOf(targetShotId);
+      target.shotIds.splice(at < 0 ? target.shotIds.length : at, 0, drag.id);
+    });
+    setDrag(null);
+    setDropAt(null);
   };
 
   const doImport = async () => {
@@ -134,7 +184,26 @@ export function ShotsView({
               return (
                 <div className="chapter" key={c.id}>
                   <div
-                    className={`chapter-head${open ? " open" : ""}`}
+                    className={`chapter-head${open ? " open" : ""}${dropAt?.kind === "chapter" && dropAt.id === c.id ? " drop-before" : ""}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = "move";
+                      setDrag({ kind: "chapter", id: c.id, chapterId: c.id });
+                    }}
+                    onDragEnd={() => {
+                      setDrag(null);
+                      setDropAt(null);
+                    }}
+                    onDragOver={(e) => {
+                      if (!drag) return;
+                      e.preventDefault();
+                      setDropAt({ kind: "chapter", id: c.id });
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dropOnChapter(c.id);
+                    }}
                     onClick={() => setOpenChapters((prev) => ({ ...prev, [c.id]: !open }))}
                   >
                     <span className="caret">▶</span>
@@ -171,7 +240,27 @@ export function ShotsView({
                     c.shots.map((s) => (
                       <div
                         key={s.id}
-                        className={`shot-item${s.id === shot?.id ? " active" : ""}`}
+                        className={`shot-item${s.id === shot?.id ? " active" : ""}${drag?.id === s.id ? " dragging" : ""}${dropAt?.kind === "shot" && dropAt.id === s.id ? " drop-before" : ""}`}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = "move";
+                          setDrag({ kind: "shot", id: s.id, chapterId: c.id });
+                        }}
+                        onDragEnd={() => {
+                          setDrag(null);
+                          setDropAt(null);
+                        }}
+                        onDragOver={(e) => {
+                          if (!drag) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDropAt({ kind: "shot", id: s.id });
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          dropOnShot(s.id, c.id);
+                        }}
                         onClick={() => setSelection({ chapterId: c.id, shotId: s.id })}
                       >
                         <span className="no mono">

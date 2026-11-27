@@ -11,10 +11,115 @@ interface Props {
   jobs: Job[];
 }
 
+const MAP_FIELDS: { key: string; label: string }[] = [
+  { key: "prompt", label: "提示词" },
+  { key: "width", label: "宽" },
+  { key: "height", label: "高" },
+  { key: "length", label: "帧数（时长）" },
+  { key: "steps", label: "采样步数" },
+  { key: "image", label: "首帧图" },
+  { key: "prefix", label: "输出前缀" }
+];
+
+type Candidate = { path: string; node: string; field: string; cls: string; value: unknown };
+
+/** 参数绑定：把「提示词/宽高/帧数/步数/首帧」指到工作流里具体的节点字段 */
+function MapEditor({ wfKey, onSaved }: { wfKey: string; onSaved: () => void }) {
+  const [map, setMap] = useState<Record<string, { node: string; field: string }>>({});
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const data = await api.getWorkflow(wfKey);
+        if (!alive) return;
+        const m = data.workflow.map || {};
+        setMap(m);
+        setCandidates(data.workflow.candidates || []);
+        const next: Record<string, string> = {};
+        for (const f of MAP_FIELDS) next[f.key] = m[f.key] ? `${m[f.key].node}.${m[f.key].field}` : "";
+        setDraft(next);
+      } catch (error) {
+        toastError(error);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [wfKey]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const next: Record<string, { node: string; field: string }> = {};
+      for (const f of MAP_FIELDS) {
+        const raw = String(draft[f.key] || "").trim();
+        if (!raw) continue;
+        const at = raw.indexOf(".");
+        if (at <= 0 || at === raw.length - 1) throw new Error(`「${f.label}」要写成 节点ID.字段名，例如 6.prompt`);
+        next[f.key] = { node: raw.slice(0, at), field: raw.slice(at + 1) };
+      }
+      await api.patchWorkflow(wfKey, { map: next });
+      setMap(next);
+      toast("参数绑定已保存");
+      onSaved();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="map-editor">
+      {MAP_FIELDS.map((f) => {
+        const listId = `cand-${wfKey}-${f.key}`;
+        const bound = map[f.key];
+        return (
+          <div className="row" key={f.key} style={{ marginTop: 6 }}>
+            <span className="label" style={{ width: 84, flex: "0 0 84px" }}>
+              {f.label}
+            </span>
+            <input
+              className="input mono"
+              style={{ flex: 1, minWidth: 0, fontSize: 11.5 }}
+              list={listId}
+              placeholder="未绑定（节点ID.字段名）"
+              value={draft[f.key] ?? ""}
+              onChange={(e) => setDraft((prev) => ({ ...prev, [f.key]: e.target.value }))}
+            />
+            <datalist id={listId}>
+              {candidates.map((c) => (
+                <option key={c.path} value={c.path}>
+                  {c.cls} = {String(c.value).slice(0, 40)}
+                </option>
+              ))}
+            </datalist>
+            {!bound && <span className="tag">缺</span>}
+          </div>
+        );
+      })}
+      <div className="row" style={{ marginTop: 8 }}>
+        <span className="label">
+          共 {candidates.length} 个可绑字段；改成「节点ID.字段名」，如 6.prompt、61.width
+        </span>
+        <div className="spacer" />
+        <button className="btn sm" disabled={saving} onClick={() => void save()}>
+          {saving ? "保存中…" : "保存绑定"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function StudioView({ project, setProject, patchProject, jobs }: Props) {
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
   const [hot, setHot] = useState(false);
   const [busy, setBusy] = useState("");
+  const [editing, setEditing] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const reloadWorkflows = useCallback(async () => {
@@ -161,13 +266,24 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                 </div>
                 <div className="map">
                   <span className="mono">{wf.key}</span>
+                  <span className="spacer" />
+                  <span className="label">
+                    已绑 {(Object.keys(wf.map || {}) as string[]).length}/7
+                  </span>
                 </div>
+                {editing === wf.key && <MapEditor wfKey={wf.key} onSaved={() => void reloadWorkflows()} />}
                 <div className="row" style={{ marginTop: 8 }}>
                   <button className={`btn sm${isPreview ? "" : " ghost"}`} onClick={() => void assign("preview", wf.key)}>
                     {isPreview ? "● 预览槽" : "设为预览"}
                   </button>
                   <button className={`btn sm${isProduction ? "" : " ghost"}`} onClick={() => void assign("production", wf.key)}>
                     {isProduction ? "● 生产槽" : "设为生产"}
+                  </button>
+                  <button
+                    className="btn ghost sm"
+                    onClick={() => setEditing((prev) => (prev === wf.key ? "" : wf.key))}
+                  >
+                    {editing === wf.key ? "收起参数" : "参数绑定"}
                   </button>
                 </div>
               </div>
