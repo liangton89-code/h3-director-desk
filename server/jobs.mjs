@@ -69,6 +69,28 @@ export function queueState() {
   };
 }
 
+/** 取消还没开跑的排队任务（运行中的请去 ComfyUI 里中断） */
+export function cancelJob(id) {
+  const job = jobs.get(String(id || ""));
+  if (!job) throw Object.assign(new Error("任务不存在"), { status: 404 });
+  if (job.status === "running") {
+    throw Object.assign(new Error("这条已经在跑了，取消不了；要停工请点顶栏的「中断」或去 ComfyUI 里取消"), {
+      status: 409
+    });
+  }
+  if (job.status !== "queued") {
+    throw Object.assign(new Error(`这条已经${job.status === "done" ? "完成" : "结束"}了，不用取消`), { status: 409 });
+  }
+  const index = queue.indexOf(job.id);
+  if (index >= 0) queue.splice(index, 1);
+  job.status = "canceled";
+  job.finishedAt = new Date().toISOString();
+  job.firstFrame = null;
+  job.error = "已取消";
+  broadcast(job);
+  return snapshot(job);
+}
+
 export async function enqueue(input) {
   if (queue.length >= 8) {
     throw Object.assign(new Error("队列已满（8 条待跑），等一会再排"), { status: 429 });

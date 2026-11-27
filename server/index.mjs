@@ -977,6 +977,14 @@ app.get(
   wrap(async (_req, res) => res.json({ ok: true, jobs: jobs.listJobs(), ...jobs.queueState() }))
 );
 
+app.delete(
+  "/api/jobs/:jobId",
+  wrap(async (req, res) => {
+    const removed = jobs.cancelJob(req.params.jobId);
+    res.json({ ok: true, job: removed, ...jobs.queueState() });
+  })
+);
+
 app.get("/api/events", (req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",

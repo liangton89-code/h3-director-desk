@@ -196,6 +196,15 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
 
   const myJobs = jobs.filter((j) => j.projectId === project.id);
   const pending = myJobs.filter((j) => j.status === "running" || j.status === "queued").length;
+
+  const cancelOne = async (job: Job) => {
+    try {
+      await api.cancelJob(job.id);
+      toast(`已取消：${job.label || job.shotLabel || job.workflowKey}`);
+    } catch (error) {
+      toastError(error);
+    }
+  };
   const totalShots = project.chapters.reduce((n, c) => n + c.shots.length, 0);
   const doneShots = project.chapters.reduce((n, c) => n + c.shots.filter((s) => s.final).length, 0);
 
@@ -394,17 +403,43 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                       </a>
                     )}
                   </td>
-                  <td style={{ width: 90, textAlign: "right" }}>
+                  <td style={{ width: 110, textAlign: "right" }}>
                     {job.status === "running" ? (
                       <span className="progress">
                         <i />
                       </span>
                     ) : (
-                      <span className={`tag ${job.status === "done" ? "ok" : job.status === "error" ? "err" : "accent"}`}>
-                        {job.status === "done" ? "完成" : job.status === "error" ? "失败" : "排队"}
+                      <span
+                        className={`tag ${
+                          job.status === "done"
+                            ? "ok"
+                            : job.status === "error"
+                              ? "err"
+                              : job.status === "canceled"
+                                ? ""
+                                : "accent"
+                        }`}
+                      >
+                        {job.status === "done"
+                          ? "完成"
+                          : job.status === "error"
+                            ? "失败"
+                            : job.status === "canceled"
+                              ? "已取消"
+                              : "排队"}
                       </span>
                     )}
                     <div className="label mono">{job.elapsed ? `${job.elapsed}s` : ""}</div>
+                    {job.status === "queued" && (
+                      <button
+                        className="btn ghost sm"
+                        title="从队列里撤掉这条，不会开跑"
+                        style={{ marginTop: 4 }}
+                        onClick={() => void cancelOne(job)}
+                      >
+                        取消
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

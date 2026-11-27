@@ -170,7 +170,7 @@ export interface ProjectSummary {
 export interface Job {
   id: string;
   kind: "preview" | "final" | "asset" | "sound" | string;
-  status: "queued" | "running" | "done" | "error";
+  status: "queued" | "running" | "done" | "error" | "canceled";
   projectId: string;
   projectTitle: string;
   shotId: string;

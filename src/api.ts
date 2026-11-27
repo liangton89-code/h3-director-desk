@@ -122,6 +122,9 @@ export const api = {
 
   listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
 
+  /** 取消还在排队、没开跑的任务 */
+  cancelJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`, { method: "DELETE" }),
+
   /** 设置（翻译接口） */
   getSettings: () =>
     request<{ settings: { translate: { baseUrl: string; model: string; hasKey: boolean; keyTail: string } } }>("/api/settings"),
