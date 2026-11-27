@@ -63,6 +63,14 @@ app.get("/api/projects/:id", wrap(async (req, res) => {
 app.patch("/api/projects/:id", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const body = req.body || {};
+  // 改项目画幅时，把之前「跟着旧默认走」的镜头放回继承状态，后面的镜头就自动沿用新画幅
+  if (body.aspect !== undefined && body.aspect !== project.aspect) {
+    for (const chapter of project.chapters) {
+      for (const shot of chapter.shots) {
+        if (shot.aspect === project.aspect) shot.aspect = null;
+      }
+    }
+  }
   for (const key of ["title", "intro", "aspect", "workflows"]) {
     if (body[key] !== undefined) project[key] = body[key];
   }
@@ -192,6 +200,16 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
   ];
   for (const key of allow) {
     if (body[key] !== undefined) found.shot[key] = body[key];
+  }
+  // 改镜头画幅 = 同时改项目默认画幅：还没单独设过的镜头一起沿用，不用逐个再选
+  if (body.aspect !== undefined && body.aspect !== project.aspect) {
+    const oldAspect = project.aspect;
+    for (const chapter of project.chapters) {
+      for (const shot of chapter.shots) {
+        if (shot.id !== found.shot.id && shot.aspect === oldAspect) shot.aspect = null;
+      }
+    }
+    project.aspect = body.aspect;
   }
   found.shot.updatedAt = new Date().toISOString();
   await store.saveProject(project);

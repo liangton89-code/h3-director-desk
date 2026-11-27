@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+﻿import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -417,6 +417,8 @@ function Stage({
   const [title, setTitle] = useState(shot.title);
   const [aspect, setAspect] = useState<Aspect>(shot.aspect || project.aspect);
   const [length, setLength] = useState(shot.length || 124);
+  /** 输入框里正在敲的原文（不受 clamp 干扰，敲完再归一） */
+  const [lengthText, setLengthText] = useState(String(shot.length || 124));
   const [busy, setBusy] = useState(false);
   const [bgBusy, setBgBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -427,6 +429,7 @@ function Stage({
     setTitle(shot.title);
     setAspect(shot.aspect || project.aspect);
     setLength(shot.length || 124);
+    setLengthText(String(shot.length || 124));
   }, [shot.id, shot.title, shot.aspect, shot.length, project.aspect]);
 
   const previewJob = jobs.find(
@@ -530,7 +533,8 @@ function Stage({
           onChange={(e) => {
             const next = e.target.value as Aspect;
             setAspect(next);
-            void patch({ aspect: next });
+            // 后端收到镜头画幅时会顺带把项目默认也改掉：后面的镜头跟着沿用，不用逐个再选
+            void patch({ aspect: next }).then(() => toast(`画幅改为 ${next}，后面的镜头沿用这一档`));
           }}
         >
           {ASPECTS.map((a) => (
@@ -547,18 +551,23 @@ function Stage({
             min={24}
             max={600}
             step={4}
-            value={length}
+            value={lengthText}
+            onFocus={(e) => e.target.select()}
             onChange={(e) => {
-              const raw = Number(e.target.value);
-              const next = Number.isFinite(raw) ? Math.min(600, Math.max(24, Math.round(raw))) : 124;
-              setLength(e.target.value === "" ? 0 : next);
-              if (e.target.value !== "") saveLength(next);
+              const raw = e.target.value.replace(/[^0-9]/g, "");
+              setLengthText(raw);
+              const n = Number(raw);
+              if (raw && n >= 24 && n <= 600) {
+                setLength(n);
+                saveLength(n);
+              }
             }}
             onBlur={() => {
-              if (length < 24) {
-                setLength(124);
-                saveLength(124);
-              }
+              const n = Number(lengthText);
+              const next = Number.isFinite(n) && n > 0 ? Math.min(600, Math.max(24, Math.round(n))) : 124;
+              setLengthText(String(next));
+              setLength(next);
+              saveLength(next);
             }}
           />
           <span style={{ fontSize: 11, color: "var(--faint)" }}>

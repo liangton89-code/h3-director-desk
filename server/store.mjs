@@ -44,14 +44,21 @@ export async function readJson(file, fallback = null) {
   }
 }
 
+let tmpSeq = 0;
+
 export async function writeJson(file, value) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
+  // 同一进程内并发写同一文件时，tmp 名必须唯一，否则先完成的 rename 会把后一个的 tmp 弄没
+  tmpSeq += 1;
+  const tmp = `${file}.${process.pid}.${tmpSeq}.tmp`;
   await fsp.writeFile(tmp, JSON.stringify(value, null, 2), "utf8");
   await fsp.rename(tmp, file);
 }
 
 const projectFile = (dir) => path.join(dir, "project.json");
+
+/** 每个项目的写盘队列（保证串行） */
+const saveQueues = new Map();
 
 export async function listProjects() {
   ensureDirs();
@@ -111,7 +118,16 @@ export async function loadProject(id) {
 
 export async function saveProject(project) {
   project.updatedAt = new Date().toISOString();
-  await writeJson(projectFile(projectDir(project.id)), project);
+  // 同一个项目的写盘串行化：并行请求（比如镜头 + 项目同时改）不会互相覆盖
+  const key = project.id;
+  const prev = saveQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => writeJson(projectFile(projectDir(project.id)), project));
+  saveQueues.set(key, next);
+  try {
+    await next;
+  } finally {
+    if (saveQueues.get(key) === next) saveQueues.delete(key);
+  }
   return project;
 }
 
