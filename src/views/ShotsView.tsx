@@ -2,7 +2,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
-import type { Aspect, Asset, Job, Project, Shot } from "../types";
+import type { Aspect, Asset, Job, Project, Shot, ShotFields } from "../types";
 import type { Selection } from "../App";
 import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm, IconLayers } from "../icons";
 
@@ -586,65 +586,120 @@ function Stage({
   );
 }
 
-/* ---- 提示词六面框架 ---- */
-const FIELD_KEYS = ["subject", "scene", "framing", "movement", "light", "style"] as const;
+/* ---- 提示词六面框架（按 H3 官方提示词指南的六段结构） ---- */
+const FIELD_KEYS = [
+  "subject_definitions",
+  "summary",
+  "retention_analysis",
+  "detailed_description",
+  "overall_soundscape",
+  "non_diegetic_music"
+] as const;
 type FieldKey = (typeof FIELD_KEYS)[number];
+/** 这两段官方写法是单行「key: 内容」，其余四段是「key:」换行接正文 */
+const INLINE_KEYS: ReadonlySet<FieldKey> = new Set<FieldKey>(["overall_soundscape", "non_diegetic_music"]);
 const FIELD_META: Record<FieldKey, { label: string; hint: string; ph: string }> = {
-  subject: {
-    label: "主体与动作",
-    hint: "谁在里面、多大年纪、穿什么、在做什么。动作要写起点和终点，不写「忧郁」这种拍不出来的词。",
-    ph: "@书生阿青 撑一把破油纸伞独自行走，抬脚踩过水洼"
+  subject_definitions: {
+    label: "主体定义",
+    hint: "subject_definitions：把参考图和实体对应起来（<Subject N> 是 <Picture N> 中的谁/哪），有配音的再加 <Audio N> 是 <Subject N> 的音色参考。",
+    ph: "<Subject 1> 是 <Picture 1> 中的老杜，55岁挖泥船工人，花白寸头、方中带圆脸、荧光橙工装与黄色安全帽。\n<Audio 1> 是 <Subject 1> 的音色参考，男、粗哑、中年音、语速快。"
   },
-  scene: {
-    label: "场景与环境",
-    hint: "在哪、空间关系、材质与天气。光从哪里来留给「光线」那格。",
-    ph: "雨夜的青石长巷，两侧斑驳白墙，屋檐不断滴水"
+  summary: {
+    label: "一句话概要",
+    hint: "summary：以 [reference generation + audio reference] 开头的整段概览，一两句说清这段发生什么。",
+    ph: "[reference generation + audio reference] 浓雾江面航拍挖泥船，抓斗落泥露出一截白骨，切老杜探头惊疑说话。"
   },
-  framing: {
-    label: "景别与机位",
-    hint: "拍多近、从哪个高度看。3D 台回传的机位语言也落到这格。",
-    ph: "中景，机位与胸平齐，正面偏右 15°"
+  retention_analysis: {
+    label: "保留分析",
+    hint: "retention_analysis：逐个 Subject 写出现在哪些镜头、要保留什么（fully_preserved / reference）。",
+    ph: "<Subject 1> (出现在 [Shot 1], [Shot 2]): fully_preserved - 雾的浓度、江面灰青色全程一致。\n<Audio 1>: reference - 用其粗哑音色，不复制原声。"
   },
-  movement: {
-    label: "运镜",
-    hint: "机器怎么动、多快、停在哪；静止也要写明。",
-    ph: "镜头从巷口缓慢推进到近景，末尾停在水洼倒影上"
+  detailed_description: {
+    label: "详细描述",
+    hint: "detailed_description：风格基调 + 声音约束，再按 [Shot N]（景别·运镜，起止秒）逐镜写动作与台词。",
+    ph: "目标视频为电影感3D写实都市剧风格（UE5、8K），悬疑黑包电影氛围。声音约束：仅老杜说话。\n[Shot 1]（航拍·大远景，0-4秒）：……\n[Shot 2]（切·大特写，4-8秒）：……"
   },
-  light: {
-    label: "光线与色彩",
-    hint: "主光方向、色温、反差、色调。写真源，不写「氛围感」。",
-    ph: "冷蓝夜色为主，屋檐下一盏暖黄灯笼作点缀，暗部保留细节"
+  overall_soundscape: {
+    label: "环境声场",
+    hint: "overall_soundscape：只写画面内的环境声——风、水、机械、脚步，一行写完。",
+    ph: "江风掠过雾面、柴油机低频震动、抓斗金属哇当、细雨打铁皮。"
   },
-  style: {
-    label: "风格与质感",
-    hint: "胶片颗粒、写实度、焦段、回避项。",
-    ph: "35mm 电影镜头，轻微胶片颗粒，写实不做塑料感，画面内不出现文字"
+  non_diegetic_music: {
+    label: "非画内音乐",
+    hint: "non_diegetic_music：画外配乐；没有就写 N/A。",
+    ph: "N/A"
   }
 };
-type FieldsDraft = Record<FieldKey, string>;
-const EMPTY_FIELDS: FieldsDraft = { subject: "", scene: "", framing: "", movement: "", light: "", style: "" };
+type FieldsDraft = Record<FieldKey, string> & { preamble: string };
+const EMPTY_FIELDS: FieldsDraft = {
+  preamble: "",
+  subject_definitions: "",
+  summary: "",
+  retention_analysis: "",
+  detailed_description: "",
+  overall_soundscape: "",
+  non_diegetic_music: ""
+};
 
-/** 老镜头只有整段 prompt：先整段放进「主体与动作」，等用户自己剪开 */
+const SECTION_RE = new RegExp(
+  `(^|\\n)(${FIELD_KEYS.join("|")})\\s*[:：]\\s*`,
+  "g"
+);
+
+/** 把一整段官方格式提示词按六段拆开（段头/参考图清单落到 preamble）；认不出两段以上返回 null */
+function parseSix(text: string): FieldsDraft | null {
+  const t = String(text || "");
+  const hits = [...t.matchAll(SECTION_RE)];
+  if (hits.length < 2) return null;
+  const next: FieldsDraft = { ...EMPTY_FIELDS };
+  next.preamble = t.slice(0, hits[0].index! + hits[0][1].length).trim();
+  hits.forEach((h, i) => {
+    const start = h.index! + h[0].length;
+    const end = i + 1 < hits.length ? hits[i + 1].index! : t.length;
+    next[h[2] as FieldKey] = t.slice(start, end).trim();
+  });
+  return next;
+}
+
+/** 读已有镜头：新版六段直接用；整段官方提示词自动拆开；旧版六面并进 detailed_description */
 function draftOf(shot: Shot): FieldsDraft {
-  const f = shot.fields;
-  if (f) {
-    return {
-      subject: f.subject || "",
-      scene: f.scene || "",
-      framing: f.framing || "",
-      movement: f.movement || "",
-      light: f.light || "",
-      style: f.style || ""
-    };
+  const f = shot.fields as ShotFields | null | undefined;
+  if (f && (FIELD_KEYS.some((k) => String(f[k] || "").trim()) || String(f.preamble || "").trim())) {
+    const next: FieldsDraft = { ...EMPTY_FIELDS, preamble: String(f.preamble || "") };
+    for (const k of FIELD_KEYS) next[k] = String(f[k] || "");
+    return next;
   }
-  return { ...EMPTY_FIELDS, subject: String(shot.prompt || "").trim() };
+  if (f) {
+    const legacy = [f.subject, f.scene, f.framing, f.movement, f.light, f.style]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean)
+      .join("。");
+    if (legacy) {
+      // 老镜头若整段就是官方格式文本，优先按六段拆；拆不出再当作一整段详细描述
+      const parsed = parseSix(shot.prompt || legacy);
+      if (parsed) return parsed;
+      return { ...EMPTY_FIELDS, detailed_description: legacy };
+    }
+  }
+  const parsed = parseSix(shot.prompt || "");
+  if (parsed) return parsed;
+  return { ...EMPTY_FIELDS, detailed_description: String(shot.prompt || "").trim() };
 }
 
-/** 六面拼回一条提示词（投递给 ComfyUI 的就是它） */
+/** 六段拼回一条提示词（投递给 ComfyUI 的就是它，保留官方的 key: 开头） */
 function composeFields(draft: FieldsDraft) {
-  const parts = FIELD_KEYS.map((k) => draft[k].trim().replace(/[。，,；;、\s]+$/, "")).filter(Boolean);
-  return parts.length ? `${parts.join("。")}。` : "";
+  const blocks: string[] = [];
+  const pre = draft.preamble.trim();
+  if (pre) blocks.push(pre);
+  for (const k of FIELD_KEYS) {
+    const v = draft[k].trim();
+    if (!v) continue;
+    blocks.push(INLINE_KEYS.has(k) ? `${k}: ${v.replace(/\n+/g, " ")}` : `${k}:\n${v}`);
+  }
+  return blocks.join("\n\n");
 }
+
+type EditKey = FieldKey | "preamble" | "free";
 
 function ShotInspector({
   project,
@@ -666,7 +721,7 @@ function ShotInspector({
   const [text, setText] = useState(shot.prompt);
   const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
-  const [activeKey, setActiveKey] = useState<FieldKey | "free">("subject");
+  const [activeKey, setActiveKey] = useState<EditKey>("detailed_description");
   const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
 
@@ -674,7 +729,7 @@ function ShotInspector({
     setDraft(draftOf(shot));
     setText(shot.prompt);
     setMention(null);
-    setActiveKey("subject");
+    setActiveKey("detailed_description");
   }, [shot.id]);
 
   const composed = composeFields(draft);
@@ -693,7 +748,7 @@ function ShotInspector({
     return assets.filter((a) => !q || a.name.toLowerCase().includes(q) || a.type.toLowerCase().includes(q)).slice(0, 8);
   }, [mention, assets]);
 
-  const onEdit = (key: FieldKey | "free", value: string, caret: number) => {
+  const onEdit = (key: EditKey, value: string, caret: number) => {
     setActiveKey(key);
     if (key === "free") {
       setText(value);
@@ -866,6 +921,30 @@ function ShotInspector({
 
         {mode === "fields" ? (
           <div className="field-grid">
+            <div className="field-row">
+              <div className="fr-head">
+                <label>段头 / 参考图清单</label>
+                <span className="fr-hint" title="不属六段，原样放在最前面：段号、时长、镜数、参考图与音频对应">
+                  不属六段，原样置顶
+                </span>
+              </div>
+              <div className="prompt-wrap">
+                <textarea
+                  ref={(el) => {
+                    boxes.current.preamble = el;
+                  }}
+                  className={`field-area${draft.preamble.trim() ? "" : " empty"}`}
+                  rows={2}
+                  value={draft.preamble}
+                  placeholder="【段 01】雾江·白骨出水（6s·3镜·有台词）\n参考图清单：图1=S01_城东江段清淤滩涂.png；图2=C10_老杜_半身_3D写实.png；音频参考=<Audio 1>。"
+                  onFocus={() => setActiveKey("preamble")}
+                  onChange={(e) => onEdit("preamble", e.target.value, e.target.selectionStart ?? 0)}
+                  onKeyDown={onFieldKeyDown}
+                  onBlur={() => window.setTimeout(() => setMention(null), 160)}
+                />
+                {activeKey === "preamble" && mention && candidates.length > 0 && renderMention()}
+              </div>
+            </div>
             {FIELD_KEYS.map((key) => (
               <div className="field-row" key={key}>
                 <div className="fr-head">
@@ -901,7 +980,7 @@ function ShotInspector({
               }}
               className="prompt-area"
               value={text}
-              placeholder="整段写：画面：… 人物：@角色名 动作：… 镜头：… 光线：… 声音：…"
+              placeholder="整段写也行；切回「六面拆开」会按 subject_definitions / summary / … 自动拆开"
               onFocus={() => setActiveKey("free")}
               onChange={(e) => onEdit("free", e.target.value, e.target.selectionStart ?? 0)}
               onKeyDown={onFieldKeyDown}
@@ -1037,15 +1116,16 @@ function ShotInspector({
                   setText(next);
                   later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: null }));
                 } else {
-                  if (draft.framing.includes("镜头：")) {
+                  if (draft.detailed_description.includes("镜头：")) {
                     toast("已经追加过了");
                     return;
                   }
-                  const next = { ...draft, framing: draft.framing.trim() ? `${draft.framing.trim()}；${line}` : line };
+                  const cur = draft.detailed_description.trim();
+                  const next = { ...draft, detailed_description: cur ? `${cur}\n镜头：${line}` : `镜头：${line}` };
                   setDraft(next);
                   later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
                 }
-                toast("已追加到「景别与机位」");
+                toast("已追加到「详细描述」");
               }}
             >
               把机位语言追加到提示词

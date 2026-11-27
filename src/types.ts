@@ -76,12 +76,22 @@ export interface ShotBackground {
 }
 
 export interface ShotFields {
-  subject: string;
-  scene: string;
-  framing: string;
-  movement: string;
-  light: string;
-  style: string;
+  /** H3 官方提示词六段（顺序即投递顺序） */
+  subject_definitions?: string;
+  summary?: string;
+  retention_analysis?: string;
+  detailed_description?: string;
+  overall_soundscape?: string;
+  non_diegetic_music?: string;
+  /** 旧版六面（主体/场景/景别/运镜/光线/风格），读到就并进 detailed_description */
+  subject?: string;
+  scene?: string;
+  framing?: string;
+  movement?: string;
+  light?: string;
+  style?: string;
+  /** 不属六段：段头与参考图清单，原样放在最前面 */
+  preamble?: string;
 }
 
 export interface Shot {
