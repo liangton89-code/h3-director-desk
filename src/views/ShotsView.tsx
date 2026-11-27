@@ -625,7 +625,8 @@ function Stage({
                       <IconTrash size={11} />
                     </button>
                   </div>
-                  <div className="frame" style={{ aspectRatio: aspect.replace(":", " / ") }}>
+                  {/* 尺寸交给视频自己定（各版本比例可能不同），外面不加固定画幅，免得被裁或留黑边 */}
+                  <div className="frame">
                     <video
                       key={v.rel}
                       ref={latest ? videoRef : undefined}
