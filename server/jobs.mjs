@@ -87,6 +87,9 @@ export async function enqueue(input) {
     workflowKey: input.workflowKey,
     params: input.params,
     firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
+    soundLabel: input.soundLabel || "",
+    soundText: input.soundText || "",
+    voiceUsed: input.voiceUsed || null,
     queuedAt: new Date().toISOString()
   };
   jobs.set(job.id, job);
@@ -151,6 +154,40 @@ async function run(job) {
   if (!entry) throw new Error("等待超时（30 分钟没出结果）");
 
   const project = await loadProject(job.projectId);
+
+  // 试音 → 存成该资产下的声音素材（mp3/flac 由 SaveAudio 决定扩展名）
+  if (job.kind === "sound" && job.assetId) {
+    const asset = (project.assets || []).find((a) => a.id === job.assetId);
+    if (!asset) throw new Error("资产已被删除，结果丢弃");
+    const soundId = newId("snd");
+    let absPath = "";
+    const info = await comfy.downloadOutput(
+      entry.outputs,
+      (picked) => {
+        const ext = (String(picked.filename).match(/\.[a-z0-9]+$/i) || [".mp3"])[0].toLowerCase();
+        absPath = assetPath(project.id, asset.id, `${soundId}${ext}`);
+        return absPath;
+      },
+      { prefer: "audio" }
+    );
+    asset.sounds = asset.sounds || [];
+    asset.sounds.push({
+      id: soundId,
+      label: job.soundLabel || "试音",
+      text: job.soundText || "",
+      file: path.basename(absPath),
+      url: toMediaUrl(project.id, absPath),
+      voice: job.voiceUsed || {},
+      workflowKey: job.workflowKey,
+      bytes: info.bytes,
+      createdAt: new Date().toISOString()
+    });
+    await saveProject(project);
+    job.url = toMediaUrl(project.id, absPath);
+    job.file = info.file;
+    broadcast(job);
+    return;
+  }
 
   // 造型室出图 → 存成该资产下的新变体
   if (job.assetId) {

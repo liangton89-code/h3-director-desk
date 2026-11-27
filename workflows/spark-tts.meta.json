@@ -1,0 +1,8 @@
+{
+  "name": "SparkTTS 试音",
+  "note": "文本转语音：按角色的音色描述合成一句样音，存进该资产的声音素材库。",
+  "map": {
+    "prompt": { "node": "1", "field": "text" },
+    "prefix": { "node": "2", "field": "filename_prefix" }
+  }
+}

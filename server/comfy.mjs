@@ -77,17 +77,31 @@ export async function uploadImage(buffer, fileName) {
   return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
 }
 
-/** 从 history 输出里挑第一个视频/图片，下载到 destAbsPath。 */
-export async function downloadOutput(outputs, destAbsPath) {
+const isAudioFile = (name) => /\.(mp3|flac|wav|opus|ogg|m4a|aac)$/i.test(name || "");
+const isVideoFile = (name) => /\.(mp4|webm|mov)$/i.test(name || "");
+
+/**
+ * 从 history 输出里挑一个产物下载。
+ * dest 可以是目标绝对路径，也可以是 (picked) => 绝对路径 的函数（音频要先看扩展名才知道存哪）。
+ * opts.prefer = "audio" 时优先挑音频。
+ */
+export async function downloadOutput(outputs, dest, opts = {}) {
   const items = [];
   for (const nodeOut of Object.values(outputs || {})) {
     for (const key of ["videos", "gifs", "images", "audio"]) {
-      for (const item of nodeOut?.[key] || []) items.push(item);
+      for (const item of nodeOut?.[key] || []) items.push({ ...item, bucket: key });
     }
   }
-  const picked =
-    items.find((i) => /\.(mp4|webm|mov)$/i.test(i.filename || "")) || items[0];
-  if (!picked) throw new Error("工作流跑完了，但输出里没有视频/图片");
+  const prefer = opts.prefer || "";
+  let picked;
+  if (prefer === "audio") {
+    picked = items.find((i) => isAudioFile(i.filename)) || items.find((i) => i.bucket === "audio");
+  } else {
+    picked = items.find((i) => isVideoFile(i.filename)) || items[0];
+  }
+  if (!picked) {
+    throw new Error(prefer === "audio" ? "工作流跑完了，但输出里没有音频" : "工作流跑完了，但输出里没有视频/图片");
+  }
 
   const url = new URL(`${COMFY_BASE}/view`);
   url.searchParams.set("filename", picked.filename);
@@ -96,9 +110,12 @@ export async function downloadOutput(outputs, destAbsPath) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`下载产物失败：${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
+
+  const destAbsPath = typeof dest === "function" ? dest(picked) : dest;
   await fsp.mkdir(path.dirname(destAbsPath), { recursive: true });
   await fsp.writeFile(destAbsPath, buf);
-  return { file: picked.filename, bytes: buf.length, kind: /\.mp4$/i.test(picked.filename) ? "video" : "image" };
+  const kind = isVideoFile(picked.filename) ? "video" : isAudioFile(picked.filename) ? "audio" : "image";
+  return { file: picked.filename, bytes: buf.length, kind };
 }
 
 export function isFinished(entry) {

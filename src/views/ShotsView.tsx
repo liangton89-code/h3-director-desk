@@ -744,7 +744,26 @@ function ShotInspector({
   );
 
   const expanded = expandPrompt(project, source);
-  const referenced = assets.filter((a) => new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(source));
+  const atRegexp = (a: Asset) =>
+    new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
+  const referenced = assets.filter((a) => atRegexp(a).test(source));
+  // 本镜画面会用到的东西：提示词里 @ 到的资产 + 首帧参考 + 3D 机位截图
+  const materials: { asset: Asset; role: string }[] = referenced.map((a) => ({ asset: a, role: "@引用" }));
+  // 没写 @ 但正文里直接点名了资产（旧剧本、粘贴来的分镜表常这样），也算本镜素材
+  for (const a of assets) {
+    if (!a.name || a.name.length < 2) continue;
+    if (materials.some((m) => m.asset.id === a.id)) continue;
+    if (source.includes(a.name)) materials.push({ asset: a, role: "正文提到" });
+  }
+  if (shot.firstFrame?.type === "asset") {
+    const ffRef = shot.firstFrame;
+    const ffAsset = assets.find((a) => a.id === ffRef.assetId);
+    if (ffAsset) {
+      const hit = materials.find((m) => m.asset.id === ffAsset.id);
+      if (hit) hit.role = "@引用 · 首帧";
+      else materials.unshift({ asset: ffAsset, role: "首帧" });
+    }
+  }
 
   return (
     <div className="inspector">
@@ -909,6 +928,46 @@ function ShotInspector({
             </div>
           );
         })()}
+      </div>
+
+      <div className="insp-section">
+        <div className="row">
+          <span className="label">本镜用到的素材</span>
+          <div className="spacer" />
+          <span className="label">{materials.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
+        </div>
+        <div className="mat-grid">
+          {materials.map(({ asset, role }) => {
+            const v = asset.variants.find((x) => x.id === asset.cover) || asset.variants[0];
+            return (
+              <div key={asset.id} className="mat-card" title={asset.desc || asset.name}>
+                <div className="mat-img">
+                  {v?.url ? <img src={v.url} alt="" loading="lazy" /> : <div className="ff-empty">无图</div>}
+                </div>
+                <div className="mat-cap">
+                  <span>{asset.name}</span>
+                  <span className="mono">{role}</span>
+                </div>
+              </div>
+            );
+          })}
+          {shot.from3d?.rel ? (
+            <div className="mat-card" title="3D 台回存的机位截图">
+              <div className="mat-img">
+                <img src={mediaUrl(project.id, shot.from3d.rel)} alt="" loading="lazy" />
+              </div>
+              <div className="mat-cap">
+                <span>机位截图</span>
+                <span className="mono">3D</span>
+              </div>
+            </div>
+          ) : null}
+        </div>
+        {!materials.length && !shot.from3d?.rel && (
+          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>
+            提示词里 @ 一个资产，这里就会显示它的缩略图。
+          </div>
+        )}
       </div>
 
       {shot.from3d && (

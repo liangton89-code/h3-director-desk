@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { toast, toastError } from "../toast";
-import type { Asset, Job, Project, Variant, WorkflowInfo } from "../types";
+import type { Asset, AssetSound, AssetVoice, Job, Project, Variant, WorkflowInfo } from "../types";
 import { IconPlus, IconSpark, IconTrash, IconUpload, IconRefresh } from "../icons";
 
 const TYPE_LABEL: Record<string, string> = { character: "角色", scene: "场景", prop: "道具" };
@@ -9,6 +9,50 @@ const TYPES = ["all", "character", "scene", "prop"] as const;
 
 function coverOf(asset: Asset): Variant | null {
   return asset.variants.find((v) => v.id === asset.cover) || asset.variants[0] || null;
+}
+
+const VOICE_AGES: { value: NonNullable<AssetVoice["age"]>; label: string }[] = [
+  { value: "child", label: "儿童" },
+  { value: "teenager", label: "少年" },
+  { value: "young_adult", label: "青年" },
+  { value: "adult", label: "成年" },
+  { value: "middle_age", label: "中年" },
+  { value: "elder", label: "老年" }
+];
+const VOICE_PITCHES: { value: NonNullable<AssetVoice["pitch"]>; label: string }[] = [
+  { value: "very_low", label: "很低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "very_high", label: "很高" }
+];
+const VOICE_PACES: { value: NonNullable<AssetVoice["pace"]>; label: string }[] = [
+  { value: "slow", label: "慢" },
+  { value: "natural", label: "自然" },
+  { value: "fast", label: "快" }
+];
+
+/** 从「音色：…」这句中文里猜档位，猜错可以手改。 */
+function guessVoice(line: string): AssetVoice {
+  const text = String(line || "");
+  const out: AssetVoice = {};
+  if (/女/.test(text)) out.gender = "female";
+  else if (/男/.test(text)) out.gender = "male";
+  if (/儿童|童声|小孩/.test(text)) out.age = "child";
+  else if (/少年|少女/.test(text)) out.age = "teenager";
+  else if (/中年/.test(text)) out.age = "middle_age";
+  else if (/老年|苍老|年长|老人/.test(text)) out.age = "elder";
+  else if (/青年|年轻/.test(text)) out.age = "young_adult";
+  else if (/成年/.test(text)) out.age = "adult";
+  if (/很低|极低/.test(text)) out.pitch = "very_low";
+  else if (/低沉|低音|厚实|沙哑|哑/.test(text)) out.pitch = "low";
+  else if (/很高|尖/.test(text)) out.pitch = "very_high";
+  else if (/高亢|清亮|明亮/.test(text)) out.pitch = "high";
+  else out.pitch = "medium";
+  if (/语速慢|缓慢|慢/.test(text)) out.pace = "slow";
+  else if (/语速快|急促|快而/.test(text)) out.pace = "fast";
+  else out.pace = "natural";
+  return out;
 }
 
 export function AssetsView({
@@ -286,6 +330,9 @@ function AssetInspector({
   const [name, setName] = useState(asset.name);
   const [desc, setDesc] = useState(asset.desc);
   const [type, setType] = useState(asset.type);
+  const [voice, setVoice] = useState<AssetVoice>(asset.voice || {});
+  const [sampleText, setSampleText] = useState("");
+  const [soundBusy, setSoundBusy] = useState(false);
 
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
@@ -297,7 +344,8 @@ function AssetInspector({
     setName(asset.name);
     setDesc(asset.desc);
     setType(asset.type);
-  }, [asset.id, asset.name, asset.desc, asset.type]);
+    setVoice(asset.voice || {});
+  }, [asset.id, asset.name, asset.desc, asset.type, asset.voice]);
 
   useEffect(() => {
     void api.listWorkflows().then((d) => setWorkflows(d.workflows)).catch(() => {});
@@ -316,8 +364,12 @@ function AssetInspector({
   }, [wfKey]);
 
   const activeJob = jobs.find(
-    (j) => j.assetId === asset.id && (j.status === "running" || j.status === "queued")
+    (j) => j.assetId === asset.id && j.kind !== "sound" && (j.status === "running" || j.status === "queued")
   );
+  const soundJob = jobs.find(
+    (j) => j.assetId === asset.id && j.kind === "sound" && (j.status === "running" || j.status === "queued")
+  );
+  const sounds: AssetSound[] = asset.sounds || [];
 
   const save = async (patch: Partial<Asset>) => {
     try {
@@ -343,6 +395,42 @@ function AssetInspector({
       toastError(error);
     } finally {
       setGenBusy(false);
+    }
+  };
+
+  const saveVoice = async (patch: AssetVoice) => {
+    const next = { ...voice, ...patch };
+    setVoice(next);
+    try {
+      await api.patchAsset(project.id, asset.id, { voice: next });
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const extractVoice = () => {
+    const hit = String(desc || "").match(/音色[：:]\s*([^\n]+)/);
+    const line = hit ? hit[1].trim() : "";
+    if (!line) {
+      toast("一致性描述里没找到「音色：」这一行");
+      return;
+    }
+    void saveVoice({ ...guessVoice(line), desc: line });
+    toast("已提取音色，档位可手改");
+  };
+
+  const generateSound = async () => {
+    const text = sampleText.trim();
+    if (!text) return;
+    setSoundBusy(true);
+    try {
+      await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14) });
+      toast("已排进队列，出音后出现在下面的素材库里");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setSoundBusy(false);
     }
   };
 
@@ -406,6 +494,136 @@ function AssetInspector({
           />
         </div>
       </div>
+
+      {type === "character" && (
+        <div className="insp-section" style={{ display: "grid", gap: 10 }}>
+          <div className="row">
+            <strong style={{ fontSize: 12.5 }}>音色</strong>
+            <div className="spacer" />
+            <button className="btn ghost sm" onClick={extractVoice}>
+              从描述里提取
+            </button>
+          </div>
+          <div className="field">
+            <label>音色描述（出片时写进 H3 的 voice_state）</label>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={voice.desc || ""}
+              placeholder="例如：女、低沉清冷、青年偏熟、语速偏快而稳、克制中偶有波动"
+              onChange={(e) => setVoice({ ...voice, desc: e.target.value })}
+              onBlur={() => voice.desc !== (asset.voice?.desc || "") && void saveVoice({ desc: voice.desc })}
+            />
+          </div>
+          <div className="voice-grid">
+            <div className="field">
+              <label>性别</label>
+              <select
+                className="select"
+                value={voice.gender || "female"}
+                onChange={(e) => void saveVoice({ gender: e.target.value as AssetVoice["gender"] })}
+              >
+                <option value="female">女</option>
+                <option value="male">男</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>年龄</label>
+              <select
+                className="select"
+                value={voice.age || "adult"}
+                onChange={(e) => void saveVoice({ age: e.target.value as AssetVoice["age"] })}
+              >
+                {VOICE_AGES.map((a) => (
+                  <option key={a.value} value={a.value}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>音高</label>
+              <select
+                className="select"
+                value={voice.pitch || "medium"}
+                onChange={(e) => void saveVoice({ pitch: e.target.value as AssetVoice["pitch"] })}
+              >
+                {VOICE_PITCHES.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>语速</label>
+              <select
+                className="select"
+                value={voice.pace || "natural"}
+                onChange={(e) => void saveVoice({ pace: e.target.value as AssetVoice["pace"] })}
+              >
+                {VOICE_PACES.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="row" style={{ marginTop: 2 }}>
+            <strong style={{ fontSize: 12.5 }}>声音素材库</strong>
+            {soundJob && <span className="tag accent">{soundJob.status === "running" ? "生成中" : "排队中"}</span>}
+            <div className="spacer" />
+            <span className="label">{sounds.length} 条</span>
+          </div>
+          <div className="row">
+            <input
+              className="input"
+              value={sampleText}
+              placeholder="输入一句台词做样音"
+              onChange={(e) => setSampleText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void generateSound();
+              }}
+            />
+            <button className="btn primary" disabled={!sampleText.trim() || soundBusy || !!soundJob} onClick={() => void generateSound()}>
+              {soundBusy ? "提交中…" : "生成"}
+            </button>
+          </div>
+          <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
+            走 SparkTTS，按上面四个档位合成；出音存成这个角色的声音素材，不覆盖已有的。
+          </div>
+          {sounds.map((s) => (
+            <div key={s.id} className="sound-row">
+              <div className="sound-meta">
+                <span className="nm" title={s.text || s.label}>
+                  {s.label || "试音"}
+                </span>
+                <span className="mono">
+                  {new Date(s.createdAt).toLocaleString("zh-CN", { hour12: false })}
+                </span>
+              </div>
+              <audio controls preload="none" src={s.url} />
+              <button
+                className="btn danger sm"
+                title="删掉这条"
+                onClick={async () => {
+                  if (!window.confirm("删掉这条声音？")) return;
+                  try {
+                    await api.deleteSound(project.id, asset.id, s.id);
+                    await onRefresh();
+                  } catch (error) {
+                    toastError(error);
+                  }
+                }}
+              >
+                <IconTrash size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="insp-section" style={{ display: "grid", gap: 10 }}>
         <div className="row">

@@ -85,7 +85,9 @@ export function detectMap(api) {
   );
   if (imageHit) map.image = { node: imageHit.id, field: "image" };
 
-  const prefixHit = nodes.find(({ cls, node }) => /Save(Video|Image|AnimatedWEBP)/i.test(cls) && node.inputs?.filename_prefix);
+  const prefixHit = nodes.find(
+    ({ cls, node }) => /Save(Video|Image|AnimatedWEBP|Audio)/i.test(cls) && node.inputs?.filename_prefix
+  );
   if (prefixHit) map.prefix = { node: prefixHit.id, field: "filename_prefix" };
 
   return map;
@@ -109,7 +111,8 @@ const BUILTIN_NAMES = {
   "pi-h3-dwd-2step": "pi-H3 两步极速",
   "h3-sixview-16step": "H3 六视图角色造型",
   "aicg3d-dmad-4step": "AICG3D 无限分段（DMAD 四步）",
-  "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）"
+  "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）",
+  "spark-tts": "SparkTTS 试音"
 };
 
 export async function listWorkflows() {

@@ -70,14 +70,29 @@ const clickExpr = clickFile
   : null;
 const clickCode = clickFile ? await clickExpr : process.env.PROBE_CLICK;
 if (clickCode) {
+  const cid = ++id;
   ws.send(
     JSON.stringify({
-      id: ++id,
+      id: cid,
       method: "Runtime.evaluate",
       params: { expression: clickCode, returnByValue: true, awaitPromise: true }
     })
   );
-  await sleep(2500);
+  const clickResult = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve("（操作超时）"), 45000);
+    const onMsg = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id !== cid) return;
+      clearTimeout(t);
+      ws.removeEventListener("message", onMsg);
+      const r = m.result?.result;
+      resolve(String(r?.value ?? m.result?.exceptionDetails?.exception?.description ?? "（空）"));
+    };
+    ws.addEventListener("message", onMsg);
+  });
+  console.log("=== 操作结果 ===");
+  console.log(clickResult.slice(0, 2000));
+  await sleep(1500);
 }
 await sleep(3000);
 let bodyText = "";

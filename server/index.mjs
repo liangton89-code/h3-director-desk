@@ -10,6 +10,7 @@ import * as store from "./store.mjs";
 import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
+import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, voiceStateExtra } from "./voice.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -384,12 +385,70 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
   res.json({ ok: true, job, map });
 }));
 
+/* 试音：按角色的音色描述合成一句样音，存进该资产的声音素材库 */
+app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const text = String(req.body?.text || "").trim();
+  if (!text) throw store.httpError(400, "样音台词不能为空");
+
+  const voice = asset.voice || {};
+  const workflowKey = req.body?.workflowKey || project.workflows?.voice || "spark-tts";
+  const { api } = await workflows.loadWorkflow(workflowKey);
+
+  // 只改 TTS 节点上它真的有的那几个参数，别的字段（temperature/种子等）留在工作流里
+  const extra = {};
+  for (const [id, node] of Object.entries(api)) {
+    const type = String(node?.class_type || "");
+    if (!/TTS|TextToSpeech/i.test(type)) continue;
+    const inp = node.inputs || {};
+    const patch = {};
+    if (inp.gender !== undefined) patch.gender = voice.gender === "male" ? "male" : "female";
+    if (inp.age !== undefined) patch.age = VOICE_AGE_TO_TTS[voice.age] || "Youth-Adult";
+    if (inp.pitch !== undefined) patch.pitch = VOICE_PITCH_TO_TTS[voice.pitch] || "moderate";
+    if (inp.speed !== undefined) patch.speed = VOICE_PACE_TO_TTS[voice.pace] || "moderate";
+    if (inp.seed !== undefined) patch.seed = Number(req.body?.seed) || 0;
+    if (Object.keys(patch).length) extra[id] = patch;
+  }
+
+  const job = await jobs.enqueue({
+    project,
+    asset,
+    kind: "sound",
+    workflowKey,
+    params: {
+      prompt: text,
+      prefix: `h3desk/${project.id}/${asset.id}/sound`,
+      extra
+    },
+    soundLabel: String(req.body?.label || text.slice(0, 12)),
+    soundText: text,
+    voiceUsed: voice,
+    label: `${asset.name} · 试音`
+  });
+  res.json({ ok: true, job });
+}));
+
+app.delete("/api/projects/:id/assets/:aid/sounds/:sid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const sound = (asset.sounds || []).find((s) => s.id === req.params.sid);
+  asset.sounds = (asset.sounds || []).filter((s) => s.id !== req.params.sid);
+  if (sound?.file) {
+    await fsp.rm(store.assetPath(project.id, asset.id, sound.file), { force: true }).catch(() => {});
+  }
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
 app.patch("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);
   if (!asset) throw store.httpError(404, "资产不存在");
   const body = req.body || {};
-  for (const key of ["name", "desc", "type", "cover", "tags"]) {
+  for (const key of ["name", "desc", "type", "cover", "tags", "voice"]) {
     if (body[key] !== undefined) asset[key] = body[key];
   }
   await store.saveProject(project);
@@ -485,6 +544,8 @@ export function expandPrompt(project, text) {
   });
 }
 
+/* 音色相关的拼装逻辑在 server/voice.mjs */
+
 async function firstFrameBuffer(project, shot) {
   const ref = shot.firstFrame;
   if (!ref) return null;
@@ -512,6 +573,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const dims = DIMS[aspect] || DIMS["9:16"];
   const workflowKey = project.workflows?.preview || "pi-h3-dwd-4step";
   const frame = await firstFrameBuffer(project, found.shot);
+  const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -524,7 +586,8 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
       height: dims.height,
       length: Number(found.shot.length) || 124,
       steps: 4,
-      prefix: `h3desk/${project.id}/${found.shot.id}/preview`
+      prefix: `h3desk/${project.id}/${found.shot.id}/preview`,
+      ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
     },
     firstFrameBuffer: frame?.buffer,
     firstFrameName: frame?.name
@@ -541,6 +604,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const aspect = found.shot.aspect || project.aspect || "9:16";
   const dims = DIMS[aspect] || DIMS["9:16"];
   const frame = await firstFrameBuffer(project, found.shot);
+  const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -553,6 +617,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
       height: dims.height,
       length: Number(found.shot.length) || 124,
       prefix: `h3desk/${project.id}/${found.shot.id}/final`,
+      ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {}),
       ...(req.body?.params || {})
     },
     firstFrameBuffer: frame?.buffer,
@@ -568,6 +633,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
   const workflowKey = req.body?.workflowKey || project.workflows?.production;
   if (!workflowKey) throw store.httpError(400, "还没选生产工作流");
   const queued = [];
+  const voiceExtra = await voiceStateExtra(workflowKey, project);
   for (const shot of chapter.shots) {
     if (req.body?.onlyMissing && shot.final?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
@@ -584,7 +650,8 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
         width: dims.width,
         height: dims.height,
         length: Number(shot.length) || 124,
-        prefix: `h3desk/${project.id}/${shot.id}/final`
+        prefix: `h3desk/${project.id}/${shot.id}/final`,
+        ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
       },
       firstFrameBuffer: frame?.buffer,
       firstFrameName: frame?.name

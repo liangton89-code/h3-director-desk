@@ -14,6 +14,25 @@ export interface Variant {
 
 export type AssetType = "character" | "scene" | "prop";
 
+export interface AssetVoice {
+  desc?: string;
+  gender?: "female" | "male";
+  age?: "child" | "teenager" | "young_adult" | "adult" | "middle_age" | "elder";
+  pitch?: "very_low" | "low" | "medium" | "high" | "very_high";
+  pace?: "slow" | "natural" | "fast";
+}
+
+export interface AssetSound {
+  id: string;
+  label: string;
+  text?: string;
+  file?: string;
+  url?: string;
+  bytes?: number;
+  workflowKey?: string;
+  createdAt: string;
+}
+
 export interface Asset {
   id: string;
   type: AssetType | string;
@@ -22,6 +41,8 @@ export interface Asset {
   tags: string[];
   cover: string;
   variants: Variant[];
+  voice?: AssetVoice | null;
+  sounds?: AssetSound[];
   createdAt: string;
 }
 
@@ -82,7 +103,7 @@ export interface Project {
   aspect: Aspect;
   createdAt: string;
   updatedAt: string;
-  workflows: { preview: string; production: string; portrait?: string };
+  workflows: { preview: string; production: string; portrait?: string; voice?: string };
   chapters: Chapter[];
   assets: Asset[];
 }
@@ -102,7 +123,7 @@ export interface ProjectSummary {
 
 export interface Job {
   id: string;
-  kind: "preview" | "final" | "asset" | string;
+  kind: "preview" | "final" | "asset" | "sound" | string;
   status: "queued" | "running" | "done" | "error";
   projectId: string;
   projectTitle: string;
