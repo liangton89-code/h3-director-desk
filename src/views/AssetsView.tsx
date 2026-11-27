@@ -627,7 +627,7 @@ function AssetInspector({
                   {new Date(s.createdAt).toLocaleString("zh-CN", { hour12: false })}
                 </span>
               </div>
-              <audio controls preload="none" src={s.url} />
+              <audio controls preload="auto" src={s.url} />
               <button
                 className="btn danger sm"
                 title="删掉这条"
