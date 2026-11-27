@@ -1,4 +1,4 @@
-﻿import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -845,6 +845,18 @@ function ensurePictureInText(text: string, no: number, name: string): string {
   return lines.join("\n");
 }
 
+/** 从正文里去掉一个参考图：清单里的「图N=…」条目 + 所有 <Picture N> + @名字 */
+function dropPictureFromText(text: string, no: number, name: string): string {
+  let out = text || "";
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  out = out.replace(new RegExp(`[；;]?\\s*图\\s*${no}\\s*[=＝:：][^；;。\\n]*[；;。]?`, "g"), "");
+  out = out.replace(new RegExp(`\\s*<Picture\\s*${no}>`, "g"), "");
+  out = out.replace(new RegExp(`\\s*@${esc}(?![\\w-])`, "g"), "");
+  // 清单分隔符清理：连续分号、行尾悬空分号
+  out = out.replace(/[；;]{2,}/g, "；").replace(/[；;]\s*(\n|$)/g, "$1");
+  return out;
+}
+
 function ShotInspector({
   project,
   shot,
@@ -888,6 +900,35 @@ function ShotInspector({
     if (known) return known;
     const used = [...pictureMap.values()];
     return (used.length ? Math.max(...used) : 0) + 1;
+  };
+
+  /** 把资产加进本镜：补一条参考图清单，并在正文末尾插 <Picture N> */
+  const addMaterial = (asset: Asset) => {
+    const no = pictureNo(asset);
+    const already = new RegExp(`<Picture\\s*${no}>`).test(text);
+    let next = ensurePictureInText(text, no, asset.name);
+    if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
+    setText(next);
+    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    toast(`已把「${asset.name}」加进本镜（<Picture ${no}>）`);
+  };
+
+  /** 从本镜摘掉：删清单条目、<Picture N> 和 @名字 */
+  const removeMaterial = (asset: Asset) => {
+    const no = pictureMap.get(asset.id);
+    const atHit = atRegexp(asset).test(text);
+    if (!no && !atHit) {
+      toast("这镜只是在正文里提到了它，提示词里没有引用，不用删");
+      return;
+    }
+    const next = dropPictureFromText(text, no || 0, asset.name);
+    setText(next);
+    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    // 首帧用的就是它，一起清掉，免得还挂着已删的素材
+    if (shot.firstFrame?.type === "asset" && shot.firstFrame.assetId === asset.id) {
+      void api.patchShot(project.id, shot.id, { firstFrame: null }).then(onRefresh).catch(toastError);
+    }
+    toast(`已从本镜摘掉「${asset.name}」`);
   };
 
   const atRegexp = (a: Asset) =>
@@ -1242,6 +1283,26 @@ function ShotInspector({
           <span className="label">本镜用到的素材</span>
           <div className="spacer" />
           <span className="label">{materials.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
+          <select
+            className="select"
+            style={{ width: 112, height: 26, padding: "0 7px" }}
+            value=""
+            title="把资产加进这个镜头（补进参考图清单并插入 <Picture N>）"
+            onChange={(e) => {
+              const hit = assets.find((a) => a.id === e.target.value);
+              if (hit) addMaterial(hit);
+              e.target.value = "";
+            }}
+          >
+            <option value="">+ 加素材</option>
+            {assets
+              .filter((a) => !materials.some((m) => m.asset.id === a.id))
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+          </select>
         </div>
         <div className="mat-grid">
           {materials.map(({ asset, role }) => {
@@ -1250,6 +1311,13 @@ function ShotInspector({
               <div key={asset.id} className="mat-card" title={asset.desc || asset.name}>
                 <div className="mat-img">
                   {v?.url ? <img src={v.url} alt="" loading="lazy" /> : <div className="ff-empty">无图</div>}
+                  <button
+                    className="mat-del"
+                    title="从本镜摘掉这个素材（删清单条目、<Picture N> 和 @名字）"
+                    onClick={() => removeMaterial(asset)}
+                  >
+                    ×
+                  </button>
                 </div>
                 <div className="mat-cap">
                   <span>{asset.name}</span>
