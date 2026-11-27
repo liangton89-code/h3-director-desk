@@ -735,6 +735,58 @@ function composeFields(draft: FieldsDraft) {
 
 type EditKey = FieldKey | "preamble" | "free";
 
+/** 段头里的「参考图清单：图1=xxx.png；图2=yyy.png」拆成 [{no,file}] */
+function parsePictureList(preamble: string): { no: number; file: string }[] {
+  const out: { no: number; file: string }[] = [];
+  const re = /图\s*(\d+)\s*[=＝:：]\s*([^\s；;，,、。]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(preamble || ""))) {
+    const no = Number(m[1]);
+    if (Number.isFinite(no) && no > 0) out.push({ no, file: m[2] });
+  }
+  return out;
+}
+
+/** 资产 → 参考图编号（按清单里的文件名匹配资产名，长名字优先，避免「老杜」吃掉「老杜徒弟」） */
+function assetPictureMap(preamble: string, assets: Asset[]): Map<string, number> {
+  const map = new Map<string, number>();
+  const ordered = assets.filter((a) => a.name).sort((a, b) => b.name.length - a.name.length);
+  for (const item of parsePictureList(preamble)) {
+    const hit = ordered.find((a) => !map.has(a.id) && item.file.includes(a.name));
+    if (hit) map.set(hit.id, item.no);
+  }
+  return map;
+}
+
+/** 往段头的参考图清单里补一条；没有清单行就在段头下面新起一行 */
+function ensurePictureInPreamble(preamble: string, no: number, name: string): string {
+  const line = `图${no}=${name}.png`;
+  const text = preamble || "";
+  const lines = text.split("\n");
+  const idx = lines.findIndex((l) => l.includes("参考图清单"));
+  if (idx >= 0) {
+    const l = lines[idx].replace(/[。.]\s*$/, "");
+    lines[idx] = /[；;]\s*$/.test(l) ? `${l}${line}。` : `${l}；${line}。`;
+    return lines.join("\n");
+  }
+  return text ? `${text}\n参考图清单：${line}。` : `参考图清单：${line}。`;
+}
+
+/** 自由文本里同样补清单（找「参考图清单」那一行，没有就插在段头行之后） */
+function ensurePictureInText(text: string, no: number, name: string): string {
+  const line = `图${no}=${name}.png`;
+  const lines = (text || "").split("\n");
+  const idx = lines.findIndex((l) => l.includes("参考图清单"));
+  if (idx >= 0) {
+    const l = lines[idx].replace(/[。.]\s*$/, "");
+    lines[idx] = /[；;]\s*$/.test(l) ? `${l}${line}。` : `${l}；${line}。`;
+    return lines.join("\n");
+  }
+  const head = lines.findIndex((l) => l.trim().startsWith("【"));
+  lines.splice(head >= 0 ? head + 1 : 0, 0, `参考图清单：${line}。`);
+  return lines.join("\n");
+}
+
 function ShotInspector({
   project,
   shot,
@@ -788,11 +840,48 @@ function ShotInspector({
   };
 
   const assets = project.assets;
+
+  // 参考图清单（段头里的 图N=文件名）→ 资产到 <Picture N> 的映射
+  const pictureMap = assetPictureMap(draft.preamble, assets);
+  const pictureNo = (asset: Asset) => {
+    const known = pictureMap.get(asset.id);
+    if (known) return known;
+    const used = [...pictureMap.values()];
+    return (used.length ? Math.max(...used) : 0) + 1;
+  };
+
+  const atRegexp = (a: Asset) =>
+    new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
+  const usedPictures = new Set([...source.matchAll(/<Picture\s*(\d+)>/g)].map((m) => Number(m[1])));
+  const referenced = assets.filter((a) => atRegexp(a).test(source) || usedPictures.has(pictureNo(a)));
+  // 本镜画面会用到的东西：提示词里 @ 到的资产 + 正文点到名 + 首帧参考
+  const materials: { asset: Asset; role: string }[] = referenced.map((a) => ({ asset: a, role: "@引用" }));
+  for (const a of assets) {
+    if (!a.name || a.name.length < 2) continue;
+    if (materials.some((m) => m.asset.id === a.id)) continue;
+    if (source.includes(a.name)) materials.push({ asset: a, role: "正文提到" });
+  }
+  if (shot.firstFrame?.type === "asset") {
+    const ffRef = shot.firstFrame;
+    const ffAsset = assets.find((a) => a.id === ffRef.assetId);
+    if (ffAsset) {
+      const hit = materials.find((m) => m.asset.id === ffAsset.id);
+      if (hit) hit.role = "@引用 · 首帧";
+      else materials.unshift({ asset: ffAsset, role: "首帧" });
+    }
+  }
+
+  // @ 候选：本段落已经在用的素材排前面，其余全量排后面
   const candidates = useMemo(() => {
     if (!mention) return [];
     const q = mention.query.toLowerCase();
-    return assets.filter((a) => !q || a.name.toLowerCase().includes(q) || a.type.toLowerCase().includes(q)).slice(0, 8);
-  }, [mention, assets]);
+    const ok = (a: Asset) => !q || a.name.toLowerCase().includes(q) || a.type.toLowerCase().includes(q);
+    const used = materials.map((m) => m.asset).filter(ok);
+    const usedIds = new Set(used.map((a) => a.id));
+    const rest = assets.filter((a) => !usedIds.has(a.id) && ok(a));
+    return [...used, ...rest].slice(0, 12);
+  }, [mention, assets, source, shot.firstFrame]);
+  const usedCount = candidates.filter((a) => materials.some((m) => m.asset.id === a.id)).length;
 
   const onEdit = (key: EditKey, value: string, caret: number) => {
     setActiveKey(key);
@@ -819,14 +908,19 @@ function ShotInspector({
     const el = boxes.current[key];
     const current = key === "free" ? text : draft[key];
     const caret = el?.selectionStart ?? current.length;
-    const next = current.slice(0, mention.start) + `@${asset.name} ` + current.slice(caret);
+    const no = pictureNo(asset);
+    const token = `<Picture ${no}>`;
+    const bare = current.slice(0, mention.start) + token + current.slice(caret);
     setMention(null);
     if (key === "free") {
+      const next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
       setText(next);
       setDraft(draftFromText(next));
       later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: draftFromText(next) }));
     } else {
-      const nextDraft = { ...draft, [key]: next };
+      const nextDraft = { ...draft, [key]: bare };
+      // 清单里没有的素材，顺便补进段头的参考图清单，编号才站得住
+      if (!pictureMap.has(asset.id)) nextDraft.preamble = ensurePictureInPreamble(nextDraft.preamble, no, asset.name);
       setDraft(nextDraft);
       setText(composeFields(nextDraft));
       later(() => api.patchShot(project.id, shot.id, { fields: nextDraft, prompt: composeFields(nextDraft) }));
@@ -883,50 +977,47 @@ function ShotInspector({
     }
   };
 
-  const renderMention = () => (
-    <div className="mention-pop">
-      <div className="mp-head">引用资产（↑↓ 选择，Enter 插入）</div>
-      {candidates.map((a, i) => {
-        const cover = a.variants.find((v) => v.id === a.cover) || a.variants[0];
-        return (
-          <div
-            key={a.id}
-            className={`mention-item${i === mention!.index ? " on" : ""}`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              insertMention(a);
-            }}
-          >
-            {cover?.url ? <img className="thumb" src={cover.url} alt="" /> : <span className="thumb" />}
-            <span className="nm">@{a.name}</span>
-            <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
+  const renderMention = () => {
+    const isUsed = (a: Asset) => materials.some((m) => m.asset.id === a.id);
+    // 清单里已有的用它的编号；清单外的按候选顺序依次编号，和插入后的真实结果一致
+    let nextNo = (pictureMap.size ? Math.max(...pictureMap.values()) : 0) + 1;
+    const numbered = candidates.map((a) => {
+      const known = pictureMap.get(a.id);
+      if (known) return { asset: a, no: known };
+      const no = nextNo;
+      nextNo += 1;
+      return { asset: a, no };
+    });
+    return (
+      <div className="mention-pop">
+        <div className="mp-head">插入参考图（↑↓ 选择，Enter 插入 &lt;Picture N&gt;）</div>
+        {numbered.map(({ asset: a, no }, i) => {
+          const cover = a.variants.find((v) => v.id === a.cover) || a.variants[0];
+          return (
+            <div key={a.id}>
+              {i === 0 && usedCount > 0 ? <div className="mp-group">本段落用到的</div> : null}
+              {i === usedCount ? <div className="mp-group">全部素材</div> : null}
+              <div
+                className={`mention-item${i === mention!.index ? " on" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertMention(a);
+                }}
+              >
+                {cover?.url ? <img className="thumb" src={cover.url} alt="" /> : <span className="thumb" />}
+                <span className="nm">{a.name}</span>
+                <span className="px">{`<Picture ${no}>`}</span>
+                <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
+                {isUsed(a) ? null : <span className="ty new">新</span>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const expanded = expandPrompt(project, source);
-  const atRegexp = (a: Asset) =>
-    new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
-  const referenced = assets.filter((a) => atRegexp(a).test(source));
-  // 本镜画面会用到的东西：提示词里 @ 到的资产 + 首帧参考 + 3D 机位截图
-  const materials: { asset: Asset; role: string }[] = referenced.map((a) => ({ asset: a, role: "@引用" }));
-  // 没写 @ 但正文里直接点名了资产（旧剧本、粘贴来的分镜表常这样），也算本镜素材
-  for (const a of assets) {
-    if (!a.name || a.name.length < 2) continue;
-    if (materials.some((m) => m.asset.id === a.id)) continue;
-    if (source.includes(a.name)) materials.push({ asset: a, role: "正文提到" });
-  }
-  if (shot.firstFrame?.type === "asset") {
-    const ffRef = shot.firstFrame;
-    const ffAsset = assets.find((a) => a.id === ffRef.assetId);
-    if (ffAsset) {
-      const hit = materials.find((m) => m.asset.id === ffAsset.id);
-      if (hit) hit.role = "@引用 · 首帧";
-      else materials.unshift({ asset: ffAsset, role: "首帧" });
-    }
-  }
 
   return (
     <div className="inspector">

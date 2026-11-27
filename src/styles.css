@@ -896,12 +896,46 @@ h4 {
 
 .mention-item .nm {
   font-size: 12.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-item .px {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .mention-item .ty {
   margin-left: auto;
   font-size: 10.5px;
   color: var(--faint);
+  flex: none;
+}
+
+.mention-item .ty.new {
+  margin-left: 0;
+  color: var(--accent);
+}
+
+.mention-pop .mp-group {
+  font-size: 10.5px;
+  color: var(--dim);
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--line-soft);
+  margin-top: 2px;
+}
+
+.mention-pop .mp-group:first-of-type {
+  border-top: 0;
+  margin-top: 0;
 }
 
 .expanded-hint {
