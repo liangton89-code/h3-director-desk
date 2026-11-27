@@ -601,34 +601,49 @@ const INLINE_KEYS: ReadonlySet<FieldKey> = new Set<FieldKey>(["overall_soundscap
 const FIELD_META: Record<FieldKey, { label: string; hint: string; ph: string }> = {
   subject_definitions: {
     label: "主体定义",
-    hint: "subject_definitions：把参考图和实体对应起来（<Subject N> 是 <Picture N> 中的谁/哪），有配音的再加 <Audio N> 是 <Subject N> 的音色参考。",
-    ph: "<Subject 1> 是 <Picture 1> 中的老杜，55岁挖泥船工人，花白寸头、方中带圆脸、荧光橙工装与黄色安全帽。\n<Audio 1> 是 <Subject 1> 的音色参考，男、粗哑、中年音、语速快。"
+    hint: "逐个主体写「<场景名/角色名> 是 <Picture N> 中的主体，…」。有参考图时禁止复述外貌服装，只写身份与当下状态；有配音的再加「<Audio N> 是 <角色名> 的音色参考，性别/年龄感/音色/语速」。",
+    ph: "<场景名> 是 <Picture 1> 中的主体，清晨浓雾、灰青色江面、挖泥船停于江心。\n老阎 是 <Picture 2> 中的主体，58岁法医、蹲姿、戴胶手套。\n<Audio 1> 是 老阎 的音色参考，男、低沉厚实、中老年音、句尾带叹。"
   },
   summary: {
     label: "一句话概要",
-    hint: "summary：以 [reference generation + audio reference] 开头的整段概览，一两句说清这段发生什么。",
-    ph: "[reference generation + audio reference] 浓雾江面航拍挖泥船，抓斗落泥露出一截白骨，切老杜探头惊疑说话。"
+    hint: "以 [reference generation + audio reference] 开头，一句话概括本段全部镜头的动作链。",
+    ph: "[reference generation + audio reference] 林澈蹼泥走向骨架，老阎手电初检报出性别年龄，两人对话确认死亡年限。"
   },
   retention_analysis: {
     label: "保留分析",
-    hint: "retention_analysis：逐个 Subject 写出现在哪些镜头、要保留什么（fully_preserved / reference）。",
-    ph: "<Subject 1> (出现在 [Shot 1], [Shot 2]): fully_preserved - 雾的浓度、江面灰青色全程一致。\n<Audio 1>: reference - 用其粗哑音色，不复制原声。"
+    hint: "逐个主体写「<主体名> (出现在 [Shot N], …): fully_preserved - 哪些视觉要素全程锁定」；音频行写「<Audio N>: reference - 只取音色与情绪，不复制原声」。",
+    ph: "<场景名> (出现在 [Shot 1], [Shot 3]): fully_preserved - 雾、封锁带、滩涂光线一致。\n<Audio 1>: reference - 只用其厚实音色，不复制原声。"
   },
   detailed_description: {
     label: "详细描述",
-    hint: "detailed_description：风格基调 + 声音约束，再按 [Shot N]（景别·运镜，起止秒）逐镜写动作与台词。",
-    ph: "目标视频为电影感3D写实都市剧风格（UE5、8K），悬疑黑包电影氛围。声音约束：仅老杜说话。\n[Shot 1]（航拍·大远景，0-4秒）：……\n[Shot 2]（切·大特写，4-8秒）：……"
+    hint: "先写「目标视频为<风格>，<氛围>，<本段光线基调>。声音约束：谁说话、谁无台词。」再逐镜「[Shot N]（景别·机位/运动，起-止秒）：动作…；台词写成 用 <Audio N> 情绪说：<角色名>，<d>[中文] 台词原文</d>」；末镜结尾保持 1 秒静止供截尾帧。",
+    ph: "目标视频为电影感3D写实都市剧（UE5、8K、电影级调色），悬疑黑色电影氛围，雾中冷藏调。声音约束：林澈与老阎说话。\n[Shot 1]（全景·跟拍，0-4秒）：林澈弯腰钻过封锁带，雨靴一步一拔走向骨架。\n[Shot 2]（切·中近景，4-9秒）：老阎蹲在骨架旁，手电扫过骨面，用 <Audio 1> 低沉厚实说：<d>[中文] 女性，骨盆窄。</d> 结尾保持1秒静止供截尾帧。"
   },
   overall_soundscape: {
     label: "环境声场",
-    hint: "overall_soundscape：只写画面内的环境声——风、水、机械、脚步，一行写完。",
-    ph: "江风掠过雾面、柴油机低频震动、抓斗金属哇当、细雨打铁皮。"
+    hint: "1-4 句：环境音 + 动作音 + 非语言人声；不含台词与配乐。",
+    ph: "滩涂泥水声、手电开关、江鸥远鸣、雨落泥面。"
   },
   non_diegetic_music: {
     label: "非画内音乐",
-    hint: "non_diegetic_music：画外配乐；没有就写 N/A。",
+    hint: "1-3 句：观众可闻、剧中人不可闻的配乐；无则写 N/A。",
     ph: "N/A"
   }
+};
+
+/** 「填模板」用：官方六段空骨架，替换掉占位就能写 */
+const SIX_TEMPLATE: FieldsDraft = {
+  preamble:
+    "【段01】<场景名>（总时长 Xs · N 镜 · 有/无台词）\n参考图清单：图1=<文件名>.png；图2=<文件名>.png；音频参考=<Audio 1>=<角色名>音色。",
+  subject_definitions:
+    "<场景名> 是 <Picture 1> 中的主体，<环境/光线/关键布局>。\n<角色名> 是 <Picture 2> 中的主体，<身份与当下状态>。\n<Audio 1> 是 <角色名> 的音色参考，<性别/年龄感/音色/语速>。",
+  summary: "[reference generation + audio reference] <一句话概括本段全部镜头动作链>。",
+  retention_analysis:
+    "<主体名> (出现在 [Shot 1], [Shot 3]): fully_preserved - <哪些视觉要素全程锁定>。\n<Audio 1>: reference - <只取音色与情绪，不复制原声>。",
+  detailed_description:
+    "目标视频为<风格>，<氛围>，<本段光线基调>。声音约束：<谁说话、谁无台词>。\n[Shot 1]（<景别·机位/运动>，0-X秒）：<画面动作>。<角色>用 <Audio 1> <情绪+语速+音量>说：<角色名>，<d>[中文] <台词原文></d>\n[Shot 2]（切·<景别>，X-Y秒）：<新镜头信息>……结尾保持 1 秒静止供截尾帧。",
+  overall_soundscape: "<1-4句环境音+动作音+非语言人声，不含台词与配乐>。",
+  non_diegetic_music: "<1-3句观众可闻、剧中人不可闻的配乐；无则 N/A>"
 };
 type FieldsDraft = Record<FieldKey, string> & { preamble: string };
 const EMPTY_FIELDS: FieldsDraft = {
@@ -912,6 +927,30 @@ function ShotInspector({
           </button>
           <button className={`btn sm ${mode === "free" ? "primary" : "ghost"}`} onClick={() => setMode("free")}>
             自由文本
+          </button>
+          <button
+            className="btn ghost sm"
+            title="把官方六段骨架填进空格子（已有内容不动）"
+            onClick={() => {
+              const next: FieldsDraft = { ...draft };
+              let filled = 0;
+              for (const key of ["preamble", ...FIELD_KEYS] as const) {
+                if (!next[key].trim() && SIX_TEMPLATE[key]) {
+                  next[key] = SIX_TEMPLATE[key];
+                  filled += 1;
+                }
+              }
+              if (!filled) {
+                toast("六格都已有内容，没动");
+                return;
+              }
+              setMode("fields");
+              setDraft(next);
+              later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
+              toast(`填了 ${filled} 格模板，把 <…> 换成你自己的`);
+            }}
+          >
+            填模板
           </button>
           <div className="spacer" />
           <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
