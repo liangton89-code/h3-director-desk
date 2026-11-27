@@ -338,6 +338,7 @@ export function ShotsView({
             onRefresh={refresh}
             onGoDirector={onGoDirector}
             onGoStudio={onGoStudio}
+            isFirstShot={project.chapters[0]?.shots[0]?.id === shot.id}
           />
         ) : (
           <div className="empty">
@@ -404,7 +405,8 @@ function Stage({
   jobs,
   onRefresh,
   onGoDirector,
-  onGoStudio
+  onGoStudio,
+  isFirstShot
 }: {
   project: Project;
   chapterTitle: string;
@@ -413,6 +415,8 @@ function Stage({
   onRefresh: () => Promise<Project>;
   onGoDirector: () => void;
   onGoStudio: () => void;
+  /** 只有第一个镜头能定画幅，后面的都沿用它的 */
+  isFirstShot: boolean;
 }) {
   const [title, setTitle] = useState(shot.title);
   const [aspect, setAspect] = useState<Aspect>(shot.aspect || project.aspect);
@@ -525,24 +529,30 @@ function Stage({
           onBlur={() => title !== shot.title && void patch({ title })}
         />
         <div className="spacer" />
-        <select
-          className="select"
-          title="画幅（只影响之后生成的预览与成品，已有片子不会重跑）"
-          style={{ width: 84, height: 28, padding: "0 8px" }}
-          value={aspect}
-          onChange={(e) => {
-            const next = e.target.value as Aspect;
-            setAspect(next);
-            // 后端收到镜头画幅时会顺带把项目默认也改掉：后面的镜头跟着沿用，不用逐个再选
-            void patch({ aspect: next }).then(() => toast(`画幅改为 ${next}，后面的镜头沿用这一档`));
-          }}
-        >
-          {ASPECTS.map((a) => (
-            <option key={a} value={a}>
-              {a}
-            </option>
-          ))}
-        </select>
+        {isFirstShot ? (
+          <select
+            className="select"
+            title="项目画幅：在这里定一次，后面的镜头全部沿用（只影响之后生成的预览与成品）"
+            style={{ width: 84, height: 28, padding: "0 8px" }}
+            value={aspect}
+            onChange={(e) => {
+              const next = e.target.value as Aspect;
+              setAspect(next);
+              // 后端收到镜头画幅时会顺带把项目默认也改掉：后面的镜头跟着沿用，不用逐个再选
+              void patch({ aspect: next }).then(() => toast(`画幅改为 ${next}，后面的镜头全部沿用`));
+            }}
+          >
+            {ASPECTS.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="tag" title="沿用第一个镜头定的画幅，要改去第一个镜头改">
+            {aspect} · 沿用
+          </span>
+        )}
         <div className="row" title="帧数（24fps，124 ≈ 5 秒）">
           <input
             className="input mono"
