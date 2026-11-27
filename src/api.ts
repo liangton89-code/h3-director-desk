@@ -90,6 +90,8 @@ export const api = {
     request<{ meta: unknown }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
 
   previewShot: (pid: string, sid: string) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST" }),
+  deletePreview: (pid: string, sid: string, jobId: string) =>
+    request<{ ok: boolean; shot: unknown }>(`/api/projects/${pid}/shots/${sid}/previews/${jobId}`, { method: "DELETE" }),
   previewChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean }) =>
     request<{ jobs: Job[]; skipped: number }>(`/api/projects/${pid}/chapters/${cid}/preview`, json(body)),
   produceShot: (pid: string, sid: string, body: { workflowKey?: string; params?: Record<string, unknown> }) =>

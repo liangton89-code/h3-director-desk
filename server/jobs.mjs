@@ -227,20 +227,35 @@ async function run(job) {
 
   const dir = shotDir(project.id, job.shotId);
   await fsp.mkdir(dir, { recursive: true });
-  const abs = path.join(dir, `${job.kind}.mp4`);
+  // 预览每次另存一份，旧的不覆盖，方便前后版本对比
+  const abs = path.join(dir, job.kind === "preview" ? `preview-${job.id}.mp4` : `${job.kind}.mp4`);
   const info = await comfy.downloadOutput(entry.outputs, abs);
   const found = findShot(project, job.shotId);
   if (found) {
     const rel = path.relative(projectDir(project.id), abs).split(path.sep).join("/");
-    found.shot[job.kind] = {
+    const record = {
       jobId: job.id,
       rel,
       file: info.file,
       workflowKey: job.workflowKey,
       at: new Date().toISOString(),
-      bytes: info.bytes
+      bytes: info.bytes,
+      length: Number(job.params?.length) || 0,
+      width: Number(job.params?.width) || 0,
+      height: Number(job.params?.height) || 0
     };
+    found.shot[job.kind] = record;
     found.shot.updatedAt = new Date().toISOString();
+
+    if (job.kind === "preview") {
+      const all = [record, ...(Array.isArray(found.shot.previews) ? found.shot.previews : [])];
+      // 最多留 12 个版本，多出来的连文件一起删
+      for (const old of all.slice(12)) {
+        const oldAbs = path.join(projectDir(project.id), String(old.rel || "").split("/").join(path.sep));
+        await fsp.rm(oldAbs, { force: true }).catch(() => {});
+      }
+      found.shot.previews = all.slice(0, 12);
+    }
 
     // 勾了「抽尾帧给下一镜」的，出完自动抽一张尾帧（失败不影响任务本身）
     if (found.shot.exportTail) {

@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --canvas: #0b0c0f;
   --panel: #111318;
   --panel-2: #161920;
@@ -1807,4 +1807,38 @@ h4 {
   flex: none;
   font-size: 9.5px;
   color: var(--faint);
+}
+
+/* 分镜台：多版本预览纵向堆叠（新的在下面，方便和上一版对着看） */
+.stage-body:has(.ver-stack) {
+  overflow-y: auto;
+  place-items: start center;
+}
+.ver-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 760px;
+  padding-bottom: 8px;
+}
+.ver-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ver-cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--faint);
+}
+.ver-card .frame {
+  max-height: 34vh;
+}
+.ver-card.latest .frame {
+  border-color: #3a3122;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(217, 161, 92, 0.25);
 }

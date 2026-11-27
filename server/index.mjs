@@ -183,6 +183,7 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
     "firstFrame",
     "from3d",
     "preview",
+    "previews",
     "final",
     "no",
     "useTail",
@@ -878,6 +879,25 @@ app.delete("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
   if (!found) throw store.httpError(404, "镜头不存在");
   found.shot.tail = null;
   found.shot.useTail = false;
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot });
+}));
+
+/* ---------------- 预览版本 ---------------- */
+
+app.delete("/api/projects/:id/shots/:sid/previews/:jobId", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const target = req.params.jobId;
+  const list = Array.isArray(found.shot.previews) ? found.shot.previews : [];
+  const hit = list.find((p) => p.jobId === target);
+  if (!hit) throw store.httpError(404, "这个预览版本不存在");
+  const remain = list.filter((p) => p.jobId !== target);
+  await fsp.rm(path.join(store.projectDir(project.id), String(hit.rel || "").split("/").join(path.sep)), { force: true }).catch(() => {});
+  found.shot.previews = remain;
+  // 删的是当前预览，就把最新的一版顶上
+  found.shot.preview = remain[0] || null;
   await store.saveProject(project);
   res.json({ ok: true, shot: found.shot });
 }));

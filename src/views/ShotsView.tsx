@@ -484,11 +484,29 @@ function Stage({
     }
   };
 
-  const videoSrc = shot.preview?.rel
-    ? mediaUrl(project.id, shot.preview.rel)
+  // 历次预览：老 → 新（新的排在下面，方便和上一版对着看）
+  const previewVersions = shot.previews?.length
+    ? [...shot.previews].reverse()
+    : shot.preview?.rel
+      ? [shot.preview]
+      : [];
+  const videoSrc = previewVersions.length
+    ? mediaUrl(project.id, previewVersions[previewVersions.length - 1].rel)
     : shot.final?.rel
       ? mediaUrl(project.id, shot.final.rel)
       : "";
+
+  const deleteVersion = async (jobId: string) => {
+    if (!jobId) return;
+    if (!window.confirm("删掉这一版预览？文件也一起删。")) return;
+    try {
+      await api.deletePreview(project.id, shot.id, jobId);
+      await onRefresh();
+      toast("已删除这一版预览");
+    } catch (error) {
+      toastError(error);
+    }
+  };
 
   const posterSrc = shot.from3d?.rel ? mediaUrl(project.id, shot.from3d.rel) : "";
 
@@ -572,12 +590,56 @@ function Stage({
           </div>
         )}
 
-        {!previewJob && !finalJob && videoSrc && (
+        {!previewJob && !finalJob && previewVersions.length > 0 && (
+          <div className="ver-stack">
+            {previewVersions.map((v, i) => {
+              const latest = i === previewVersions.length - 1;
+              return (
+                <div className={`ver-card${latest ? " latest" : ""}`} key={v.jobId || v.rel}>
+                  <div className="ver-cap">
+                    <span className={`tag${latest ? " accent" : ""}`}>
+                      {latest ? "最新" : `第 ${i + 1} 版`}
+                    </span>
+                    <span className="mono">{new Date(v.at).toLocaleTimeString("zh-CN")}</span>
+                    {v.length ? (
+                      <span className="mono">
+                        {(v.length / 24).toFixed(1)}s · {v.length} 帧
+                      </span>
+                    ) : null}
+                    <span className="mono">{v.workflowKey}</span>
+                    <div className="spacer" />
+                    <button
+                      className="btn ghost sm"
+                      title="删掉这一版（文件一起删）"
+                      onClick={() => void deleteVersion(v.jobId || "")}
+                    >
+                      <IconTrash size={11} />
+                    </button>
+                  </div>
+                  <div className="frame" style={{ aspectRatio: aspect.replace(":", " / ") }}>
+                    <video
+                      key={v.rel}
+                      ref={latest ? videoRef : undefined}
+                      src={mediaUrl(project.id, v.rel)}
+                      controls
+                      autoPlay={latest}
+                      loop
+                      muted
+                      playsInline
+                      poster={latest ? posterSrc || undefined : undefined}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!previewJob && !finalJob && !previewVersions.length && shot.final?.rel && (
           <div className="frame" style={{ aspectRatio: aspect.replace(":", " / ") }}>
             <video
-              key={videoSrc}
-              ref={videoRef}
-              src={videoSrc}
+              key={shot.final.rel}
+              src={mediaUrl(project.id, shot.final.rel)}
               controls
               autoPlay
               loop
@@ -588,7 +650,7 @@ function Stage({
           </div>
         )}
 
-        {!previewJob && !finalJob && !videoSrc && (
+        {!previewJob && !finalJob && !previewVersions.length && !shot.final?.rel && (
           <div className="frame" style={{ aspectRatio: aspect.replace(":", " / "), minWidth: 300 }}>
             {posterSrc ? (
               <img src={posterSrc} alt="3D 机位" />

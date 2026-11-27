@@ -57,6 +57,9 @@ export interface MediaRef {
   workflowKey: string;
   at: string;
   bytes?: number;
+  length?: number;
+  width?: number;
+  height?: number;
 }
 
 export interface From3D {
@@ -118,6 +121,8 @@ export interface Shot {
   /** 本镜出片后是否自动抽尾帧 */
   exportTail?: boolean;
   preview: MediaRef | null;
+  /** 历次预览（新的在前，最多 12 个），旧的不会被覆盖，方便前后对比 */
+  previews?: MediaRef[];
   final: MediaRef | null;
   createdAt: string;
   updatedAt: string;
