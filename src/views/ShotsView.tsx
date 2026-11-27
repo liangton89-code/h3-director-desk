@@ -8,6 +8,23 @@ import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFil
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "4:3"];
 const SHOOT_FPS = 24;
 
+/** 「填入模板」用：与 templates/剧本分镜导入模板.txt 同文 */
+const SCRIPT_TEMPLATE = `第1章 雨巷
+
+镜头1 书生入巷
+雨夜的青石长巷，@书生阿青 撑一把破油纸伞独自行走，长衫下摆湿透贴在腿上，积水映出两侧斑驳的白墙，镜头从中景缓慢推近到近景，冷蓝色调，只有屋檐滴水声
+
+镜头2 檐下避雨
+@书生阿青 退到一处门楼下收伞，抬头看见对面二层窗户透出昏黄灯光，窗纸上映出一个女人的剪影，镜头由仰视缓缓下移，雨丝在灯光里斜织
+
+第2章 旧梦
+
+镜头1 灯下回忆
+昏暗室内，@书生阿青 坐在桌边就着油灯看书，手指停在书页上不再翻动，目光失焦，镜头从手部特写缓慢拉开到全景，暖黄光与窗外冷雨形成对比，胶片颗粒感
+
+镜头2 门缝微光
+走廊尽头一道门缝透出微光，@书生阿青 的影子从走廊外侧靠近停在门外，镜头贴着地面低机位向前推进，影子边缘被光切出一条细亮线`;
+
 export function expandPrompt(project: Project, text: string) {
   return String(text || "").replace(/@([\u4e00-\u9fa5A-Za-z0-9_\-]+)/g, (whole, name: string) => {
     const asset = project.assets.find((a) => a.name === name);
@@ -340,6 +357,10 @@ export function ShotsView({
               />
             </div>
             <div className="modal-foot">
+              <button className="btn ghost" onClick={() => setScript(SCRIPT_TEMPLATE)} disabled={busy}>
+                填入模板
+              </button>
+              <div className="spacer" />
               <button className="btn ghost" onClick={() => setImporting(false)} disabled={busy}>
                 取消
               </button>

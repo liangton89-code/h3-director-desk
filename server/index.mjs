@@ -236,10 +236,12 @@ app.post("/api/projects/:id/import-script", wrap(async (req, res) => {
     }
     const isShot = SHOT_RE.test(head) || lines.length > 1;
     if (isShot) {
+      // 正文不含「镜头N 标题」这行，否则会被原样送进 ComfyUI 当提示词
+      const body = lines.slice(1).join("\n").trim();
       current.shots.push({
         ...makeShot(current.shots.length),
         title: head.replace(SHOT_RE, "").replace(/^[:：\s]+/, "").slice(0, 40) || `镜头 ${current.shots.length + 1}`,
-        prompt: block
+        prompt: body || head
       });
     }
   }
