@@ -33,6 +33,26 @@ const VOICE_PACES: { value: NonNullable<AssetVoice["pace"]>; label: string }[] =
 ];
 
 /** 从「音色：…」这句中文里猜档位，猜错可以手改。 */
+function AssetStage({ asset, variantId }: { asset: Asset; variantId: string }) {
+  const v = asset.variants.find((x) => x.id === variantId) || coverOf(asset);
+  if (!v) return null;
+  const isVideo = /\.(mp4|webm)$/i.test(v.file || "");
+  return (
+    <div className="asset-stage">
+      {isVideo ? (
+        <video src={v.url} muted loop autoPlay playsInline />
+      ) : (
+        <img src={v.url} alt={v.label} />
+      )}
+      <div className="stage-cap">
+        <span>{v.label || "变体"}</span>
+        <div className="spacer" />
+        {v.id === asset.cover && <span className="tag accent">封面</span>}
+      </div>
+    </div>
+  );
+}
+
 function guessVoice(line: string): AssetVoice {
   const text = String(line || "");
   const out: AssetVoice = {};
@@ -221,7 +241,9 @@ export function AssetsView({
             </div>
           )}
           {active && (
-            <div className="variants">
+            <div className="asset-body">
+              <AssetStage asset={active} variantId={activeVariant} />
+              <div className="variants">
               {active.variants.map((v) => {
                 const isVideo = /\.(mp4|webm)$/i.test(v.file || "");
                 return (
@@ -278,10 +300,11 @@ export function AssetsView({
                   </div>
                 );
               })}
-              <div className="dropzone" onClick={() => variantFileRef.current?.click()}>
-                <IconUpload size={17} />
-                <span>拖图进来 / 点击上传</span>
-                <span style={{ fontSize: 10.5 }}>豆包出图直接拖</span>
+                <div className="dropzone" onClick={() => variantFileRef.current?.click()}>
+                  <IconUpload size={17} />
+                  <span>拖图进来 / 点击上传</span>
+                  <span style={{ fontSize: 10.5 }}>豆包出图直接拖</span>
+                </div>
               </div>
             </div>
           )}

@@ -13,6 +13,7 @@ const child = spawn(CHROME, [
   "--disable-gpu",
   "--no-sandbox",
   "--no-first-run",
+  `--window-size=${process.env.PROBE_SIZE || "1600,1000"}`,
   `--remote-debugging-port=${PORT}`,
   `--user-data-dir=${profile}`,
   "about:blank"
@@ -121,5 +122,28 @@ console.log("=== 页面文字 ===");
 console.log(bodyText.replace(/\s+/g, " ").slice(0, 400));
 console.log("=== 采集到的问题 ===");
 console.log(logs.length ? logs.slice(0, 40).join("\n") : "（无）");
+
+const shotPath = process.env.PROBE_SHOT;
+if (shotPath) {
+  const sid = ++id;
+  const data = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), 8000);
+    const onMsg = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id !== sid) return;
+      clearTimeout(t);
+      ws.removeEventListener("message", onMsg);
+      resolve(m.result?.data || null);
+    };
+    ws.addEventListener("message", onMsg);
+    ws.send(JSON.stringify({ id: sid, method: "Page.captureScreenshot", params: { format: "png" } }));
+  });
+  if (data) {
+    fs.writeFileSync(shotPath, Buffer.from(data, "base64"));
+    console.log("=== 截图 ===", shotPath);
+  } else {
+    console.log("=== 截图失败 ===");
+  }
+}
 ws.close();
 child.kill();
