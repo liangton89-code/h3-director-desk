@@ -631,20 +631,6 @@ const FIELD_META: Record<FieldKey, { label: string; hint: string; ph: string }> 
   }
 };
 
-/** 「填模板」用：官方六段空骨架，替换掉占位就能写 */
-const SIX_TEMPLATE: FieldsDraft = {
-  preamble:
-    "【段01】<场景名>（总时长 Xs · N 镜 · 有/无台词）\n参考图清单：图1=<文件名>.png；图2=<文件名>.png；音频参考=<Audio 1>=<角色名>音色。",
-  subject_definitions:
-    "<场景名> 是 <Picture 1> 中的主体，<环境/光线/关键布局>。\n<角色名> 是 <Picture 2> 中的主体，<身份与当下状态>。\n<Audio 1> 是 <角色名> 的音色参考，<性别/年龄感/音色/语速>。",
-  summary: "[reference generation + audio reference] <一句话概括本段全部镜头动作链>。",
-  retention_analysis:
-    "<主体名> (出现在 [Shot 1], [Shot 3]): fully_preserved - <哪些视觉要素全程锁定>。\n<Audio 1>: reference - <只取音色与情绪，不复制原声>。",
-  detailed_description:
-    "目标视频为<风格>，<氛围>，<本段光线基调>。声音约束：<谁说话、谁无台词>。\n[Shot 1]（<景别·机位/运动>，0-X秒）：<画面动作>。<角色>用 <Audio 1> <情绪+语速+音量>说：<角色名>，<d>[中文] <台词原文></d>\n[Shot 2]（切·<景别>，X-Y秒）：<新镜头信息>……结尾保持 1 秒静止供截尾帧。",
-  overall_soundscape: "<1-4句环境音+动作音+非语言人声，不含台词与配乐>。",
-  non_diegetic_music: "<1-3句观众可闻、剧中人不可闻的配乐；无则 N/A>"
-};
 type FieldsDraft = Record<FieldKey, string> & { preamble: string };
 const EMPTY_FIELDS: FieldsDraft = {
   preamble: "",
@@ -701,6 +687,13 @@ function draftOf(shot: Shot): FieldsDraft {
   return { ...EMPTY_FIELDS, detailed_description: String(shot.prompt || "").trim() };
 }
 
+/** 把任意文本转成六格（能拆就拆，拆不出就整段当详细描述） */
+function draftFromText(text: string): FieldsDraft {
+  const parsed = parseSix(text);
+  if (parsed) return parsed;
+  return { ...EMPTY_FIELDS, detailed_description: String(text || "").trim() };
+}
+
 /** 六段拼回一条提示词（投递给 ComfyUI 的就是它，保留官方的 key: 开头） */
 function composeFields(draft: FieldsDraft) {
   const blocks: string[] = [];
@@ -753,6 +746,15 @@ function ShotInspector({
   const composed = composeFields(draft);
   const source = mode === "fields" ? composed : text;
 
+  /** 两个视图双向同步：切过去之前，把当前这面拼 / 拆给对面 */
+  const switchMode = (next: "fields" | "free") => {
+    if (next === mode) return;
+    if (next === "free") setText(composeFields(draft));
+    else setDraft(draftFromText(text));
+    setMention(null);
+    setMode(next);
+  };
+
   /** 停手 600ms 才落盘 */
   const later = (fn: () => Promise<unknown>) => {
     window.clearTimeout(timer.current);
@@ -769,11 +771,15 @@ function ShotInspector({
   const onEdit = (key: EditKey, value: string, caret: number) => {
     setActiveKey(key);
     if (key === "free") {
+      // 自由文本改动 → 反向拆回六格（下一页能看到同一份内容）
       setText(value);
-      later(() => api.patchShot(project.id, shot.id, { prompt: value, fields: null }));
+      setDraft(draftFromText(value));
+      later(() => api.patchShot(project.id, shot.id, { prompt: value, fields: draftFromText(value) }));
     } else {
       const next = { ...draft, [key]: value };
       setDraft(next);
+      // 六面改动 → 同步拼成自由文本（投递文本就是它）
+      setText(composeFields(next));
       later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
     }
     const m = /@([\u4e00-\u9fa5A-Za-z0-9_\-]*)$/.exec(value.slice(0, caret));
@@ -791,10 +797,12 @@ function ShotInspector({
     setMention(null);
     if (key === "free") {
       setText(next);
-      later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: null }));
+      setDraft(draftFromText(next));
+      later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: draftFromText(next) }));
     } else {
       const nextDraft = { ...draft, [key]: next };
       setDraft(nextDraft);
+      setText(composeFields(nextDraft));
       later(() => api.patchShot(project.id, shot.id, { fields: nextDraft, prompt: composeFields(nextDraft) }));
     }
     requestAnimationFrame(() => {
@@ -944,36 +952,11 @@ function ShotInspector({
 
       <div className="insp-section grow">
         <div className="row" style={{ marginBottom: 8 }}>
-          <button className={`btn sm ${mode === "fields" ? "primary" : "ghost"}`} onClick={() => setMode("fields")}>
+          <button className={`btn sm ${mode === "fields" ? "primary" : "ghost"}`} onClick={() => switchMode("fields")}>
             六面拆开
           </button>
-          <button className={`btn sm ${mode === "free" ? "primary" : "ghost"}`} onClick={() => setMode("free")}>
+          <button className={`btn sm ${mode === "free" ? "primary" : "ghost"}`} onClick={() => switchMode("free")}>
             自由文本
-          </button>
-          <button
-            className="btn ghost sm"
-            title="把官方六段骨架填进空格子（已有内容不动）"
-            onClick={() => {
-              const next: FieldsDraft = { ...draft };
-              let filled = 0;
-              for (const key of ["preamble", ...FIELD_KEYS] as const) {
-                if (!next[key].trim() && SIX_TEMPLATE[key]) {
-                  next[key] = SIX_TEMPLATE[key];
-                  filled += 1;
-                }
-              }
-              if (!filled) {
-                toast("六格都已有内容，没动");
-                return;
-              }
-              setMode("fields");
-              setDraft(next);
-              setOpenKey("preamble");
-              later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
-              toast(`填了 ${filled} 格模板，把 <…> 换成你自己的`);
-            }}
-          >
-            填模板
           </button>
           <div className="spacer" />
           <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
