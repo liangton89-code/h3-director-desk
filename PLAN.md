@@ -39,6 +39,8 @@
 - **4 步预览真实跑通**：768×1344 / 24fps / 5.17s / h264+aac，6,088,473B，`/media/...` 200。
 - 资产上传（curl multipart）→ 资产 + 母版变体 + `/media` 可访问。
 - 前端 headless `--dump-dom` 命中五个栏目名与 `pcard` → 渲染正常。
+- 黑屏修复后 CDP 复测：五个栏目全部正常渲染（分镜台/3D 台/生产台都有实际数据）；`/3d/models/ue-mannequin-retopology.glb` 加载正常；favicon 404 已消。
+- concat 用 3 个 2s 测试片真实跑通（`output/第2章 旧梦.mp4` 12,568B / 6.03s）；`/export` zip 200。
 
 ## 验证命令
 

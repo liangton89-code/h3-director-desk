@@ -12,3 +12,6 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# 联调/调试临时产物
+.smoke*/

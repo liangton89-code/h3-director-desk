@@ -7,7 +7,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "node server/index.mjs",
-    "build": "vite build && node scripts/build-3d.mjs",
+    "build": "node scripts/build-3d.mjs && vite build",
     "start": "node server/index.mjs --prod",
     "build:3d": "node scripts/build-3d.mjs"
   },

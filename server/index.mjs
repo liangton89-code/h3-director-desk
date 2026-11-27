@@ -630,7 +630,10 @@ app.get("/api/projects/:id/shots/:sid/scene", wrap(async (req, res) => {
 
 /* ---------------- 任务 / 事件 ---------------- */
 
-app.get("/api/jobs", wrap(async (_req, res) => res.json({ ok: true, ...jobs.queueState() })));
+app.get(
+  "/api/jobs",
+  wrap(async (_req, res) => res.json({ ok: true, jobs: jobs.listJobs(), ...jobs.queueState() }))
+);
 
 app.get("/api/events", (req, res) => {
   res.writeHead(200, {

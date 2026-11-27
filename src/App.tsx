@@ -128,7 +128,7 @@ export default function App() {
 
   // 任务队列走 SSE
   useEffect(() => {
-    void api.listJobs().then((d) => setJobs(d.jobs)).catch(() => {});
+    void api.listJobs().then((d) => setJobs(Array.isArray(d.jobs) ? d.jobs : [])).catch(() => {});
     const es = new EventSource("/api/events");
     es.addEventListener("job", (event) => {
       try {
@@ -169,7 +169,7 @@ export default function App() {
   }, [project]);
 
   const runningJob = useMemo(
-    () => jobs.find((j) => j.status === "running" && j.projectId === project?.id),
+    () => (jobs || []).find((j) => j.status === "running" && j.projectId === project?.id),
     [jobs, project?.id]
   );
 

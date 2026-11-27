@@ -1314,3 +1314,30 @@ h4 {
   background: #241511;
   color: #f3b3a1;
 }
+
+/* 崩溃兜底 */
+.crash {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 40px;
+  color: var(--text);
+  text-align: center;
+}
+.crash pre {
+  max-width: 720px;
+  white-space: pre-wrap;
+  color: var(--err);
+  font-size: 12.5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.crash-hint {
+  font-size: 11.5px;
+  color: var(--faint);
+}
