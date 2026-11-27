@@ -399,6 +399,8 @@ function Stage({
   const [busy, setBusy] = useState(false);
   const [bgBusy, setBgBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  /** 帧数用防抖落盘（不再靠 onBlur，焦点没丢也能存下来） */
+  const lengthTimer = useRef<number>(0);
 
   useEffect(() => {
     setTitle(shot.title);
@@ -420,6 +422,17 @@ function Stage({
     } catch (error) {
       toastError(error);
     }
+  };
+
+  /** 帧数：停手 600ms 就存，不靠失焦 */
+  const saveLength = (value: number) => {
+    window.clearTimeout(lengthTimer.current);
+    lengthTimer.current = window.setTimeout(() => {
+      void api
+        .patchShot(project.id, shot.id, { length: value })
+        .then(onRefresh)
+        .catch(toastError);
+    }, 600);
   };
 
   const runPreview = async () => {
@@ -472,6 +485,7 @@ function Stage({
         <div className="spacer" />
         <select
           className="select"
+          title="画幅（只影响之后生成的预览与成品，已有片子不会重跑）"
           style={{ width: 84, height: 28, padding: "0 8px" }}
           value={aspect}
           onChange={(e) => {
@@ -495,8 +509,18 @@ function Stage({
             max={600}
             step={4}
             value={length}
-            onChange={(e) => setLength(Number(e.target.value))}
-            onBlur={() => length !== shot.length && void patch({ length })}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              const next = Number.isFinite(raw) ? Math.min(600, Math.max(24, Math.round(raw))) : 124;
+              setLength(e.target.value === "" ? 0 : next);
+              if (e.target.value !== "") saveLength(next);
+            }}
+            onBlur={() => {
+              if (length < 24) {
+                setLength(124);
+                saveLength(124);
+              }
+            }}
           />
           <span style={{ fontSize: 11, color: "var(--faint)" }}>
             ≈{(length / SHOOT_FPS).toFixed(1)}s
