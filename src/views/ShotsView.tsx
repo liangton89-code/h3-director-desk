@@ -737,6 +737,8 @@ function ShotInspector({
   const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   const [activeKey, setActiveKey] = useState<EditKey>("detailed_description");
+  /** 六面/段头默认全折叠，点哪个展开哪个（一次只开一格） */
+  const [openKey, setOpenKey] = useState<EditKey | null>(null);
   const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
 
@@ -745,6 +747,7 @@ function ShotInspector({
     setText(shot.prompt);
     setMention(null);
     setActiveKey("detailed_description");
+    setOpenKey(null);
   }, [shot.id]);
 
   const composed = composeFields(draft);
@@ -965,6 +968,7 @@ function ShotInspector({
               }
               setMode("fields");
               setDraft(next);
+              setOpenKey("preamble");
               later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
               toast(`填了 ${filled} 格模板，把 <…> 换成你自己的`);
             }}
@@ -978,57 +982,55 @@ function ShotInspector({
         </div>
 
         {mode === "fields" ? (
-          <div className="field-grid">
-            <div className="field-row">
-              <div className="fr-head">
-                <label>段头 / 参考图清单</label>
-                <span className="fr-hint" title="不属六段，原样放在最前面：段号、时长、镜数、参考图与音频对应">
-                  不属六段，原样置顶
-                </span>
-              </div>
-              <div className="prompt-wrap">
-                <textarea
-                  ref={(el) => {
-                    boxes.current.preamble = el;
-                  }}
-                  className={`field-area${draft.preamble.trim() ? "" : " empty"}`}
-                  rows={2}
-                  value={draft.preamble}
-                  placeholder="【段 01】雾江·白骨出水（6s·3镜·有台词）\n参考图清单：图1=S01_城东江段清淤滩涂.png；图2=C10_老杜_半身_3D写实.png；音频参考=<Audio 1>。"
-                  onFocus={() => setActiveKey("preamble")}
-                  onChange={(e) => onEdit("preamble", e.target.value, e.target.selectionStart ?? 0)}
-                  onKeyDown={onFieldKeyDown}
-                  onBlur={() => window.setTimeout(() => setMention(null), 160)}
-                />
-                {activeKey === "preamble" && mention && candidates.length > 0 && renderMention()}
-              </div>
-            </div>
-            {FIELD_KEYS.map((key) => (
-              <div className="field-row" key={key}>
-                <div className="fr-head">
-                  <label>{FIELD_META[key].label}</label>
-                  <span className="fr-hint" title={FIELD_META[key].hint}>
-                    {FIELD_META[key].hint}
-                  </span>
-                </div>
-                <div className="prompt-wrap">
-                  <textarea
-                    ref={(el) => {
-                      boxes.current[key] = el;
+          <div className="field-list">
+            {(["preamble", ...FIELD_KEYS] as const).map((key) => {
+              const meta =
+                key === "preamble"
+                  ? { label: "段头 / 参考图清单", hint: "不属六段，原样放在最前面：段号、时长、镜数、参考图与音频对应", ph: "【段 01】雾江·白骨出水（6s·3镜·有台词）\n参考图清单：图1=S01_城东江段清淤滩涂.png；音频参考=<Audio 1>。" }
+                  : FIELD_META[key];
+              const value = draft[key];
+              const open = openKey === key;
+              const peek = value.trim().split("\n")[0].trim();
+              return (
+                <div className={`fold${open ? " open" : ""}`} key={key}>
+                  <button
+                    className="fold-head"
+                    type="button"
+                    onClick={() => {
+                      setOpenKey(open ? null : key);
+                      if (!open) setActiveKey(key);
                     }}
-                    className={`field-area${draft[key].trim() ? "" : " empty"}`}
-                    rows={2}
-                    value={draft[key]}
-                    placeholder={FIELD_META[key].ph}
-                    onFocus={() => setActiveKey(key)}
-                    onChange={(e) => onEdit(key, e.target.value, e.target.selectionStart ?? 0)}
-                    onKeyDown={onFieldKeyDown}
-                    onBlur={() => window.setTimeout(() => setMention(null), 160)}
-                  />
-                  {activeKey === key && mention && candidates.length > 0 && renderMention()}
+                  >
+                    <span className="fold-name">{meta.label}</span>
+                    <span className={`fold-peek${peek ? "" : " empty"}`}>
+                      {peek || (value.trim() ? "…" : "（空，点开写）")}
+                    </span>
+                    <span className="mono fold-n">{value.trim().length} 字</span>
+                  </button>
+                  {open && (
+                    <div className="fold-body">
+                      <p className="fr-hint">{meta.hint}</p>
+                      <div className="prompt-wrap">
+                        <textarea
+                          ref={(el) => {
+                            boxes.current[key] = el;
+                          }}
+                          className="field-area open"
+                          value={value}
+                          placeholder={meta.ph}
+                          autoFocus
+                          onFocus={() => setActiveKey(key)}
+                          onChange={(e) => onEdit(key, e.target.value, e.target.selectionStart ?? 0)}
+                          onKeyDown={onFieldKeyDown}
+                          onBlur={() => window.setTimeout(() => setMention(null), 160)}
+                        />
+                        {activeKey === key && mention && candidates.length > 0 && renderMention()}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="prompt-wrap">

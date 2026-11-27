@@ -1536,6 +1536,83 @@ h4 {
 }
 
 /* 提示词六面拆开 */
+/* 六面折叠：默认全收起，点开一格给足编辑空间 */
+.field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.fold {
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #0e1015;
+  overflow: hidden;
+}
+.fold.open {
+  border-color: var(--accent);
+}
+.fold-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fold-head:hover {
+  background: #14171d;
+}
+.fold-name {
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  flex: none;
+}
+.fold.open .fold-name {
+  color: var(--accent);
+}
+.fold-peek {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fold-peek.empty {
+  color: var(--faint);
+}
+.fold-n {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.fold-body {
+  padding: 0 9px 9px;
+}
+.fold-body .fr-hint {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--faint);
+  white-space: normal;
+}
+.fold-body .prompt-wrap {
+  min-height: 0;
+}
+.field-area.open {
+  min-height: 46vh;
+  resize: vertical;
+}
+
 .field-grid {
   display: flex;
   flex-direction: column;
