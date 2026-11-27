@@ -239,6 +239,27 @@ export function ShotsView({
                     </button>
                     <button
                       className="btn ghost sm"
+                      title={`预览本章还没预览的镜头（${c.shots.filter((s) => !s.preview?.rel).length} 个）`}
+                      disabled={!c.shots.some((s) => !s.preview?.rel)}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          const r = await api.previewChapter(project.id, c.id, { onlyMissing: true });
+                          toast(
+                            r.jobs.length
+                              ? `本章已排上 ${r.jobs.length} 个镜头的预览${r.skipped ? `，跳过已有预览的 ${r.skipped} 个` : ""}`
+                              : "本章每个镜头都已有预览"
+                          );
+                          await refresh();
+                        } catch (error) {
+                          toastError(error);
+                        }
+                      }}
+                    >
+                      <IconPlay size={11} />
+                    </button>
+                    <button
+                      className="btn ghost sm"
                       title="删除这一章"
                       onClick={async (e) => {
                         e.stopPropagation();

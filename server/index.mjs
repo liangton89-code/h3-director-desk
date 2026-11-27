@@ -713,6 +713,40 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   res.json({ ok: true, job, usedTail: Boolean(tail) });
 }));
 
+app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  const workflowKey = req.body?.workflowKey || project.workflows?.preview || "pi-h3-dwd-4step";
+  const onlyMissing = req.body?.onlyMissing !== false;
+  const queued = [];
+  for (const shot of chapter.shots) {
+    if (onlyMissing && shot.preview?.rel) continue;
+    const aspect = shot.aspect || project.aspect || "9:16";
+    const dims = DIMS[aspect] || DIMS["9:16"];
+    const tail = await tailFrameBuffer(project, shot);
+    const frame = tail || (await firstFrameBuffer(project, shot));
+    const promptText = expandPrompt(project, shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
+    queued.push(await jobs.enqueue({
+      project,
+      chapter,
+      shot,
+      kind: "preview",
+      workflowKey,
+      params: {
+        prompt: promptText,
+        width: dims.width,
+        height: dims.height,
+        length: Number(shot.length) || 124,
+        prefix: `h3desk/${project.id}/${shot.id}/preview`
+      },
+      firstFrameBuffer: frame?.buffer,
+      firstFrameName: frame?.name
+    }));
+  }
+  res.json({ ok: true, jobs: queued, skipped: chapter.shots.length - queued.length });
+}));
+
 app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const chapter = project.chapters.find((c) => c.id === req.params.cid);
