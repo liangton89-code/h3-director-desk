@@ -811,6 +811,25 @@ function ShotInspector({
     }
   };
 
+  // 尾帧承接：上一镜（扁平顺序）有没有尾帧，决定「采用」能不能勾
+  const [tailBusy, setTailBusy] = useState(false);
+  const prevShot = useMemo(() => {
+    const flat = project.chapters.flatMap((c) => c.shots);
+    const index = flat.findIndex((s) => s.id === shot.id);
+    return index > 0 ? flat[index - 1] : null;
+  }, [project.chapters, shot.id]);
+  const prevTail = Boolean(prevShot?.tail?.rel);
+  const prevTitle = prevShot?.title || "上一镜";
+  const tailLineText = `首帧承接：本段首帧取自上一段「${prevTitle}」的尾帧（<Picture 1>），人物、服化、光线与空间需与其完全衔接。`;
+
+  // 「采用尾帧」勾了但上一镜没尾帧时，自动取消并提示
+  useEffect(() => {
+    if (shot.useTail && !prevTail) {
+      void api.patchShot(project.id, shot.id, { useTail: false }).then(onRefresh).catch(toastError);
+      toast(prevShot ? `上一镜「${prevTitle}」还没尾帧，先去那一镜抽一帧` : "这是第一镜，没有上一镜尾帧可用");
+    }
+  }, [shot.useTail, prevTail, prevShot?.id]);
+
   const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (!mention) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1083,6 +1102,77 @@ function ShotInspector({
             </div>
           );
         })()}
+      </div>
+
+      <div className="insp-section">
+        <div className="row">
+          <span className="label">尾帧承接</span>
+          <div className="spacer" />
+          {tailBusy ? <span className="label">抽帧中…</span> : null}
+          {(shot.preview?.rel || shot.final?.rel) && (
+            <button
+              className="btn tiny"
+              disabled={tailBusy}
+              onClick={async () => {
+                setTailBusy(true);
+                try {
+                  await api.captureTail(project.id, shot.id);
+                  toast("尾帧抽好了");
+                  await onRefresh();
+                } catch (error) {
+                  toastError(error);
+                } finally {
+                  setTailBusy(false);
+                }
+              }}
+            >
+              {shot.tail?.rel ? "重抽尾帧" : "现在抽尾帧"}
+            </button>
+          )}
+        </div>
+
+        <label className={`check-row${prevTail ? "" : " off"}`}>
+          <input
+            type="checkbox"
+            checked={Boolean(shot.useTail)}
+            disabled={!prevTail}
+            onChange={(e) => void patch({ useTail: e.target.checked })}
+          />
+          <span>采用上一镜尾帧当首帧</span>
+          <em>{prevTail ? `上一镜「${prevTitle}」有尾帧` : `上一镜「${prevTitle}」还没尾帧`}</em>
+        </label>
+
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={Boolean(shot.exportTail)}
+            onChange={(e) => void patch({ exportTail: e.target.checked })}
+          />
+          <span>本镜出完自动抽尾帧给下一镜</span>
+        </label>
+
+        {shot.tail?.rel ? (
+          <div className="tail-card">
+            <img src={mediaUrl(project.id, shot.tail.rel)} alt="尾帧" />
+            <div>
+              <div className="label">本镜尾帧 · {shot.tail.source === "final" ? "成品" : "预览"}</div>
+              <button className="btn tiny ghost" onClick={async () => {
+                try {
+                  await api.clearTail(project.id, shot.id);
+                  await onRefresh();
+                } catch (error) {
+                  toastError(error);
+                }
+              }}>删掉尾帧</button>
+            </div>
+          </div>
+        ) : (
+          <p className="hint">本镜还没抽过尾帧。勾上先面两项，下一镜才能「首帧承接」。</p>
+        )}
+
+        {shot.useTail && prevTail ? (
+          <p className="hint ok">预览/生产时会自动把上一镜尾帧当首帧，并在提示词末尾追加一行：「{tailLineText}」</p>
+        ) : null}
       </div>
 
       <div className="insp-section">

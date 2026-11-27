@@ -929,6 +929,53 @@ h4 {
   align-items: center;
 }
 
+/* 尾帧承接 */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.check-row.off {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+.check-row input {
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.check-row em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tail-card {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin-top: 8px;
+  padding: 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #0e1015;
+}
+.tail-card img {
+  width: 84px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+}
+.hint.ok {
+  color: var(--accent);
+}
+
 .first-frame img {
   width: 74px;
   height: 52px;

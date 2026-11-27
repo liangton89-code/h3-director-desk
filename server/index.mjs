@@ -10,6 +10,7 @@ import * as store from "./store.mjs";
 import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
+import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, voiceStateExtra } from "./voice.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
@@ -173,7 +174,21 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
   const found = store.findShot(project, req.params.sid);
   if (!found) throw store.httpError(404, "镜头不存在");
   const body = req.body || {};
-  const allow = ["title", "prompt", "fields", "aspect", "length", "firstFrame", "from3d", "preview", "final", "no"];
+  const allow = [
+    "title",
+    "prompt",
+    "fields",
+    "aspect",
+    "length",
+    "firstFrame",
+    "from3d",
+    "preview",
+    "final",
+    "no",
+    "useTail",
+    "exportTail",
+    "tail"
+  ];
   for (const key of allow) {
     if (body[key] !== undefined) found.shot[key] = body[key];
   }
@@ -608,6 +623,30 @@ async function firstFrameBuffer(project, shot) {
   return null;
 }
 
+/* 尾帧承接：按扁平镜头顺序取上一镜；上一镜拍过尾帧才能「采用」 */
+function prevShotOf(project, shotId) {
+  const flat = [];
+  for (const chapter of project.chapters || []) for (const shot of chapter.shots || []) flat.push(shot);
+  const i = flat.findIndex((s) => s.id === shotId);
+  return i > 0 ? flat[i - 1] : null;
+}
+
+function tailPromptLine(prev) {
+  const name = String(prev?.title || "上一段").trim();
+  return `首帧承接：本段首帧取自上一段「${name}」的尾帧（<Picture 1>），人物、服化、光线与空间需与其完全衔接。`;
+}
+
+/** 本镜勾了「采用尾帧」且上一镜真有尾帧文件时才返回图片 */
+async function tailFrameBuffer(project, shot) {
+  if (!shot.useTail) return null;
+  const prev = prevShotOf(project, shot.id);
+  const rel = prev?.tail?.rel;
+  if (!rel) return null;
+  const abs = store.mediaAbsPath(project.id, rel);
+  if (!fs.existsSync(abs)) return null;
+  return { buffer: await fsp.readFile(abs), name: `tail_${prev.id}.png`, prev };
+}
+
 app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const found = store.findShot(project, req.params.sid);
@@ -615,7 +654,9 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const aspect = found.shot.aspect || project.aspect || "9:16";
   const dims = DIMS[aspect] || DIMS["9:16"];
   const workflowKey = project.workflows?.preview || "pi-h3-dwd-4step";
-  const frame = await firstFrameBuffer(project, found.shot);
+  const tail = await tailFrameBuffer(project, found.shot);
+  const frame = tail || (await firstFrameBuffer(project, found.shot));
+  const promptText = expandPrompt(project, found.shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
@@ -624,7 +665,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
     kind: "preview",
     workflowKey,
     params: {
-      prompt: expandPrompt(project, found.shot.prompt),
+      prompt: promptText,
       width: dims.width,
       height: dims.height,
       length: Number(found.shot.length) || 124,
@@ -635,7 +676,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
     firstFrameBuffer: frame?.buffer,
     firstFrameName: frame?.name
   });
-  res.json({ ok: true, job });
+  res.json({ ok: true, job, usedTail: Boolean(tail) });
 }));
 
 app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
@@ -646,7 +687,10 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   if (!workflowKey) throw store.httpError(400, "还没选生产工作流：先去生产台导入并指定");
   const aspect = found.shot.aspect || project.aspect || "9:16";
   const dims = DIMS[aspect] || DIMS["9:16"];
-  const frame = await firstFrameBuffer(project, found.shot);
+  const frame2 = await firstFrameBuffer(project, found.shot);
+  const tail = await tailFrameBuffer(project, found.shot);
+  const frame = tail || frame2;
+  const promptText = expandPrompt(project, found.shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
@@ -655,7 +699,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
     kind: "final",
     workflowKey,
     params: {
-      prompt: expandPrompt(project, found.shot.prompt),
+      prompt: promptText,
       width: dims.width,
       height: dims.height,
       length: Number(found.shot.length) || 124,
@@ -666,7 +710,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
     firstFrameBuffer: frame?.buffer,
     firstFrameName: frame?.name
   });
-  res.json({ ok: true, job });
+  res.json({ ok: true, job, usedTail: Boolean(tail) });
 }));
 
 app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
@@ -681,7 +725,9 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
     if (req.body?.onlyMissing && shot.final?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
     const dims = DIMS[aspect] || DIMS["9:16"];
-    const frame = await firstFrameBuffer(project, shot);
+    const tail = await tailFrameBuffer(project, shot);
+    const frame = tail || (await firstFrameBuffer(project, shot));
+    const promptText = expandPrompt(project, shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
     queued.push(await jobs.enqueue({
       project,
       chapter,
@@ -689,7 +735,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
       kind: "final",
       workflowKey,
       params: {
-        prompt: expandPrompt(project, shot.prompt),
+        prompt: promptText,
         width: dims.width,
         height: dims.height,
         length: Number(shot.length) || 124,
@@ -769,6 +815,39 @@ app.post("/api/projects/:id/shots/:sid/background", wrap(async (req, res) => {
   res.json({ ok: true, shot, background: shot.background, url: store.toMediaUrl(project.id, abs) });
 }));
 
+/* 抽尾帧：从本镜的成品（没有就预览）末尾抽一张，供下一镜「首帧承接」 */
+app.post("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const wantFinal = req.body?.source === "final" || (!shot.preview?.rel && shot.final?.rel);
+  const src = wantFinal ? shot.final?.rel : shot.preview?.rel;
+  if (!src) throw store.httpError(400, "这个镜头还没有视频，先生成预览或成品");
+
+  const srcAbs = store.mediaAbsPath(project.id, src);
+  if (!fs.existsSync(srcAbs)) throw store.httpError(404, "视频文件不在了");
+  const abs = path.join(store.shotDir(project.id, shot.id), "tail.jpg");
+  await extractTail(srcAbs, abs);
+  if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) throw store.httpError(500, "没抽到尾帧，可能视频太短");
+
+  const rel = path.relative(store.projectDir(project.id), abs).split(path.sep).join("/");
+  shot.tail = { rel, source: wantFinal ? "final" : "preview", atAt: new Date().toISOString() };
+  shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot, tail: shot.tail, url: store.toMediaUrl(project.id, abs) });
+}));
+
+app.delete("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  found.shot.tail = null;
+  found.shot.useTail = false;
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot });
+}));
+
 /* ---------------- 任务 / 事件 ---------------- */
 
 app.get(
@@ -792,20 +871,6 @@ app.get("/api/events", (req, res) => {
 });
 
 /* ---------------- 合成 / 导出 ---------------- */
-
-const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
-
-function runFfmpeg(args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(FFMPEG, args, { windowsHide: true });
-    let stderr = "";
-    child.stderr.on("data", (d) => (stderr += d.toString()));
-    child.on("error", (error) =>
-      reject(new Error(`调用 ffmpeg 失败（${FFMPEG}）：${error.message}。可用环境变量 FFMPEG_PATH 指定可执行文件。`))
-    );
-    child.on("close", (code) => (code === 0 ? resolve(stderr) : reject(new Error(`ffmpeg 退出码 ${code}：${stderr.slice(-400)}`))));
-  });
-}
 
 app.post("/api/projects/:id/chapters/:cid/concat", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);

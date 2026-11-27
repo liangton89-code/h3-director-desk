@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import * as comfy from "./comfy.mjs";
 import { applyParams, loadWorkflow } from "./workflows.mjs";
 import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
+import { extractTail } from "./ffmpeg.mjs";
 
 const jobs = new Map();
 const queue = [];
@@ -240,6 +241,22 @@ async function run(job) {
       bytes: info.bytes
     };
     found.shot.updatedAt = new Date().toISOString();
+
+    // 勾了「抽尾帧给下一镜」的，出完自动抽一张尾帧（失败不影响任务本身）
+    if (found.shot.exportTail) {
+      const tailAbs = path.join(dir, "tail.jpg");
+      try {
+        await extractTail(abs, tailAbs);
+        found.shot.tail = {
+          rel: path.relative(projectDir(project.id), tailAbs).split(path.sep).join("/"),
+          source: job.kind === "final" ? "final" : "preview",
+          atAt: new Date().toISOString()
+        };
+      } catch (error) {
+        job.tailError = String(error?.message || error);
+      }
+    }
+
     await saveProject(project);
     job.url = toMediaUrl(project.id, abs);
   }

@@ -1,4 +1,4 @@
-import type { Aspect, Asset, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, WorkflowInfo } from "./types";
+import type { Aspect, Asset, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, ShotTail, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -106,6 +106,12 @@ export const api = {
       `/api/projects/${pid}/shots/${sid}/background`,
       json(body)
     ),
+
+  /** 抽尾帧：给下一镜当首帧 */
+  captureTail: (pid: string, sid: string, body: { source?: "preview" | "final" } = {}) =>
+    request<{ shot: Shot; tail: ShotTail; url: string }>(`/api/projects/${pid}/shots/${sid}/tail`, json(body)),
+  clearTail: (pid: string, sid: string) =>
+    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/tail`, { method: "DELETE" }),
 
   listJobs: () => request<{ jobs: Job[] }>("/api/jobs")
 };

@@ -94,6 +94,12 @@ export interface ShotFields {
   preamble?: string;
 }
 
+export interface ShotTail {
+  rel: string;
+  source: "preview" | "final";
+  atAt: string;
+}
+
 export interface Shot {
   id: string;
   no: number;
@@ -105,6 +111,12 @@ export interface Shot {
   firstFrame: null | { type: "asset"; assetId: string; variantId?: string } | { type: "file"; file: string };
   from3d: From3D | null;
   background?: ShotBackground | null;
+  /** 本镜抽出的尾帧（给下一镜当首帧） */
+  tail?: ShotTail | null;
+  /** 本镜是否采用上一镜尾帧当首帧 */
+  useTail?: boolean;
+  /** 本镜出片后是否自动抽尾帧 */
+  exportTail?: boolean;
   preview: MediaRef | null;
   final: MediaRef | null;
   createdAt: string;
