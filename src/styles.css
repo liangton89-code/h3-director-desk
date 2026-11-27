@@ -1639,6 +1639,23 @@ h4 {
   color: var(--faint);
   white-space: normal;
 }
+.prompt-area.tall {
+  min-height: 62vh;
+  height: 62vh;
+  max-height: none;
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.prompt-area.tall:focus {
+  border-color: var(--accent-line);
+}
+
+.insp-section.grow .prompt-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .fold-body .prompt-wrap {
   min-height: 0;
 }

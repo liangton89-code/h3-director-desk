@@ -688,51 +688,6 @@ function parseSix(text: string): FieldsDraft | null {
   return next;
 }
 
-/** 读已有镜头：新版六段直接用；整段官方提示词自动拆开；旧版六面并进 detailed_description */
-function draftOf(shot: Shot): FieldsDraft {
-  const f = shot.fields as ShotFields | null | undefined;
-  if (f && (FIELD_KEYS.some((k) => String(f[k] || "").trim()) || String(f.preamble || "").trim())) {
-    const next: FieldsDraft = { ...EMPTY_FIELDS, preamble: String(f.preamble || "") };
-    for (const k of FIELD_KEYS) next[k] = String(f[k] || "");
-    return next;
-  }
-  if (f) {
-    const legacy = [f.subject, f.scene, f.framing, f.movement, f.light, f.style]
-      .map((v) => String(v || "").trim())
-      .filter(Boolean)
-      .join("。");
-    if (legacy) {
-      // 老镜头若整段就是官方格式文本，优先按六段拆；拆不出再当作一整段详细描述
-      const parsed = parseSix(shot.prompt || legacy);
-      if (parsed) return parsed;
-      return { ...EMPTY_FIELDS, detailed_description: legacy };
-    }
-  }
-  const parsed = parseSix(shot.prompt || "");
-  if (parsed) return parsed;
-  return { ...EMPTY_FIELDS, detailed_description: String(shot.prompt || "").trim() };
-}
-
-/** 把任意文本转成六格（能拆就拆，拆不出就整段当详细描述） */
-function draftFromText(text: string): FieldsDraft {
-  const parsed = parseSix(text);
-  if (parsed) return parsed;
-  return { ...EMPTY_FIELDS, detailed_description: String(text || "").trim() };
-}
-
-/** 六段拼回一条提示词（投递给 ComfyUI 的就是它，保留官方的 key: 开头） */
-function composeFields(draft: FieldsDraft) {
-  const blocks: string[] = [];
-  const pre = draft.preamble.trim();
-  if (pre) blocks.push(pre);
-  for (const k of FIELD_KEYS) {
-    const v = draft[k].trim();
-    if (!v) continue;
-    blocks.push(INLINE_KEYS.has(k) ? `${k}: ${v.replace(/\n+/g, " ")}` : `${k}:\n${v}`);
-  }
-  return blocks.join("\n\n");
-}
-
 type EditKey = FieldKey | "preamble" | "free";
 
 /** 段头里的「参考图清单：图1=xxx.png；图2=yyy.png」拆成 [{no,file}] */
@@ -802,36 +757,18 @@ function ShotInspector({
   setSelection: (s: Selection) => void;
   chapterId: string;
 }) {
-  const [mode, setMode] = useState<"fields" | "free">("fields");
-  const [draft, setDraft] = useState<FieldsDraft>(() => draftOf(shot));
   const [text, setText] = useState(shot.prompt);
   const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
-  const [activeKey, setActiveKey] = useState<EditKey>("detailed_description");
-  /** 六面/段头默认全折叠，点哪个展开哪个（一次只开一格） */
-  const [openKey, setOpenKey] = useState<EditKey | null>(null);
   const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
 
   useEffect(() => {
-    setDraft(draftOf(shot));
     setText(shot.prompt);
     setMention(null);
-    setActiveKey("detailed_description");
-    setOpenKey(null);
   }, [shot.id]);
 
-  const composed = composeFields(draft);
-  const source = mode === "fields" ? composed : text;
-
-  /** 两个视图双向同步：切过去之前，把当前这面拼 / 拆给对面 */
-  const switchMode = (next: "fields" | "free") => {
-    if (next === mode) return;
-    if (next === "free") setText(composeFields(draft));
-    else setDraft(draftFromText(text));
-    setMention(null);
-    setMode(next);
-  };
+  const source = text;
 
   /** 停手 600ms 才落盘 */
   const later = (fn: () => Promise<unknown>) => {
@@ -842,7 +779,7 @@ function ShotInspector({
   const assets = project.assets;
 
   // 参考图清单（段头里的 图N=文件名）→ 资产到 <Picture N> 的映射
-  const pictureMap = assetPictureMap(draft.preamble, assets);
+  const pictureMap = assetPictureMap(parseSix(text)?.preamble || text.split("\n").find((l) => l.includes("参考图清单")) || "", assets);
   const pictureNo = (asset: Asset) => {
     const known = pictureMap.get(asset.id);
     if (known) return known;
@@ -883,20 +820,10 @@ function ShotInspector({
   }, [mention, assets, source, shot.firstFrame]);
   const usedCount = candidates.filter((a) => materials.some((m) => m.asset.id === a.id)).length;
 
-  const onEdit = (key: EditKey, value: string, caret: number) => {
-    setActiveKey(key);
-    if (key === "free") {
-      // 自由文本改动 → 反向拆回六格（下一页能看到同一份内容）
-      setText(value);
-      setDraft(draftFromText(value));
-      later(() => api.patchShot(project.id, shot.id, { prompt: value, fields: draftFromText(value) }));
-    } else {
-      const next = { ...draft, [key]: value };
-      setDraft(next);
-      // 六面改动 → 同步拼成自由文本（投递文本就是它）
-      setText(composeFields(next));
-      later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
-    }
+  const onEdit = (value: string, caret: number) => {
+    setText(value);
+    // 原样存：不再拆/拼，输入什么就存什么
+    later(() => api.patchShot(project.id, shot.id, { prompt: value }));
     const m = /@([\u4e00-\u9fa5A-Za-z0-9_\-]*)$/.exec(value.slice(0, caret));
     if (m) setMention({ query: m[1], start: caret - m[0].length, index: 0 });
     else setMention(null);
@@ -904,31 +831,20 @@ function ShotInspector({
 
   const insertMention = (asset: Asset) => {
     if (!mention) return;
-    const key = activeKey;
-    const el = boxes.current[key];
-    const current = key === "free" ? text : draft[key];
-    const caret = el?.selectionStart ?? current.length;
+    const el = boxes.current.free;
+    const caret = el?.selectionStart ?? text.length;
     const no = pictureNo(asset);
     const token = `<Picture ${no}>`;
-    const bare = current.slice(0, mention.start) + token + current.slice(caret);
+    const bare = text.slice(0, mention.start) + token + text.slice(caret);
+    // 清单里没有的素材，顺便补进参考图清单，编号才站得住
+    const next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
+    setText(next);
     setMention(null);
-    if (key === "free") {
-      const next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
-      setText(next);
-      setDraft(draftFromText(next));
-      later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: draftFromText(next) }));
-    } else {
-      const nextDraft = { ...draft, [key]: bare };
-      // 清单里没有的素材，顺便补进段头的参考图清单，编号才站得住
-      if (!pictureMap.has(asset.id)) nextDraft.preamble = ensurePictureInPreamble(nextDraft.preamble, no, asset.name);
-      setDraft(nextDraft);
-      setText(composeFields(nextDraft));
-      later(() => api.patchShot(project.id, shot.id, { fields: nextDraft, prompt: composeFields(nextDraft) }));
-    }
+    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     requestAnimationFrame(() => {
-      const target = boxes.current[key];
+      const target = boxes.current.free;
       target?.focus();
-      const pos = mention.start + asset.name.length + 2;
+      const pos = mention.start + token.length;
       target?.setSelectionRange(pos, pos);
     });
   };
@@ -1069,86 +985,27 @@ function ShotInspector({
 
       <div className="insp-section grow">
         <div className="row" style={{ marginBottom: 8 }}>
-          <button className={`btn sm ${mode === "fields" ? "primary" : "ghost"}`} onClick={() => switchMode("fields")}>
-            六面拆开
-          </button>
-          <button className={`btn sm ${mode === "free" ? "primary" : "ghost"}`} onClick={() => switchMode("free")}>
-            自由文本
-          </button>
+          <span className="label">提示词（H3 原文，写什么就存什么）</span>
           <div className="spacer" />
           <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
             {source.length} 字 → 投递 {expanded.length} 字
           </span>
         </div>
 
-        {mode === "fields" ? (
-          <div className="field-list">
-            {(["preamble", ...FIELD_KEYS] as const).map((key) => {
-              const meta =
-                key === "preamble"
-                  ? { label: "段头 / 参考图清单", hint: "不属六段，原样放在最前面：段号、时长、镜数、参考图与音频对应", ph: "【段 01】雾江·白骨出水（6s·3镜·有台词）\n参考图清单：图1=S01_城东江段清淤滩涂.png；音频参考=<Audio 1>。" }
-                  : FIELD_META[key];
-              const value = draft[key];
-              const open = openKey === key;
-              const peek = value.trim().split("\n")[0].trim();
-              return (
-                <div className={`fold${open ? " open" : ""}`} key={key}>
-                  <button
-                    className="fold-head"
-                    type="button"
-                    onClick={() => {
-                      setOpenKey(open ? null : key);
-                      if (!open) setActiveKey(key);
-                    }}
-                  >
-                    <span className="fold-name">{meta.label}</span>
-                    <span className={`fold-peek${peek ? "" : " empty"}`}>
-                      {peek || (value.trim() ? "…" : "（空，点开写）")}
-                    </span>
-                    <span className="mono fold-n">{value.trim().length} 字</span>
-                  </button>
-                  {open && (
-                    <div className="fold-body">
-                      <p className="fr-hint">{meta.hint}</p>
-                      <div className="prompt-wrap">
-                        <textarea
-                          ref={(el) => {
-                            boxes.current[key] = el;
-                          }}
-                          className="field-area open"
-                          value={value}
-                          placeholder={meta.ph}
-                          autoFocus
-                          onFocus={() => setActiveKey(key)}
-                          onChange={(e) => onEdit(key, e.target.value, e.target.selectionStart ?? 0)}
-                          onKeyDown={onFieldKeyDown}
-                          onBlur={() => window.setTimeout(() => setMention(null), 160)}
-                        />
-                        {activeKey === key && mention && candidates.length > 0 && renderMention()}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="prompt-wrap">
-            <textarea
-              ref={(el) => {
-                boxes.current.free = el;
-              }}
-              className="prompt-area"
-              value={text}
-              placeholder="整段写也行；切回「六面拆开」会按 subject_definitions / summary / … 自动拆开"
-              onFocus={() => setActiveKey("free")}
-              onChange={(e) => onEdit("free", e.target.value, e.target.selectionStart ?? 0)}
-              onKeyDown={onFieldKeyDown}
-              onBlur={() => window.setTimeout(() => setMention(null), 160)}
-            />
-            {activeKey === "free" && mention && candidates.length > 0 && renderMention()}
-          </div>
-        )}
+        <div className="prompt-wrap">
+          <textarea
+            ref={(el) => {
+              boxes.current.free = el;
+            }}
+            className="prompt-area tall"
+            value={text}
+            placeholder="整段粘贴 / 手写 H3 提示词：段头＋参考图清单＋六段正文。输入 @ 可插入 <Picture N>。"
+            onChange={(e) => onEdit(e.target.value, e.target.selectionStart ?? 0)}
+            onKeyDown={onFieldKeyDown}
+            onBlur={() => window.setTimeout(() => setMention(null), 160)}
+          />
+          {mention && candidates.length > 0 && renderMention()}
+        </div>
 
         <div className="row" style={{ marginTop: 8 }}>
           <button className="btn ghost sm" onClick={() => setShowExpanded((v) => !v)}>
@@ -1157,7 +1014,7 @@ function ShotInspector({
           <div className="spacer" />
           {referenced.map((a) => (
             <span key={a.id} className="tag accent">
-              @{a.name}
+              {a.name}
             </span>
           ))}
         </div>
@@ -1338,25 +1195,14 @@ function ShotInspector({
               onClick={() => {
                 const line = shot.from3d?.cameraText || "";
                 if (!line) return;
-                if (mode === "free") {
-                  if (text.includes("镜头：")) {
-                    toast("已经追加过了");
-                    return;
-                  }
-                  const next = `${text}\n镜头：${line}`.trim();
-                  setText(next);
-                  later(() => api.patchShot(project.id, shot.id, { prompt: next, fields: null }));
-                } else {
-                  if (draft.detailed_description.includes("镜头：")) {
-                    toast("已经追加过了");
-                    return;
-                  }
-                  const cur = draft.detailed_description.trim();
-                  const next = { ...draft, detailed_description: cur ? `${cur}\n镜头：${line}` : `镜头：${line}` };
-                  setDraft(next);
-                  later(() => api.patchShot(project.id, shot.id, { fields: next, prompt: composeFields(next) }));
+                if (text.includes("镜头：")) {
+                  toast("已经追加过了");
+                  return;
                 }
-                toast("已追加到「详细描述」");
+                const next = `${text}\n镜头：${line}`.trim();
+                setText(next);
+                later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+                toast("已追加到提示词末尾");
               }}
             >
               把机位语言追加到提示词
