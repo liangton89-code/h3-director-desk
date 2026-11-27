@@ -504,10 +504,11 @@ function Stage({
       : "";
 
   const deleteVersion = async (jobId: string) => {
-    if (!jobId) return;
     if (!window.confirm("删掉这一版预览？文件也一起删。")) return;
     try {
-      await api.deletePreview(project.id, shot.id, jobId);
+      // 老数据没有版本号，走「删当前预览」这条
+      if (jobId) await api.deletePreview(project.id, shot.id, jobId);
+      else await api.clearPreview(project.id, shot.id);
       await onRefresh();
       toast("已删除这一版预览");
     } catch (error) {

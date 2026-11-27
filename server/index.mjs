@@ -222,6 +222,8 @@ app.delete("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
     chapter.shots = chapter.shots.filter((s) => s.id !== req.params.sid);
   }
   await store.saveProject(project);
+  // 镜头目录（预览/成品/尾帧/机位截图）一起清掉，不留死文件
+  await fsp.rm(store.shotDir(project.id, req.params.sid), { recursive: true, force: true }).catch(() => {});
   res.json({ ok: true });
 }));
 
@@ -903,13 +905,30 @@ app.delete("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
 
 /* ---------------- 预览版本 ---------------- */
 
+// 老数据没有版本列表时（只有一个 preview.mp4），删「当前预览」
+app.delete("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const rel = found.shot.preview?.rel;
+  if (!rel) throw store.httpError(404, "这个镜头还没有预览");
+  await fsp.rm(path.join(store.projectDir(project.id), String(rel).split("/").join(path.sep)), { force: true }).catch(() => {});
+  const remain = (Array.isArray(found.shot.previews) ? found.shot.previews : []).filter((p) => p.rel !== rel);
+  found.shot.previews = remain;
+  found.shot.preview = remain[0] || null;
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot });
+}));
+
 app.delete("/api/projects/:id/shots/:sid/previews/:jobId", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const found = store.findShot(project, req.params.sid);
   if (!found) throw store.httpError(404, "镜头不存在");
   const target = req.params.jobId;
   const list = Array.isArray(found.shot.previews) ? found.shot.previews : [];
-  const hit = list.find((p) => p.jobId === target);
+  // 老数据没有 versions 列表，只有一个 preview：jobId 对得上当前预览也算命中
+  const legacy = !list.some((p) => p.jobId === target) && found.shot.preview?.jobId === target ? found.shot.preview : null;
+  const hit = list.find((p) => p.jobId === target) || legacy;
   if (!hit) throw store.httpError(404, "这个预览版本不存在");
   const remain = list.filter((p) => p.jobId !== target);
   await fsp.rm(path.join(store.projectDir(project.id), String(hit.rel || "").split("/").join(path.sep)), { force: true }).catch(() => {});

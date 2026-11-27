@@ -90,6 +90,9 @@ export const api = {
     request<{ meta: unknown }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
 
   previewShot: (pid: string, sid: string) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST" }),
+  /** 老数据只有一个 preview.mp4，删当前预览 */
+  clearPreview: (pid: string, sid: string) =>
+    request<{ ok: boolean; shot: unknown }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "DELETE" }),
   deletePreview: (pid: string, sid: string, jobId: string) =>
     request<{ ok: boolean; shot: unknown }>(`/api/projects/${pid}/shots/${sid}/previews/${jobId}`, { method: "DELETE" }),
   previewChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean }) =>
