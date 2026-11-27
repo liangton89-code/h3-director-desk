@@ -439,7 +439,7 @@ function Stage({
     setBusy(true);
     try {
       await api.previewShot(project.id, shot.id);
-      toast("预览已排队（4 步 / 5 秒）");
+      toast(`预览已排队（${project.workflows?.preview || "pi-h3-dwd-4step"}）`);
     } catch (error) {
       toastError(error);
     } finally {
@@ -575,7 +575,9 @@ function Stage({
               <div className="placeholder">
                 <IconFilm size={24} />
                 <div>这个镜头还没出片</div>
-                <div style={{ fontSize: 11.5 }}>写提示词 → 一键预览（4 步，约 5 秒）</div>
+                <div style={{ fontSize: 11.5 }}>
+                写提示词 → 一键预览（{project.workflows?.preview || "pi-h3-dwd-4step"}）
+              </div>
               </div>
             )}
           </div>

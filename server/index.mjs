@@ -669,7 +669,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
       width: dims.width,
       height: dims.height,
       length: Number(found.shot.length) || 124,
-      steps: 4,
+      // 步数不写死：让工作流自带（2 步档就是 2 步，4 步档就是 4 步）
       prefix: `h3desk/${project.id}/${found.shot.id}/preview`,
       ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
     },
