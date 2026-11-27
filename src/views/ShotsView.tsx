@@ -829,15 +829,57 @@ function parsePictureList(preamble: string): { no: number; file: string }[] {
   return out;
 }
 
-/** 资产 → 参考图编号（按清单里的文件名匹配资产名，长名字优先，避免「老杜」吃掉「老杜徒弟」） */
-function assetPictureMap(preamble: string, assets: Asset[]): Map<string, number> {
+/**
+ * 文件名和资产名做归一化对比：去掉 S02_/C10_/P03_ 这类编号前缀、扩展名、
+ * 下划线/连字符/空格/括号，剩下的字用来比对。
+ */
+function normName(text: string): string {
+  return String(text || "")
+    .replace(/\.[a-z0-9]{2,4}$/i, "")
+    .replace(/^[A-Za-z]{1,3}\d{1,3}[_\-—]?/, "")
+    .replace(/[（）()\-_—·、,，。/\s]/g, "")
+    .trim();
+}
+
+/** 词序可能反了（老式录音机与无标签磁带 ↔ 无标签磁带与旧录音机），拆词比交集 */
+function tokensOf(text: string): string[] {
+  return normName(text)
+    .split(/与|和|的/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+function matchScore(fileName: string, assetName: string): number {
+  const f = normName(fileName);
+  const a = normName(assetName);
+  if (!f || !a) return 0;
+  if (f === a) return 100;
+  if (f.includes(a) || a.includes(f)) return 60 + Math.min(a.length, 6);
+  const ft = tokensOf(fileName);
+  const at = tokensOf(assetName);
+  const shared = ft.filter((t) => at.some((x) => x.includes(t) || t.includes(x)));
+  if (shared.length >= 2) return 30 + shared.join("").length;
+  return 0;
+}
+
+/** 资产 → 参考图编号；对不上的文件名单独列出来，界面上要显式标「资产库没有」 */
+function assetPictureMap(
+  preamble: string,
+  assets: Asset[]
+): { map: Map<string, number>; missing: { no: number; file: string }[] } {
   const map = new Map<string, number>();
-  const ordered = assets.filter((a) => a.name).sort((a, b) => b.name.length - a.name.length);
+  const missing: { no: number; file: string }[] = [];
   for (const item of parsePictureList(preamble)) {
-    const hit = ordered.find((a) => !map.has(a.id) && item.file.includes(a.name));
-    if (hit) map.set(hit.id, item.no);
+    let best: { id: string; score: number } | null = null;
+    for (const a of assets) {
+      if (!a.name || map.has(a.id)) continue;
+      const score = matchScore(item.file, a.name);
+      if (score > 0 && (!best || score > best.score)) best = { id: a.id, score };
+    }
+    if (best) map.set(best.id, item.no);
+    else missing.push(item);
   }
-  return map;
+  return { map, missing };
 }
 
 /** 往段头的参考图清单里补一条；没有清单行就在段头下面新起一行 */
@@ -964,7 +1006,12 @@ function ShotInspector({
   const assets = project.assets;
 
   // 参考图清单（段头里的 图N=文件名）→ 资产到 <Picture N> 的映射
-  const pictureMap = assetPictureMap(parseSix(text)?.preamble || text.split("\n").find((l) => l.includes("参考图清单")) || "", assets);
+  const pictureIndex = assetPictureMap(
+    parseSix(text)?.preamble || text.split("\n").find((l) => l.includes("参考图清单")) || "",
+    assets
+  );
+  const pictureMap = pictureIndex.map;
+  const missingPictures = pictureIndex.missing;
   const pictureNo = (asset: Asset) => {
     const known = pictureMap.get(asset.id);
     if (known) return known;
@@ -1039,7 +1086,13 @@ function ShotInspector({
   const atRegexp = (a: Asset) =>
     new RegExp(`@${a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
   const usedPictures = new Set([...source.matchAll(/<Picture\s*(\d+)>/g)].map((m) => Number(m[1])));
-  const referenced = assets.filter((a) => atRegexp(a).test(source) || usedPictures.has(pictureNo(a)));
+  // 只有清单里真的给了编号、且正文用到这个编号的资产才算「本镜用到」；
+  // 不在清单里的资产 pictureNo 是「下一个号」，不能拿来判断。
+  const referenced = assets.filter((a) => {
+    if (atRegexp(a).test(source)) return true;
+    const no = pictureMap.get(a.id);
+    return typeof no === "number" && usedPictures.has(no);
+  });
   // 本镜画面会用到的东西：提示词里 @ 到的资产 + 正文点到名 + 首帧参考
   const materials: { asset: Asset; role: string }[] = referenced.map((a) => ({ asset: a, role: "@引用" }));
   for (const a of assets) {
@@ -1420,7 +1473,7 @@ function ShotInspector({
         <div className="row">
           <span className="label">本镜用到的素材</span>
           <div className="spacer" />
-          <span className="label">{materials.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
+          <span className="label">{materials.length + missingPictures.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
           <select
             className="select"
             style={{ width: 108, height: 26, padding: "0 7px" }}
@@ -1480,6 +1533,21 @@ function ShotInspector({
               </div>
             );
           })}
+          {missingPictures.map((m) => (
+            <div
+              key={`miss-${m.no}`}
+              className="mat-card missing"
+              title={`参考图清单里写了 ${m.file}，但资产库里没有对应的资产。去资产库导入这张图，或者把清单里的文件名改成已有资产名。`}
+            >
+              <div className="mat-img">
+                <div className="ff-empty">没导入</div>
+              </div>
+              <div className="mat-cap">
+                <span>{m.file.replace(/\.[a-z0-9]{2,4}$/i, "")}</span>
+                <span className="mono">图{m.no} · 缺资产</span>
+              </div>
+            </div>
+          ))}
           {shot.from3d?.rel ? (
             <div className="mat-card" title="3D 台回存的机位截图">
               <div className="mat-img">
@@ -1492,9 +1560,14 @@ function ShotInspector({
             </div>
           ) : null}
         </div>
-        {!materials.length && !shot.from3d?.rel && (
+        {!materials.length && !missingPictures.length && !shot.from3d?.rel && (
           <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>
             提示词里 @ 一个资产，这里就会显示它的缩略图。
+          </div>
+        )}
+        {missingPictures.length > 0 && (
+          <div style={{ fontSize: 11, color: "var(--warn, #d3a13f)", marginTop: 6 }}>
+            有 {missingPictures.length} 张参考图在资产库里找不到，去资产库按文件名导入就行。
           </div>
         )}
       </div>
