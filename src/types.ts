@@ -63,6 +63,14 @@ export interface From3D {
   at: string;
 }
 
+/** 从视频里抽出的一帧，当这个镜头在 3D 台的背景板。 */
+export interface ShotBackground {
+  rel: string;
+  at: number;
+  source: "preview" | "final";
+  atAt: string;
+}
+
 export interface ShotFields {
   subject: string;
   scene: string;
@@ -82,6 +90,7 @@ export interface Shot {
   length: number;
   firstFrame: null | { type: "asset"; assetId: string; variantId?: string } | { type: "file"; file: string };
   from3d: From3D | null;
+  background?: ShotBackground | null;
   preview: MediaRef | null;
   final: MediaRef | null;
   createdAt: string;

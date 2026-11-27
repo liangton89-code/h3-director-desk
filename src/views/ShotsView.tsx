@@ -4,7 +4,7 @@ import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
 import type { Aspect, Asset, Job, Project, Shot } from "../types";
 import type { Selection } from "../App";
-import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm } from "../icons";
+import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm, IconLayers } from "../icons";
 
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "4:3"];
 const SHOOT_FPS = 24;
@@ -397,6 +397,8 @@ function Stage({
   const [aspect, setAspect] = useState<Aspect>(shot.aspect || project.aspect);
   const [length, setLength] = useState(shot.length || 124);
   const [busy, setBusy] = useState(false);
+  const [bgBusy, setBgBusy] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setTitle(shot.title);
@@ -429,6 +431,22 @@ function Stage({
       toastError(error);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const grabBackground = async () => {
+    const video = videoRef.current;
+    const at = video ? Math.round(video.currentTime * 10) / 10 : 0;
+    const source: "preview" | "final" = shot.preview?.rel ? "preview" : "final";
+    setBgBusy(true);
+    try {
+      await api.captureBackground(project.id, shot.id, { source, at });
+      await onRefresh();
+      toast(`已把 ${at.toFixed(1)}s 那一帧存成 3D 台背景板`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBgBusy(false);
     }
   };
 
@@ -511,7 +529,17 @@ function Stage({
 
         {!previewJob && !finalJob && videoSrc && (
           <div className="frame" style={{ aspectRatio: aspect.replace(":", " / ") }}>
-            <video key={videoSrc} src={videoSrc} controls autoPlay loop muted playsInline poster={posterSrc || undefined} />
+            <video
+              key={videoSrc}
+              ref={videoRef}
+              src={videoSrc}
+              controls
+              autoPlay
+              loop
+              muted
+              playsInline
+              poster={posterSrc || undefined}
+            />
           </div>
         )}
 
@@ -537,10 +565,19 @@ function Stage({
         <button className="btn" onClick={onGoDirector}>
           <IconCamera size={14} /> 去 3D 台调整
         </button>
+        <button
+          className="btn"
+          onClick={() => void grabBackground()}
+          disabled={!videoSrc || bgBusy}
+          title="把画面上当前这一帧存下来，进 3D 台时当背景板"
+        >
+          <IconLayers size={13} /> {bgBusy ? "抽帧中…" : "抽这一帧当 3D 背景"}
+        </button>
         <button className="btn" onClick={onGoStudio}>
           去生产台
         </button>
         <div className="spacer" />
+        {shot.background && <span className="meta-chip mono">背景板 {shot.background.at.toFixed(1)}s</span>}
         <span className="meta-chip mono">{shot.preview?.at ? `预览 ${new Date(shot.preview.at).toLocaleTimeString("zh-CN")}` : "无预览"}</span>
         <span className="meta-chip mono">{shot.final?.at ? "已有成品" : "无成品"}</span>
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}

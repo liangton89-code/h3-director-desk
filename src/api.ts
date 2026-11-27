@@ -89,6 +89,12 @@ export const api = {
   saveCapture: (pid: string, sid: string, body: { dataUrl: string; cameraText?: string; cameraName?: string; scene?: unknown }) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/capture`, json(body)),
   getScene: (pid: string, sid: string) => request<{ scene: unknown }>(`/api/projects/${pid}/shots/${sid}/scene`),
+  /** 从已有视频抽一帧，当 3D 台背景板 */
+  captureBackground: (pid: string, sid: string, body: { source?: "preview" | "final"; at?: number }) =>
+    request<{ shot: Shot; background: { rel: string; at: number; source: "preview" | "final"; atAt: string }; url: string }>(
+      `/api/projects/${pid}/shots/${sid}/background`,
+      json(body)
+    ),
 
   listJobs: () => request<{ jobs: Job[] }>("/api/jobs")
 };

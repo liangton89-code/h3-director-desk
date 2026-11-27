@@ -25,10 +25,70 @@ interface SceneObject {
   transform?: { position?: Vec3; rotation?: Vec3 };
 }
 
+interface SceneAsset {
+  id: string;
+  kind: string;
+  sourceType: "model" | "image";
+  fileName: string;
+  name?: string;
+  url: string;
+  projectionMode?: "equirectangular" | "backdrop";
+}
+
 interface SceneProject {
+  version?: number;
+  scene?: Record<string, unknown>;
+  assets?: SceneAsset[];
   cameras?: SceneCamera[];
   activeCameraId?: string;
   objects?: SceneObject[];
+  panoramaAssetId?: string | null;
+}
+
+/** 3D 台的默认场景参数（对齐 DirectorProject.scene 的字段） */
+function skeletonScene(): SceneProject {
+  return {
+    version: 1,
+    scene: {
+      scale: 1,
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      backgroundColor: "#0a0c10",
+      panoramaYaw: 0,
+      panoramaRadius: 16,
+      showLabels: true,
+      snapToGrid: true,
+      showGround: false,
+      groundOpacity: 0.55,
+      groundHeight: 0
+    },
+    assets: [],
+    objects: [],
+    cameras: [],
+    activeCameraId: undefined,
+    panoramaAssetId: null
+  };
+}
+
+/** 把抽帧存下的背景板塞进 3D 场号：没场景就建骨架并直接挂上，已有场景只补资产（用哪张由用户在场景面板选）。 */
+function withBackground(scene: SceneProject | null, url: string, assetId: string) {
+  const fresh = !scene;
+  const base: SceneProject = scene ? { ...scene } : skeletonScene();
+  const assets: SceneAsset[] = Array.isArray(base.assets) ? [...base.assets] : [];
+  if (!assets.some((a) => a.id === assetId)) {
+    assets.push({
+      id: assetId,
+      kind: "panorama",
+      sourceType: "image",
+      fileName: "bg_frame.jpg",
+      name: "视频抽帧背景板",
+      url,
+      projectionMode: "backdrop"
+    });
+  }
+  const next: SceneProject = { ...base, assets };
+  if (fresh) next.panoramaAssetId = assetId;
+  return next;
 }
 
 function sceneKey(projectId: string, shotId: string) {
@@ -130,9 +190,12 @@ export function Director3DView({ project, setProject, selection, has3d, onBack }
   // 进台前先把服务端存的 3D 场号写进同源 localStorage，子应用初始化时就能读到。
   useEffect(() => {
     if (!shot || !key) return;
-    if (shot.from3d?.scene) {
+    const stored = shot.from3d?.scene ? unwrapScene(shot.from3d.scene) : null;
+    const bgUrl = shot.background?.rel ? mediaUrl(project.id, shot.background.rel) : "";
+    const seeded = bgUrl ? withBackground(stored, bgUrl, `bg-${shot.id}`) : stored;
+    if (seeded) {
       try {
-        localStorage.setItem(key, JSON.stringify(shot.from3d.scene));
+        localStorage.setItem(key, JSON.stringify(seeded));
       } catch (error) {
         console.warn("写入 3D 场号失败", error);
       }

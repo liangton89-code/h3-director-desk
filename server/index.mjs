@@ -697,6 +697,35 @@ app.get("/api/projects/:id/shots/:sid/scene", wrap(async (req, res) => {
   res.json({ ok: true, scene: found.shot.from3d?.scene || null });
 }));
 
+/** 从已有视频里抽一帧，当这个镜头在 3D 台的背景板。 */
+app.post("/api/projects/:id/shots/:sid/background", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+
+  const wantFinal = req.body?.source === "final";
+  const picked = wantFinal ? shot.final || shot.preview : shot.preview || shot.final;
+  if (!picked?.rel) throw store.httpError(400, "这个镜头还没有视频，先生成预览");
+  const srcAbs = store.mediaAbsPath(project.id, picked.rel);
+  if (!fs.existsSync(srcAbs)) throw store.httpError(400, "视频文件不在了，重新生成一次预览");
+
+  const at = Math.max(0, Number(req.body?.at) || 0);
+  const dir = store.shotDir(project.id, shot.id);
+  await fsp.mkdir(dir, { recursive: true });
+  const abs = path.join(dir, "bg_frame.jpg");
+  await runFfmpeg(["-y", "-ss", String(at), "-i", srcAbs, "-frames:v", "1", "-q:v", "2", abs]);
+  if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) {
+    throw store.httpError(500, `这一秒（${at}s）没抽到画面，换个时间点再试`);
+  }
+
+  const rel = path.relative(store.projectDir(project.id), abs).split(path.sep).join("/");
+  shot.background = { rel, at, source: wantFinal ? "final" : "preview", atAt: new Date().toISOString() };
+  shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot, background: shot.background, url: store.toMediaUrl(project.id, abs) });
+}));
+
 /* ---------------- 任务 / 事件 ---------------- */
 
 app.get(
