@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { subscribeToast, toastError } from "./toast";
+import { subscribeToast, toast, toastError } from "./toast";
 import type { ComfyStatus, Job, Project, ProjectSummary } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
 import { AssetsView } from "./views/AssetsView";
@@ -38,6 +38,91 @@ function fmtClock(seconds: number) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const [form, setForm] = useState({ baseUrl: "", model: "", apiKey: "" });
+  const [info, setInfo] = useState<{ hasKey: boolean; keyTail: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getSettings()
+      .then(({ settings }) => {
+        setForm({ baseUrl: settings.translate.baseUrl, model: settings.translate.model, apiKey: "" });
+        setInfo({ hasKey: settings.translate.hasKey, keyTail: settings.translate.keyTail });
+      })
+      .catch(toastError);
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const { settings } = await api.patchSettings({
+        translate: { baseUrl: form.baseUrl, model: form.model, apiKey: form.apiKey }
+      });
+      setInfo({ hasKey: settings.translate.hasKey, keyTail: settings.translate.keyTail });
+      setForm((f) => ({ ...f, apiKey: "" }));
+      toast("设置已保存");
+      onClose();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" style={{ width: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>设置 · 翻译接口</h3>
+        </div>
+        <div className="modal-body">
+          <p className="dialog-hint">
+            一键翻译分镜提示词用。填 OpenAI 兼容的地址即可（DeepSeek 就是 https://api.deepseek.com/v1，模型 deepseek-chat）。
+            也可以用环境变量 TRANSLATE_API_KEY / TRANSLATE_BASE_URL / TRANSLATE_MODEL。
+          </p>
+        <div className="field">
+          <label>接口地址</label>
+          <input
+            className="input"
+            value={form.baseUrl}
+            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+            placeholder="https://api.deepseek.com/v1"
+          />
+        </div>
+        <div className="field">
+          <label>模型</label>
+          <input
+            className="input"
+            value={form.model}
+            onChange={(e) => setForm({ ...form, model: e.target.value })}
+            placeholder="deepseek-chat"
+          />
+        </div>
+        <div className="field">
+          <label>API Key{info?.hasKey ? `（已存：…${info.keyTail}，留空表示不改）` : "（还没填）"}</label>
+          <input
+            className="input"
+            type="password"
+            value={form.apiKey}
+            onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+            placeholder={info?.hasKey ? "留空表示不改" : "sk-..."}
+          />
+        </div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn primary" disabled={busy} onClick={() => void save()}>
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("projects");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -47,6 +132,7 @@ export default function App() {
   const [has3d, setHas3d] = useState(true);
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [tick, setTick] = useState(0);
   const lastProject = useRef<string>("");
 
@@ -266,6 +352,9 @@ export default function App() {
                 <IconDownload size={14} /> 导出 zip
               </a>
             )}
+            <button className="btn ghost sm" title="设置（翻译接口）" onClick={() => setShowSettings(true)}>
+              设置
+            </button>
           </div>
         </header>
 
@@ -313,6 +402,8 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
 
       {toastMsg && <div className={`toast${toastMsg.error ? " err" : ""}`}>{toastMsg.text}</div>}
     </div>

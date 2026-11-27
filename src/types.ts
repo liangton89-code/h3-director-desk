@@ -123,6 +123,12 @@ export interface Shot {
   preview: MediaRef | null;
   /** 历次预览（新的在前，最多 12 个），旧的不会被覆盖，方便前后对比 */
   previews?: MediaRef[];
+  /** 英文版提示词（一键翻译产物，预览/生产可以直接用它） */
+  promptEn?: string;
+  /** 译文对应的中文原文（原文改了就对不上，提醒重译） */
+  promptEnSrc?: string;
+  /** 出片时用英文版 */
+  useEnglish?: boolean;
   final: MediaRef | null;
   createdAt: string;
   updatedAt: string;

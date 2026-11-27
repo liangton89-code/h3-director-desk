@@ -12,6 +12,8 @@ import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, voiceStateExtra } from "./voice.mjs";
+import { publicSettings, saveSettings } from "./settings.mjs";
+import { translateText } from "./translate.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -45,6 +47,20 @@ app.get("/api/health", wrap(async (_req, res) => {
 
 app.get("/api/comfy/status", wrap(async (_req, res) => res.json(await comfy.status())));
 app.post("/api/comfy/interrupt", wrap(async (_req, res) => res.json({ ok: true, result: await comfy.interrupt() })));
+
+/* ---------------- 设置 / 翻译 ---------------- */
+
+app.get("/api/settings", wrap(async (_req, res) => res.json({ ok: true, settings: await publicSettings() })));
+
+app.patch("/api/settings", wrap(async (req, res) => {
+  await saveSettings(req.body || {});
+  res.json({ ok: true, settings: await publicSettings() });
+}));
+
+app.post("/api/translate", wrap(async (req, res) => {
+  const en = await translateText(req.body?.text);
+  res.json({ ok: true, en });
+}));
 
 /* ---------------- 项目 ---------------- */
 
@@ -196,7 +212,10 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
     "no",
     "useTail",
     "exportTail",
-    "tail"
+    "tail",
+    "promptEn",
+    "promptEnSrc",
+    "useEnglish"
   ];
   for (const key of allow) {
     if (body[key] !== undefined) found.shot[key] = body[key];
@@ -652,9 +671,21 @@ function prevShotOf(project, shotId) {
   return i > 0 ? flat[i - 1] : null;
 }
 
-function tailPromptLine(prev) {
+function tailPromptLine(prev, english = false) {
   const name = String(prev?.title || "上一段").trim();
+  if (english) {
+    return `First-frame continuity: this segment starts from the last frame of the previous segment ("${name}") as <Picture 1>; characters, wardrobe, lighting and space must match it exactly.`;
+  }
   return `首帧承接：本段首帧取自上一段「${name}」的尾帧（<Picture 1>），人物、服化、光线与空间需与其完全衔接。`;
+}
+
+/** 本镜要投给工作流的文本：勾了英文且已有译文就用英文，否则用中文原文 */
+function usesEnglish(shot) {
+  return Boolean(shot.useEnglish && String(shot.promptEn || "").trim());
+}
+
+function shotPromptText(project, shot) {
+  return expandPrompt(project, usesEnglish(shot) ? shot.promptEn : shot.prompt);
 }
 
 /** 本镜勾了「采用尾帧」且上一镜真有尾帧文件时才返回图片 */
@@ -677,7 +708,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const workflowKey = project.workflows?.preview || "pi-h3-dwd-4step";
   const tail = await tailFrameBuffer(project, found.shot);
   const frame = tail || (await firstFrameBuffer(project, found.shot));
-  const promptText = expandPrompt(project, found.shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
+  const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
@@ -711,7 +742,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const frame2 = await firstFrameBuffer(project, found.shot);
   const tail = await tailFrameBuffer(project, found.shot);
   const frame = tail || frame2;
-  const promptText = expandPrompt(project, found.shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
+  const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
   const job = await jobs.enqueue({
     project,
@@ -747,7 +778,7 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
     const dims = DIMS[aspect] || DIMS["9:16"];
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
-    const promptText = expandPrompt(project, shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
+    const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
     queued.push(await jobs.enqueue({
       project,
       chapter,
@@ -782,7 +813,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
     const dims = DIMS[aspect] || DIMS["9:16"];
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
-    const promptText = expandPrompt(project, shot.prompt) + (tail ? `\n\n${tailPromptLine(tail.prev)}` : "");
+    const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
     queued.push(await jobs.enqueue({
       project,
       chapter,

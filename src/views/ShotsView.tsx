@@ -733,6 +733,7 @@ function Stage({
         <span className="meta-chip mono">{shot.preview?.at ? `预览 ${new Date(shot.preview.at).toLocaleTimeString("zh-CN")}` : "无预览"}</span>
         <span className="meta-chip mono">{shot.final?.at ? "已有成品" : "无成品"}</span>
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}
+        {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给 ComfyUI 的是英文版">用英文版</span> : null}
       </div>
     </div>
   );
@@ -904,12 +905,18 @@ function ShotInspector({
   const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
   const [dirty, setDirty] = useState(false);
+  const [enBusy, setEnBusy] = useState(false);
+  const [showEn, setShowEn] = useState(false);
+  const [enText, setEnText] = useState(shot.promptEn || "");
+  /** 中文改过、英文还是旧译文 */
+  const enStale = Boolean(shot.promptEn) && shot.promptEnSrc !== text;
 
   useEffect(() => {
     setText(shot.prompt);
     setMention(null);
     setDirty(false);
-  }, [shot.id, shot.prompt]);
+    setEnText(shot.promptEn || "");
+  }, [shot.id, shot.prompt, shot.promptEn]);
 
   const source = text;
 
@@ -928,6 +935,31 @@ function ShotInspector({
     await onRefresh();
   };
   flushRef.current = flush;
+
+  /** 一键翻译：先把中文存好，再译，再把英文存进这一镜 */
+  const translateToEn = async () => {
+    const src = text.trim();
+    if (!src) {
+      toast("先写中文提示词");
+      return;
+    }
+    setEnBusy(true);
+    try {
+      window.clearTimeout(timer.current);
+      if (text !== shot.prompt) await api.patchShot(project.id, shot.id, { prompt: text });
+      const { en } = await api.translate(src);
+      await api.patchShot(project.id, shot.id, { promptEn: en, promptEnSrc: src, useEnglish: true });
+      setEnText(en);
+      setShowEn(true);
+      setDirty(false);
+      await onRefresh();
+      toast("英文版好了，预览和出片都用它");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setEnBusy(false);
+    }
+  };
 
   const assets = project.assets;
 
@@ -1242,6 +1274,38 @@ function ShotInspector({
             {expanded ? highlightExpanded(expanded, assets) : "（空）"}
           </div>
         )}
+
+        {/* 英文版：一键翻译，预览/生产可以直接用英文那版 */}
+        <div className="row" style={{ marginTop: 10 }}>
+          <label className="check-row" title="把上面的中文提示词翻成英文（标记与段名原样保留）">
+            <input type="checkbox" checked={Boolean(shot.useEnglish)} onChange={(e) => void patch({ useEnglish: e.target.checked })} />
+            出片用英文版
+          </label>
+          <div className="spacer" />
+          <button className="btn ghost sm" disabled={enBusy} onClick={() => void translateToEn()}>
+            {enBusy ? "翻译中…" : shot.promptEn ? "重译成英文" : "一键翻译成英文"}
+          </button>
+          {shot.promptEn ? (
+            <button className="btn ghost sm" onClick={() => setShowEn((v) => !v)}>
+              {showEn ? "收起英文" : "看英文版"}
+            </button>
+          ) : null}
+        </div>
+        {enStale && shot.promptEn ? (
+          <div className="hint">中文改过了，英文还是旧译文 — 点「重译成英文」才跟上</div>
+        ) : null}
+        {showEn && shot.promptEn ? (
+          <textarea
+            className="prompt-area en"
+            value={enText}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEnText(next);
+              later(() => api.patchShot(project.id, shot.id, { promptEn: next, promptEnSrc: text }));
+            }}
+            placeholder="英文版（可直接改）"
+          />
+        ) : null}
       </div>
 
       <div className="insp-section">

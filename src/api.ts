@@ -120,7 +120,18 @@ export const api = {
   clearTail: (pid: string, sid: string) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/tail`, { method: "DELETE" }),
 
-  listJobs: () => request<{ jobs: Job[] }>("/api/jobs")
+  listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
+
+  /** 设置（翻译接口） */
+  getSettings: () =>
+    request<{ settings: { translate: { baseUrl: string; model: string; hasKey: boolean; keyTail: string } } }>("/api/settings"),
+  patchSettings: (body: { translate?: { baseUrl?: string; model?: string; apiKey?: string } }) =>
+    request<{ settings: { translate: { baseUrl: string; model: string; hasKey: boolean; keyTail: string } } }>(
+      "/api/settings",
+      { ...json(body), method: "PATCH" }
+    ),
+  /** 把分镜提示词翻成英文 */
+  translate: (text: string) => request<{ en: string }>("/api/translate", json({ text }))
 };
 
 export const mediaUrl = (projectId: string, rel: string) =>
