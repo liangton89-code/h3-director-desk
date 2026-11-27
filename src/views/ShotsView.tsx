@@ -336,6 +336,7 @@ export function ShotsView({
             shot={shot}
             jobs={jobs}
             onRefresh={refresh}
+            onProjectPatch={patchProject}
             onGoDirector={onGoDirector}
             onGoStudio={onGoStudio}
             isFirstShot={project.chapters[0]?.shots[0]?.id === shot.id}
@@ -404,6 +405,7 @@ function Stage({
   shot,
   jobs,
   onRefresh,
+  onProjectPatch,
   onGoDirector,
   onGoStudio,
   isFirstShot
@@ -413,13 +415,16 @@ function Stage({
   shot: Shot;
   jobs: Job[];
   onRefresh: () => Promise<Project>;
+  /** 改项目画幅（画幅是项目级的，所有镜头共用） */
+  onProjectPatch: (body: Partial<Project>) => Promise<void>;
   onGoDirector: () => void;
   onGoStudio: () => void;
   /** 只有第一个镜头能定画幅，后面的都沿用它的 */
   isFirstShot: boolean;
 }) {
   const [title, setTitle] = useState(shot.title);
-  const [aspect, setAspect] = useState<Aspect>(shot.aspect || project.aspect);
+  /** 画幅只认项目级（老数据里某几镜单独存过 aspect，一律以项目为准） */
+  const aspect: Aspect = project.aspect;
   const [length, setLength] = useState(shot.length || 124);
   /** 输入框里正在敲的原文（不受 clamp 干扰，敲完再归一） */
   const [lengthText, setLengthText] = useState(String(shot.length || 124));
@@ -431,10 +436,9 @@ function Stage({
 
   useEffect(() => {
     setTitle(shot.title);
-    setAspect(shot.aspect || project.aspect);
     setLength(shot.length || 124);
     setLengthText(String(shot.length || 124));
-  }, [shot.id, shot.title, shot.aspect, shot.length, project.aspect]);
+  }, [shot.id, shot.title, shot.length]);
 
   const previewJob = jobs.find(
     (j) => j.shotId === shot.id && j.kind === "preview" && (j.status === "running" || j.status === "queued")
@@ -538,9 +542,8 @@ function Stage({
             value={aspect}
             onChange={(e) => {
               const next = e.target.value as Aspect;
-              setAspect(next);
-              // 后端收到镜头画幅时会顺带把项目默认也改掉：后面的镜头跟着沿用，不用逐个再选
-              void patch({ aspect: next }).then(() => toast(`画幅改为 ${next}，后面的镜头全部沿用`));
+              // 画幅是项目级的：写项目，所有镜头一起沿用
+              void onProjectPatch({ aspect: next }).then(() => toast(`画幅改为 ${next}，全部镜头沿用`));
             }}
           >
             {ASPECTS.map((a) => (
@@ -552,8 +555,7 @@ function Stage({
         ) : (
           <span className="tag" title="沿用第一个镜头定的画幅，要改去第一个镜头改">
             {aspect} · 沿用
-          </span>
-        )}
+          </span>        )}
         <div className="row" title="帧数（24fps，124 ≈ 5 秒）">
           <input
             className="input mono"
