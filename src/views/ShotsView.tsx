@@ -61,6 +61,8 @@ export function ShotsView({
   // 拖拽重排：拖的是谁、当前落在哪
   const [drag, setDrag] = useState<{ kind: "chapter" | "shot"; id: string; chapterId: string } | null>(null);
   const [dropAt, setDropAt] = useState<{ kind: "chapter" | "shot"; id: string } | null>(null);
+  /** 右栏把「立即保存提示词」的函数挂在这里，预览前调它，保证跑的是最新那一版 */
+  const promptFlush = useRef<() => Promise<void>>(async () => {});
 
   const chapter = project.chapters.find((c) => c.id === selection.chapterId) || project.chapters[0] || null;
   const shot = chapter?.shots.find((s) => s.id === selection.shotId) || chapter?.shots[0] || null;
@@ -337,6 +339,7 @@ export function ShotsView({
             jobs={jobs}
             onRefresh={refresh}
             onProjectPatch={patchProject}
+            beforePreview={() => promptFlush.current()}
             onGoDirector={onGoDirector}
             onGoStudio={onGoStudio}
             isFirstShot={project.chapters[0]?.shots[0]?.id === shot.id}
@@ -353,7 +356,7 @@ export function ShotsView({
       {/* ---- 右：提示词 / 资源 ---- */}
       <div className="col">
         {shot && chapter ? (
-          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} />
+          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} flushRef={promptFlush} />
         ) : (
           <div className="empty">选中镜头后在这里写提示词</div>
         )}
@@ -406,6 +409,7 @@ function Stage({
   jobs,
   onRefresh,
   onProjectPatch,
+  beforePreview,
   onGoDirector,
   onGoStudio,
   isFirstShot
@@ -417,6 +421,8 @@ function Stage({
   onRefresh: () => Promise<Project>;
   /** 改项目画幅（画幅是项目级的，所有镜头共用） */
   onProjectPatch: (body: Partial<Project>) => Promise<void>;
+  /** 预览前先把提示词落盘，保证这次用的是最新的一版 */
+  beforePreview: () => Promise<void>;
   onGoDirector: () => void;
   onGoStudio: () => void;
   /** 只有第一个镜头能定画幅，后面的都沿用它的 */
@@ -470,12 +476,23 @@ function Stage({
   const runPreview = async () => {
     setBusy(true);
     try {
+      // 先把提示词存最新的，再拿去跑（不然刚改的字还没落盘，跑的还是上一版）
+      await beforePreview();
       await api.previewShot(project.id, shot.id);
       toast(`预览已排队（${project.workflows?.preview || "pi-h3-dwd-4step"}）`);
     } catch (error) {
       toastError(error);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const savePrompt = async () => {
+    try {
+      await beforePreview();
+      toast("提示词已保存，一键预览会用这一版");
+    } catch (error) {
+      toastError(error);
     }
   };
 
@@ -691,6 +708,9 @@ function Stage({
       </div>
 
       <div className="stage-foot">
+        <button className="btn" title="把右侧提示词立刻存进这一镜" onClick={() => void savePrompt()}>
+          保存分镜提示词
+        </button>
         <button className="btn primary" onClick={() => void runPreview()} disabled={busy || !!previewJob}>
           <IconPlay size={13} /> {previewJob ? "预览中…" : "一键预览"}
         </button>
@@ -866,7 +886,8 @@ function ShotInspector({
   onRefresh,
   onGoDirector,
   setSelection,
-  chapterId
+  chapterId,
+  flushRef
 }: {
   project: Project;
   shot: Shot;
@@ -874,17 +895,21 @@ function ShotInspector({
   onGoDirector: () => void;
   setSelection: (s: Selection) => void;
   chapterId: string;
+  /** 把「现在输入框里的提示词」立即存进后端（预览前会调它，保证用的是最新的） */
+  flushRef: { current: () => Promise<void> };
 }) {
   const [text, setText] = useState(shot.prompt);
   const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
   const timer = useRef<number>(0);
+  const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     setText(shot.prompt);
     setMention(null);
-  }, [shot.id]);
+    setDirty(false);
+  }, [shot.id, shot.prompt]);
 
   const source = text;
 
@@ -893,6 +918,16 @@ function ShotInspector({
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void fn().catch(toastError), 600);
   };
+
+  /** 立即落盘当前文本（不等防抖）；手动保存和预览前都走它 */
+  const flush = async () => {
+    window.clearTimeout(timer.current);
+    if (text === shot.prompt && !dirty) return;
+    await api.patchShot(project.id, shot.id, { prompt: text });
+    setDirty(false);
+    await onRefresh();
+  };
+  flushRef.current = flush;
 
   const assets = project.assets;
 
@@ -912,6 +947,7 @@ function ShotInspector({
     let next = ensurePictureInText(text, no, asset.name);
     if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     setText(next);
+    setDirty(true);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     toast(`已把「${asset.name}」加进本镜（<Picture ${no}>）`);
   };
@@ -926,6 +962,7 @@ function ShotInspector({
     }
     const next = dropPictureFromText(text, no || 0, asset.name);
     setText(next);
+    setDirty(true);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     // 首帧用的就是它，一起清掉，免得还挂着已删的素材
     if (shot.firstFrame?.type === "asset" && shot.firstFrame.assetId === asset.id) {
@@ -1002,6 +1039,7 @@ function ShotInspector({
 
   const onEdit = (value: string, caret: number) => {
     setText(value);
+    setDirty(true);
     // 原样存：不再拆/拼，输入什么就存什么
     later(() => api.patchShot(project.id, shot.id, { prompt: value }));
     const m = /@([\u4e00-\u9fa5A-Za-z0-9_\-]*)$/.exec(value.slice(0, caret));
