@@ -32,6 +32,12 @@ export interface Selection {
   shotId: string;
 }
 
+/** 秒数转 m:ss，顶栏计时用 */
+function fmtClock(seconds: number) {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("projects");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -41,6 +47,7 @@ export default function App() {
   const [has3d, setHas3d] = useState(true);
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
+  const [tick, setTick] = useState(0);
   const lastProject = useRef<string>("");
 
   const notify = useCallback((text: string, error = false) => {
@@ -147,6 +154,14 @@ export default function App() {
     return () => es.close();
   }, []);
 
+  // 有任务在跑/排队时每秒推进一次，顶栏计时才走
+  const busy = jobs.some((j) => j.status === "running" || j.status === "queued");
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+
   const openProject = useCallback(
     async (id: string) => {
       const loaded = await reloadProject(id);
@@ -172,6 +187,21 @@ export default function App() {
     () => (jobs || []).find((j) => j.status === "running" && j.projectId === project?.id),
     [jobs, project?.id]
   );
+
+  // 顶栏任务状态：全局找，不限于当前项目
+  const runningTask = jobs.find((j) => j.status === "running") || null;
+  const queuedCount = jobs.filter((j) => j.status === "queued").length;
+  const liveElapsed = runningTask?.startedAt
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(runningTask.startedAt)) / 1000))
+    : 0;
+  const etaSamples = runningTask
+    ? jobs.filter((j) => j.status === "done" && j.workflowKey === runningTask.workflowKey && j.elapsed > 3)
+    : [];
+  const eta = etaSamples.length
+    ? Math.round(etaSamples.reduce((sum, j) => sum + j.elapsed, 0) / etaSamples.length)
+    : 0;
+  const pct = eta ? Math.max(2, Math.min(99, Math.round((liveElapsed / eta) * 100))) : 0;
+  void tick;
 
   const comfyOn = !!comfy && !comfy.error;
 
@@ -200,8 +230,31 @@ export default function App() {
           <h2>{TAB_TITLE[tab]}</h2>
           {project && <span className="sub">/ {project.title}</span>}
           <div className="topbar-right">
-            {runningJob && (
-              <span className="tag accent">{runningJob.label} 运行中 {runningJob.elapsed}s</span>
+            {runningTask ? (
+              <div className="task-chip" title={`${runningTask.label || runningTask.kind} · ${runningTask.projectTitle || ""}`}>
+                <span className="dot" />
+                <span className="tt">运行中 · {runningTask.label || runningTask.kind}</span>
+                {runningTask.projectId !== project?.id && runningTask.projectTitle && (
+                  <span className="sub">{runningTask.projectTitle}</span>
+                )}
+                <span className="mono">
+                  {fmtClock(liveElapsed)}
+                  {eta ? ` / ~${fmtClock(eta)}` : ""}
+                </span>
+                {eta ? (
+                  <span className="progress">
+                    <i style={{ width: `${pct}%`, animation: "none" }} />
+                  </span>
+                ) : (
+                  <span className="progress">
+                    <i />
+                  </span>
+                )}
+                {eta > 0 && <span className="mono">{pct}%</span>}
+                {queuedCount > 0 && <span className="mono queued">+{queuedCount}</span>}
+              </div>
+            ) : (
+              <span className="tag">{queuedCount > 0 ? `${queuedCount} 个排队` : "空闲"}</span>
             )}
             {comfy && (
               <span className={`tag ${comfyOn ? "ok" : "err"}`} title={comfy.error || ""}>

@@ -1208,6 +1208,73 @@ h4 {
   background: #101318;
 }
 
+/* 顶栏任务条：状态 + 计时 + 进度 */
+.task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 11.5px;
+  color: var(--text);
+  max-width: 460px;
+}
+
+.task-chip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+  animation: pulse 1.6s ease-out infinite;
+}
+
+.task-chip .tt,
+.task-chip .sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.task-chip .tt {
+  max-width: 200px;
+}
+
+.task-chip .sub {
+  max-width: 110px;
+  color: var(--dim);
+}
+
+.task-chip .mono {
+  color: var(--dim);
+  flex: 0 0 auto;
+}
+
+.task-chip .mono.queued {
+  color: var(--accent);
+}
+
+.task-chip .progress {
+  width: 96px;
+  height: 4px;
+  background: #2b313b;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 161, 92, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(217, 161, 92, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 161, 92, 0);
+  }
+}
+
 .progress {
   height: 3px;
   border-radius: 2px;
