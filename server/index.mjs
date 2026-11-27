@@ -397,37 +397,80 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
   const workflowKey = req.body?.workflowKey || project.workflows?.voice || "spark-tts";
   const { api } = await workflows.loadWorkflow(workflowKey);
 
-  // 只改 TTS 节点上它真的有的那几个参数，别的字段（temperature/种子等）留在工作流里
-  const extra = {};
-  for (const [id, node] of Object.entries(api)) {
-    const type = String(node?.class_type || "");
-    if (!/TTS|TextToSpeech/i.test(type)) continue;
-    const inp = node.inputs || {};
-    const patch = {};
-    if (inp.gender !== undefined) patch.gender = voice.gender === "male" ? "male" : "female";
-    if (inp.age !== undefined) patch.age = VOICE_AGE_TO_TTS[voice.age] || "Youth-Adult";
-    if (inp.pitch !== undefined) patch.pitch = VOICE_PITCH_TO_TTS[voice.pitch] || "moderate";
-    if (inp.speed !== undefined) patch.speed = VOICE_PACE_TO_TTS[voice.pace] || "moderate";
-    if (inp.seed !== undefined) patch.seed = Number(req.body?.seed) || 0;
-    if (Object.keys(patch).length) extra[id] = patch;
+  // 一次可以合成多段（每段换一个种子），出音后自己听着挑
+  const count = Math.max(1, Math.min(4, Number(req.body?.count) || 1));
+  const baseSeed = Number(req.body?.seed) || 0;
+  const baseLabel = String(req.body?.label || text.slice(0, 12));
+  const created = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const seed = baseSeed + index * 7;
+
+    // 只改 TTS 节点上它真的有的那几个参数，别的字段（temperature/种子等）留在工作流里
+    const extra = {};
+    for (const [id, node] of Object.entries(api)) {
+      const type = String(node?.class_type || "");
+      if (!/TTS|TextToSpeech/i.test(type)) continue;
+      const inp = node.inputs || {};
+      const patch = {};
+      if (inp.gender !== undefined) patch.gender = voice.gender === "male" ? "male" : "female";
+      if (inp.age !== undefined) patch.age = VOICE_AGE_TO_TTS[voice.age] || "Youth-Adult";
+      if (inp.pitch !== undefined) patch.pitch = VOICE_PITCH_TO_TTS[voice.pitch] || "moderate";
+      if (inp.speed !== undefined) patch.speed = VOICE_PACE_TO_TTS[voice.pace] || "moderate";
+      if (inp.seed !== undefined) patch.seed = seed;
+      if (Object.keys(patch).length) extra[id] = patch;
+    }
+
+    created.push(
+      await jobs.enqueue({
+        project,
+        asset,
+        kind: "sound",
+        workflowKey,
+        params: {
+          prompt: text,
+          prefix: `h3desk/${project.id}/${asset.id}/sound`,
+          extra
+        },
+        soundLabel: count > 1 ? `${baseLabel} · 第 ${index + 1} 段` : baseLabel,
+        soundText: text,
+        soundSeed: seed,
+        voiceUsed: voice,
+        label: `${asset.name} · 试音`
+      })
+    );
   }
 
-  const job = await jobs.enqueue({
-    project,
-    asset,
-    kind: "sound",
-    workflowKey,
-    params: {
-      prompt: text,
-      prefix: `h3desk/${project.id}/${asset.id}/sound`,
-      extra
-    },
-    soundLabel: String(req.body?.label || text.slice(0, 12)),
-    soundText: text,
-    voiceUsed: voice,
-    label: `${asset.name} · 试音`
-  });
-  res.json({ ok: true, job });
+  res.json({ ok: true, job: created[0], jobs: created, count });
+}));
+
+/* 把某段样音设为这个角色的参考音色：上传进 ComfyUI input，出片时写进 H3 的 voice_state.reference */
+app.post("/api/projects/:id/assets/:aid/sounds/:sid/reference", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const sound = (asset.sounds || []).find((s) => s.id === req.params.sid);
+  if (!sound) throw store.httpError(404, "这段样音不存在");
+
+  const abs = store.assetPath(project.id, asset.id, sound.file);
+  if (!fs.existsSync(abs)) throw store.httpError(404, "样音文件已不在磁盘上");
+  const buffer = await fsp.readFile(abs);
+  const ext = (String(sound.file).match(/\.[a-z0-9]+$/i) || [".mp3"])[0].toLowerCase();
+  const uploaded = await comfy.uploadImage(buffer, `h3desk_voice_${asset.id}_${sound.id}${ext}`, "参考音");
+
+  asset.voice = { ...(asset.voice || {}), referenceSoundId: sound.id, referenceFile: uploaded };
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+/* 取消参考音色，回到只用文字描述 */
+app.delete("/api/projects/:id/assets/:aid/sounds/:sid/reference", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  asset.voice = { ...(asset.voice || {}), referenceSoundId: "", referenceFile: "" };
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
 }));
 
 app.delete("/api/projects/:id/assets/:aid/sounds/:sid", wrap(async (req, res) => {

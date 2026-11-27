@@ -1549,7 +1549,7 @@ h4 {
 }
 .sound-row {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 6px;
   padding: 8px 9px;
   border: 1px solid var(--line-soft);
@@ -1561,6 +1561,7 @@ h4 {
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+  grid-column: 1 / -1;
 }
 .sound-row .sound-meta .nm {
   font-size: 12px;
@@ -1577,8 +1578,12 @@ h4 {
 }
 .sound-row audio {
   width: 100%;
+  min-width: 0;
   height: 30px;
   filter: grayscale(0.2);
+}
+.sound-row > .btn {
+  white-space: nowrap;
 }
 .sound-row > .btn.danger {
   justify-self: end;

@@ -89,6 +89,7 @@ export async function enqueue(input) {
     firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
     soundLabel: input.soundLabel || "",
     soundText: input.soundText || "",
+    soundSeed: Number(input.soundSeed) || 0,
     voiceUsed: input.voiceUsed || null,
     queuedAt: new Date().toISOString()
   };
@@ -178,6 +179,7 @@ async function run(job) {
       file: path.basename(absPath),
       url: toMediaUrl(project.id, absPath),
       voice: job.voiceUsed || {},
+      seed: job.soundSeed || 0,
       workflowKey: job.workflowKey,
       bytes: info.bytes,
       createdAt: new Date().toISOString()

@@ -20,6 +20,9 @@ export interface AssetVoice {
   age?: "child" | "teenager" | "young_adult" | "adult" | "middle_age" | "elder";
   pitch?: "very_low" | "low" | "medium" | "high" | "very_high";
   pace?: "slow" | "natural" | "fast";
+  /** 被选为参考音色的那段样音（出片时写进 H3 voice_state.reference） */
+  referenceSoundId?: string;
+  referenceFile?: string;
 }
 
 export interface AssetSound {
@@ -30,6 +33,7 @@ export interface AssetSound {
   url?: string;
   bytes?: number;
   workflowKey?: string;
+  seed?: number;
   createdAt: string;
 }
 

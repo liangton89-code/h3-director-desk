@@ -60,10 +60,21 @@ export const api = {
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}`, { method: "DELETE" }),
   generatePortrait: (pid: string, aid: string, form: FormData) =>
     request<{ job: Job }>(`/api/projects/${pid}/assets/${aid}/generate`, { method: "POST", body: form }),
-  generateSound: (pid: string, aid: string, body: { text: string; label?: string; workflowKey?: string; seed?: number }) =>
-    request<{ job: Job }>(`/api/projects/${pid}/assets/${aid}/sound`, { ...json(body), method: "POST" }),
+  generateSound: (
+    pid: string,
+    aid: string,
+    body: { text: string; label?: string; workflowKey?: string; seed?: number; count?: number }
+  ) =>
+    request<{ job: Job; jobs: Job[]; count: number }>(`/api/projects/${pid}/assets/${aid}/sound`, {
+      ...json(body),
+      method: "POST"
+    }),
   deleteSound: (pid: string, aid: string, sid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}`, { method: "DELETE" }),
+  setVoiceReference: (pid: string, aid: string, sid: string) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}/reference`, { method: "POST" }),
+  clearVoiceReference: (pid: string, aid: string, sid: string) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}/reference`, { method: "DELETE" }),
 
   listWorkflows: () => request<{ workflows: WorkflowInfo[] }>("/api/workflows"),
   getWorkflow: (key: string) =>

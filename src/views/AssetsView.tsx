@@ -356,6 +356,7 @@ function AssetInspector({
   const [voice, setVoice] = useState<AssetVoice>(asset.voice || {});
   const [sampleText, setSampleText] = useState("");
   const [soundBusy, setSoundBusy] = useState(false);
+  const [soundCount, setSoundCount] = useState(3);
 
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
@@ -448,12 +449,32 @@ function AssetInspector({
     if (!text) return;
     setSoundBusy(true);
     try {
-      await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14) });
-      toast("已排进队列，出音后出现在下面的素材库里");
+      await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14), count: soundCount });
+      toast(`已排进队列，出音后出现在下面的素材库里（${soundCount} 段，种子不同）`);
     } catch (error) {
       toastError(error);
     } finally {
       setSoundBusy(false);
+    }
+  };
+
+  const setReference = async (sid: string) => {
+    try {
+      await api.setVoiceReference(project.id, asset.id, sid);
+      await onRefresh();
+      toast("已设为参考音色，之后出片会按这段的音色配音");
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const clearReference = async (sid: string) => {
+    try {
+      await api.clearVoiceReference(project.id, asset.id, sid);
+      await onRefresh();
+      toast("已取消参考音色，回到只用文字描述");
+    } catch (error) {
+      toastError(error);
     }
   };
 
@@ -610,12 +631,25 @@ function AssetInspector({
                 if (e.key === "Enter") void generateSound();
               }}
             />
+            <select
+              className="select"
+              style={{ width: 96, flex: "0 0 auto" }}
+              value={soundCount}
+              onChange={(e) => setSoundCount(Number(e.target.value))}
+            >
+              {[1, 2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  生成 {n} 段
+                </option>
+              ))}
+            </select>
             <button className="btn primary" disabled={!sampleText.trim() || soundBusy || !!soundJob} onClick={() => void generateSound()}>
               {soundBusy ? "提交中…" : "生成"}
             </button>
           </div>
           <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
-            走 SparkTTS，按上面四个档位合成；出音存成这个角色的声音素材，不覆盖已有的。
+            走 SparkTTS，按上面四个档位合成；一次可出 1–4 段（每段换种子），听完挑一段点「设为参考音」，之后出片 H3
+            就照那段克隆音色。
           </div>
           {sounds.map((s) => (
             <div key={s.id} className="sound-row">
@@ -628,6 +662,15 @@ function AssetInspector({
                 </span>
               </div>
               <audio controls preload="auto" src={s.url} />
+              {voice.referenceSoundId === s.id ? (
+                <button className="btn sm" title="当前就是参考音色，点一下取消" onClick={() => void clearReference(s.id)}>
+                  ★ 参考音
+                </button>
+              ) : (
+                <button className="btn sm" title="用这段当这个角色的音色参考" onClick={() => void setReference(s.id)}>
+                  设为参考音
+                </button>
+              )}
               <button
                 className="btn danger sm"
                 title="删掉这条"

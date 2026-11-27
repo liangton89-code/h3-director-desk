@@ -67,12 +67,12 @@ export async function interrupt() {
   return jsonFetch(`${COMFY_BASE}/interrupt`, { method: "POST", body: "{}" }, 5000).catch(() => null);
 }
 
-export async function uploadImage(buffer, fileName) {
+export async function uploadImage(buffer, fileName, label = "参考图") {
   const form = new FormData();
   form.append("image", new Blob([buffer]), fileName);
   form.append("overwrite", "true");
   const res = await fetch(`${COMFY_BASE}/upload/image`, { method: "POST", body: form });
-  if (!res.ok) throw new Error(`上传参考图失败：${res.status}`);
+  if (!res.ok) throw new Error(`上传${label}失败：${res.status}`);
   const data = await res.json();
   return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
 }

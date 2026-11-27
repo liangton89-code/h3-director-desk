@@ -25,7 +25,9 @@ export function buildVoiceState(project) {
     if (asset.type !== "character") continue;
     const voice = asset.voice || {};
     const desc = String(voice.desc || "").trim();
-    if (!desc) continue;
+    // 有参考音色的角色，描述可以为空（H3 直接照那段音频克隆）
+    const reference = String(voice.referenceFile || "").trim();
+    if (!desc && !reference) continue;
     roles.push({
       id: asset.id,
       name: asset.name,
@@ -36,11 +38,11 @@ export function buildVoiceState(project) {
       pitch: voice.pitch || "medium",
       pace: voice.pace || "natural",
       seat: roles.length + 1,
-      mode: "described",
-      reference: "",
+      mode: reference ? "reference" : "described",
+      reference,
       reference_start: 0,
       reference_duration: 8,
-      rights_confirmed: false,
+      rights_confirmed: Boolean(reference),
       picture_index: 0
     });
   }
