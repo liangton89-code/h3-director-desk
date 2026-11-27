@@ -1,0 +1,132 @@
+export type Aspect = "16:9" | "9:16" | "1:1" | "4:3";
+
+export interface Variant {
+  id: string;
+  label: string;
+  note?: string;
+  source: "upload" | "comfy" | string;
+  workflowKey?: string;
+  prompt?: string;
+  file?: string;
+  url?: string;
+  createdAt: string;
+}
+
+export type AssetType = "character" | "scene" | "prop";
+
+export interface Asset {
+  id: string;
+  type: AssetType | string;
+  name: string;
+  desc: string;
+  tags: string[];
+  cover: string;
+  variants: Variant[];
+  createdAt: string;
+}
+
+export interface MediaRef {
+  jobId?: string;
+  rel: string;
+  file: string;
+  workflowKey: string;
+  at: string;
+  bytes?: number;
+}
+
+export interface From3D {
+  rel?: string;
+  cameraText?: string;
+  cameraName?: string;
+  scene?: unknown;
+  at: string;
+}
+
+export interface Shot {
+  id: string;
+  no: number;
+  title: string;
+  prompt: string;
+  aspect: Aspect | null;
+  length: number;
+  firstFrame: null | { type: "asset"; assetId: string; variantId?: string } | { type: "file"; file: string };
+  from3d: From3D | null;
+  preview: MediaRef | null;
+  final: MediaRef | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Chapter {
+  id: string;
+  title: string;
+  shots: Shot[];
+  concat?: MediaRef | null;
+}
+
+export interface Project {
+  version: number;
+  id: string;
+  title: string;
+  intro: string;
+  aspect: Aspect;
+  createdAt: string;
+  updatedAt: string;
+  workflows: { preview: string; production: string; portrait?: string };
+  chapters: Chapter[];
+  assets: Asset[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  intro: string;
+  aspect: Aspect;
+  createdAt: string;
+  updatedAt: string;
+  chapters: number;
+  shots: number;
+  done: number;
+  assets: number;
+}
+
+export interface Job {
+  id: string;
+  kind: "preview" | "final" | "asset" | string;
+  status: "queued" | "running" | "done" | "error";
+  projectId: string;
+  projectTitle: string;
+  shotId: string;
+  shotLabel: string;
+  assetId: string;
+  chapterTitle: string;
+  workflowKey: string;
+  queuedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  elapsed: number;
+  url: string;
+  file: string;
+  error: string;
+  promptId: string;
+  label: string;
+}
+
+export interface WorkflowInfo {
+  key: string;
+  name: string;
+  builtin?: boolean;
+  nodeCount?: number;
+  map?: Record<string, { node: string; field: string }>;
+  note?: string;
+}
+
+export interface ComfyStatus {
+  ok?: boolean;
+  gpu?: string;
+  vramTotalGb?: number;
+  vramFreeGb?: number;
+  queueRunning?: number;
+  queuePending?: number;
+  error?: string;
+}

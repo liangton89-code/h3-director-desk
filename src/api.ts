@@ -1,0 +1,86 @@
+import type { Aspect, Asset, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, WorkflowInfo } from "./types";
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`服务返回了非 JSON 内容（HTTP ${res.status}）：${text.slice(0, 120)}`);
+  }
+  if (!res.ok || data.ok === false) throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+  return data as T;
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body)
+});
+
+export const api = {
+  health: () => request<{ ok: boolean; dataDir: string; comfy: string; has3d: boolean }>("/api/health"),
+  comfyStatus: () => request<ComfyStatus>("/api/comfy/status"),
+  interrupt: () => request<{ ok: boolean }>("/api/comfy/interrupt", { method: "POST" }),
+
+  listProjects: () => request<{ projects: ProjectSummary[] }>("/api/projects"),
+  getProject: (id: string) => request<{ project: Project }>(`/api/projects/${id}`),
+  createProject: (body: { title: string; intro?: string; aspect?: Aspect }) =>
+    request<{ project: Project }>("/api/projects", json(body)),
+  patchProject: (id: string, body: Partial<Pick<Project, "title" | "intro" | "aspect" | "workflows">>) =>
+    request<{ project: Project }>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
+  deleteProject: (id: string) => request<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+
+  addChapter: (pid: string, title?: string) => request<{ chapter: Chapter }>(`/api/projects/${pid}/chapters`, json({ title })),
+  patchChapter: (pid: string, cid: string, body: { title?: string }) =>
+    request<{ chapter: Chapter }>(`/api/projects/${pid}/chapters/${cid}`, { ...json(body), method: "PATCH" }),
+  deleteChapter: (pid: string, cid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/chapters/${cid}`, { method: "DELETE" }),
+  importScript: (pid: string, text: string) =>
+    request<{ project: Project; added: { chapters: number; shots: number } }>(`/api/projects/${pid}/import-script`, json({ text })),
+
+  addShot: (pid: string, cid: string, title?: string) => request<{ shot: Shot }>(`/api/projects/${pid}/chapters/${cid}/shots`, json({ title })),
+  patchShot: (pid: string, sid: string, body: Partial<Shot>) =>
+    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}`, { ...json(body), method: "PATCH" }),
+  deleteShot: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/shots/${sid}`, { method: "DELETE" }),
+  duplicateShot: (pid: string, sid: string) => request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/duplicate`, { method: "POST" }),
+
+  addAsset: (pid: string, form: FormData) => request<{ asset: Asset }>(`/api/projects/${pid}/assets`, { method: "POST", body: form }),
+  patchAsset: (pid: string, aid: string, body: Partial<Asset>) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}`, { ...json(body), method: "PATCH" }),
+  deleteAsset: (pid: string, aid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/assets/${aid}`, { method: "DELETE" }),
+  addVariant: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants`, { method: "POST", body: form }),
+  setCover: (pid: string, aid: string, vid: string) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}/capture`, json({ cover: true })),
+  deleteVariant: (pid: string, aid: string, vid: string) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}`, { method: "DELETE" }),
+  generatePortrait: (pid: string, aid: string, form: FormData) =>
+    request<{ job: Job }>(`/api/projects/${pid}/assets/${aid}/generate`, { method: "POST", body: form }),
+
+  listWorkflows: () => request<{ workflows: WorkflowInfo[] }>("/api/workflows"),
+  getWorkflow: (key: string) =>
+    request<{ workflow: WorkflowInfo & { sheet?: Record<string, string>; loadImages?: string[] } }>(`/api/workflows/${key}`),
+  importWorkflow: (form: FormData) => request<{ workflow: WorkflowInfo }>("/api/workflows", { method: "POST", body: form }),
+  patchWorkflow: (key: string, body: { name?: string; note?: string }) =>
+    request<{ workflow: WorkflowInfo }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
+
+  previewShot: (pid: string, sid: string) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST" }),
+  produceShot: (pid: string, sid: string, body: { workflowKey?: string; params?: Record<string, unknown> }) =>
+    request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/produce`, json(body)),
+  produceChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean }) =>
+    request<{ jobs: Job[] }>(`/api/projects/${pid}/chapters/${cid}/produce`, json(body)),
+  concatChapter: (pid: string, cid: string) =>
+    request<{ ok: boolean; url: string; shots: number }>(`/api/projects/${pid}/chapters/${cid}/concat`, { method: "POST" }),
+
+  saveCapture: (pid: string, sid: string, body: { dataUrl: string; cameraText?: string; cameraName?: string; scene?: unknown }) =>
+    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/capture`, json(body)),
+  getScene: (pid: string, sid: string) => request<{ scene: unknown }>(`/api/projects/${pid}/shots/${sid}/scene`),
+
+  listJobs: () => request<{ jobs: Job[] }>("/api/jobs")
+};
+
+export const mediaUrl = (projectId: string, rel: string) =>
+  `/media/${projectId}/${String(rel).split("\\").join("/")}`;
+
+export const exportUrl = (pid: string) => `/api/projects/${pid}/export`;

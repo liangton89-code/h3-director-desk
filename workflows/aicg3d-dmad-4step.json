@@ -1,0 +1,841 @@
+{
+ "1001": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第1段｜4秒】\n\n参考图编号：Picture 1＝V2-01_走廊快步.png（首帧）；Picture 2＝S02_走廊.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，午后三点，五楼病区走廊，空间为 <Picture 2> 的纵深，走廊只有顶部冷白长条日光灯，地砖反光，病房门在画面左侧。开场状态：走廊是空的，没有陪人、没有推车，他的右脚刚落地、重心已经压在前面，右手握着手机，屏幕朝上。人物是 <Picture 1> 的男性，四十八岁，深蓝西装、浅灰衬衫、深色领带、鬓角灰白。镜头中景，与人物等高，向后跟拍。\n\n0.0～1.2 秒：右脚落地，身体前倾，西装下摆被带起。\n\n1.2～2.6 秒：镜头向后拉开，走廊纵深露出，手机屏幕在他手里亮了一下。\n\n2.6～4.0 秒：末帧停在他抬脚跨向画面左侧病房门的姿势，脚尖刚离地，门仍关着，冷白光压在他手背上。\n\noverall_soundscape: 皮鞋快速踏在地砖上，走廊灯管电流声，手机在掌心轻震一次。\n\nnon_diegetic_music: N/A\n\n备注：本包只有这一段有位移，跟拍必须做出实际前进距离，不要原地踏步。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-01_走廊快步.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"E01-03_推门.png\"}, {\"filename\": \"E01-05_老人特写.png\"}, {\"filename\": \"P01_监护荧幕.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R02_关世钧.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "media": [
+    "189",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段01｜包01"
+  }
+ },
+ "1002": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第2段｜3秒】\n\n参考图编号：Picture 1＝E01-03_推门.png（首帧）；Picture 2＝R01_陆启明.png；Picture 3＝S02_走廊.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，走廊与病房的交界，左侧顶灯是冷白，门内是午后三点从落地窗进来的暖光。开场状态承接上一镜：他已经站在病房门前，抬起的脚刚落到门槛，右手压在门把上，门仍关着，手机已经收进内袋。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白。镜头中景过肩，向门缝缓推。\n\n0.0～1.0 秒：右手腕一转，门把压下。\n\n1.0～2.2 秒：门推开半人宽，室内暖光铺到他手背与侧脸。\n\n2.2～3.0 秒：末帧停在他抬脚跨过门槛的姿势，门缝已开到半人宽，暖光在门槛上划出一道亮边，走廊冷白光留在他后背上。\n\noverall_soundscape: 门锁咔一声，门轴轻响，室内仪器声由远变近。\n\nnon_diegetic_music: N/A",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-03_推门.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"E01-05_老人特写.png\"}, {\"filename\": \"P01_监护荧幕.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"V2-01_走廊快步.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1001",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段02｜包01"
+  }
+ },
+ "1003": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第3段｜2秒】\n\n参考图编号：Picture 1＝P01_监护荧幕.png（首帧）\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床头墙面，室内午后暖光，荧幕自带冷幽蓝光在墙上压出一块冷区。开场状态承接上一镜：门已经大开，房里很静，所有设备都在运转，没有报警、没有红光。画面是十七寸平面监护荧幕，绿色波形从画面右侧缓慢左移，背景墙米白。镜头大特写平视，机位固定。\n\n0.0～1.0 秒：波形走过一格，间隔偏长。\n\n1.0～2.0 秒：波形再走一格，间隔更长，屏光暗一档，末帧停在波峰刚起到一半的位置。\n\noverall_soundscape: 滴答声拖长，呼吸机低频，室内很静。\n\nnon_diegetic_music: N/A\n\n备注：只 2 秒，不加运镜，机位固定。",
+   "seconds": 2.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"P01_监护荧幕.png\"}, {\"filename\": \"E01-03_推门.png\"}, {\"filename\": \"E01-05_老人特写.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-01_走廊快步.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1002",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段03｜包01"
+  }
+ },
+ "106": {
+  "class_type": "AICG3D_H3Loader",
+  "inputs": {
+   "fl2va_model": "MiniMax/Minimax-h3_Singularity_ref2va_v1.3_int8.safetensors",
+   "ref2va_model": "MiniMax/Minimax-h3_Singularity_ref2va_v1.3_int8.safetensors",
+   "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "video_vae": "minimax_h3_video_vae_fp16.safetensors",
+   "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+   "lora_1": "minimax\\minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors",
+   "lora_1_strength": 1,
+   "lora_2": "none",
+   "lora_2_strength": 1,
+   "lora_3": "none",
+   "lora_3_strength": 1,
+   "lora_4": "none",
+   "lora_4_strength": 1,
+   "non_h3_policy": "自动回落",
+   "lora_5": "none",
+   "lora_5_strength": 1,
+   "lora_6": "none",
+   "lora_6_strength": 1,
+   "lora_7": "none",
+   "lora_7_strength": 1,
+   "lora_8": "none",
+   "lora_8_strength": 1,
+   "lora_9": "none",
+   "lora_9_strength": 1,
+   "注意力加速(Sage)": "关闭"
+  },
+  "_meta": {
+   "title": "AICG3D_H3Loader"
+  }
+ },
+ "1004": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第4段｜4秒】\n\n参考图编号：Picture 1＝E01-05_老人特写.png（首帧）；Picture 2＝R02_关世钧.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房白枕，画面上缘一线午后暖光，画面左侧一线荧幕冷光。开场状态承接上一镜：波形间隔已经拖长，屋里安静，老人仰卧，眼睛半睁、瞳孔向上翻、目光没有落点，嘴唇半张。人物是 <Picture 2> 的老人，七十岁，浓白眉、眉心深皱纹、颧侧老人斑、白发稀薄、肤色苍白，穿病号服，口鼻罩着透明呼吸面罩，氧气管从面罩边缘绕到枕侧。镜头大特写平视，机位固定，说话声来自画面之外。\n\n(S1) says: [Chinese] 师父，只剩这一条路了。\n\n0.0～1.2 秒：面罩内壁雾气随一次吸气变浓，眉头皱起。\n\n1.2～3.2 秒：画外男声压得很低，说完整一句，雾气散开。\n\n3.2～4.0 秒：末帧停在他嘴唇刚动完一下、眼睛仍半睁朝上没有焦点的状态，面罩雾气只散了一半，暖光停在枕角。\n\noverall_soundscape: 呼吸机送气，面罩内轻微湿气声，滴答间隔偏长。\n\nnon_diegetic_music: N/A\n\n备注：面具下不出现说话口型，台词全部走画外。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-05_老人特写.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"E01-03_推门.png\"}, {\"filename\": \"P01_监护荧幕.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-01_走廊快步.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1003",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段04｜包01"
+  }
+ },
+ "159": {
+  "class_type": "AICG3DPromptSegmentSplit",
+  "inputs": {
+   "text": "【第1段｜4秒】\n\n参考图编号：Picture 1＝V2-01_走廊快步.png（首帧）；Picture 2＝S02_走廊.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，午后三点，五楼病区走廊，空间为 <Picture 2> 的纵深，走廊只有顶部冷白长条日光灯，地砖反光，病房门在画面左侧。开场状态：走廊是空的，没有陪人、没有推车，他的右脚刚落地、重心已经压在前面，右手握着手机，屏幕朝上。人物是 <Picture 1> 的男性，四十八岁，深蓝西装、浅灰衬衫、深色领带、鬓角灰白。镜头中景，与人物等高，向后跟拍。\n\n0.0～1.2 秒：右脚落地，身体前倾，西装下摆被带起。\n\n1.2～2.6 秒：镜头向后拉开，走廊纵深露出，手机屏幕在他手里亮了一下。\n\n2.6～4.0 秒：末帧停在他抬脚跨向画面左侧病房门的姿势，脚尖刚离地，门仍关着，冷白光压在他手背上。\n\noverall_soundscape: 皮鞋快速踏在地砖上，走廊灯管电流声，手机在掌心轻震一次。\n\nnon_diegetic_music: N/A\n\n备注：本包只有这一段有位移，跟拍必须做出实际前进距离，不要原地踏步。\n\n【第2段｜3秒】\n\n参考图编号：Picture 1＝E01-03_推门.png（首帧）；Picture 2＝R01_陆启明.png；Picture 3＝S02_走廊.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，走廊与病房的交界，左侧顶灯是冷白，门内是午后三点从落地窗进来的暖光。开场状态承接上一镜：他已经站在病房门前，抬起的脚刚落到门槛，右手压在门把上，门仍关着，手机已经收进内袋。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白。镜头中景过肩，向门缝缓推。\n\n0.0～1.0 秒：右手腕一转，门把压下。\n\n1.0～2.2 秒：门推开半人宽，室内暖光铺到他手背与侧脸。\n\n2.2～3.0 秒：末帧停在他抬脚跨过门槛的姿势，门缝已开到半人宽，暖光在门槛上划出一道亮边，走廊冷白光留在他后背上。\n\noverall_soundscape: 门锁咔一声，门轴轻响，室内仪器声由远变近。\n\nnon_diegetic_music: N/A\n\n【第3段｜2秒】\n\n参考图编号：Picture 1＝P01_监护荧幕.png（首帧）\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床头墙面，室内午后暖光，荧幕自带冷幽蓝光在墙上压出一块冷区。开场状态承接上一镜：门已经大开，房里很静，所有设备都在运转，没有报警、没有红光。画面是十七寸平面监护荧幕，绿色波形从画面右侧缓慢左移，背景墙米白。镜头大特写平视，机位固定。\n\n0.0～1.0 秒：波形走过一格，间隔偏长。\n\n1.0～2.0 秒：波形再走一格，间隔更长，屏光暗一档，末帧停在波峰刚起到一半的位置。\n\noverall_soundscape: 滴答声拖长，呼吸机低频，室内很静。\n\nnon_diegetic_music: N/A\n\n备注：只 2 秒，不加运镜，机位固定。\n\n【第4段｜4秒】\n\n参考图编号：Picture 1＝E01-05_老人特写.png（首帧）；Picture 2＝R02_关世钧.png\n\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房白枕，画面上缘一线午后暖光，画面左侧一线荧幕冷光。开场状态承接上一镜：波形间隔已经拖长，屋里安静，老人仰卧，眼睛半睁、瞳孔向上翻、目光没有落点，嘴唇半张。人物是 <Picture 2> 的老人，七十岁，浓白眉、眉心深皱纹、颧侧老人斑、白发稀薄、肤色苍白，穿病号服，口鼻罩着透明呼吸面罩，氧气管从面罩边缘绕到枕侧。镜头大特写平视，机位固定，说话声来自画面之外。\n\n(S1) says: [Chinese] 师父，只剩这一条路了。\n\n0.0～1.2 秒：面罩内壁雾气随一次吸气变浓，眉头皱起。\n\n1.2～3.2 秒：画外男声压得很低，说完整一句，雾气散开。\n\n3.2～4.0 秒：末帧停在他嘴唇刚动完一下、眼睛仍半睁朝上没有焦点的状态，面罩雾气只散了一半，暖光停在枕角。\n\noverall_soundscape: 呼吸机送气，面罩内轻微湿气声，滴答间隔偏长。\n\nnon_diegetic_music: N/A\n\n备注：面具下不出现说话口型，台词全部走画外。\n\n【第5段｜4秒】\n参考图编号：Picture 1＝E01-06_握手特写.png（首帧）；Picture 2＝R02_关世钧.png；Picture 3＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床侧，白床单为底，午后暖光斜切过手背，左侧一线荧幕冷光。开场状态承接上一镜：老人刚说完那句话，屋里只有呼吸机与滴答，画面已经下移到床边两只手上。老人的手枯瘦、有老年斑、指甲略长，腕内侧插着细针、接透明输液管，被 <Picture 3> 那个男人的手掌整个包住。镜头大特写微距，机位固定。\n0.0～0.8秒：男人开口，拇指在手背上压了一下。\n0.8～3.2秒：男人 (S1) says: <d>[Chinese] 师父，再给我十分钟。</d>\n3.2～4.0秒：末帧停在他闭嘴、拇指仍压在手背上的状态，输液管里的液面晃了一下，暖光停在床单边缘。\n\noverall_soundscape: 床单摩擦，输液管壁细响，滴答在近处。\nnon_diegetic_music: N/A\n\n备注：拇指压在手背上要压满半秒，不松手。\n\n【第6段｜3秒】\n参考图编号：Picture 1＝V2-06_阿橘抬头.png（首帧）；Picture 2＝R03_阿橘.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房角落的茶几，三台笔记本同时开着，屏光是蓝白冷调，室内其余部分是午后暖光。开场状态承接上一镜：床边那个男人的话刚落下，这句是冲她说的。人物是 <Picture 2> 的女生，二十六岁，旧黑棒球帽压到眉上、棕色卷发从帽檐下露出来、厚黑框眼镜、黑T恤、发白的工装裤、指甲涂黑，前倾坐着，双手刚离开键盘停在半空。镜头中近景，侧前方略低机位，机位固定。\n0.0～0.6秒：她开口，下巴抬起，视线转向画面左侧。\n0.6～2.2秒：她 (S2) says: <d>[Chinese] 十分钟？</d>\n2.2～3.0秒：末帧停在她闭嘴、手落回键盘、抬眼等人回话的状态，帽檐的影子压在眼镜上。\n\noverall_soundscape: 键盘停住，衣料摩擦，远处滴答。\nnon_diegetic_music: N/A\n\n备注：只抬眼，不站起来，身体不离椅。\n\n【第7段｜4秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床边，背景落地窗的午后光虚化，门在画面右后方。开场状态承接上一镜：她已经抬眼等回话，他仍站在床边、手刚从老人手背上松开。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体从面向病床转为面向右后方的门。镜头中景平视，机位固定。\n0.0～0.8秒：他开口，肩膀先转过去。\n0.8～3.0秒：他 (S1) says: <d>[Chinese] 把人带来。</d>\n3.0～4.0秒：末帧停在他闭嘴、右手抬到胸前、食指指向门方向的姿势，人已经半侧过身，门仍是关着的。\n\noverall_soundscape: 西装摩擦，病房仪器声压低，走廊方向传来一声门响。\nnon_diegetic_music: N/A\n\n备注：转身在 1 秒内完成，指势定住不抖。\n\n【第8段｜4秒】\n参考图编号：Picture 1＝V2-08_五人走廊.png（首帧）；Picture 2＝S02_走廊.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，五楼走廊，空间为 <Picture 2> 的纵深，顶部冷白长条日光灯，地砖反光。开场状态承接上一镜：房内的指令已经发出去，走廊这头五个人成队列走过来。五人为一列，最前是灰西装白衬衫、无框眼镜的男性，正低头看手机；侧后是红发蓬松、印花T恤外搭黑机车皮衣、银项链的男性；再后三位是便装中年人。镜头中景略低平视，机位向后移动。\n0.0～1.4秒：灰西装男性把手机收进口袋，脚步加快。\n1.4～2.8秒：红发男性把手插回口袋，肩膀晃了一下。\n2.8～4.0秒：末帧停在最前的人走到病房门前、抬起手要敲的姿势，手离门一拳，走廊冷白光压在他们肩上。\n\noverall_soundscape: 多双皮鞋落在走廊地砖上，衣料摩擦，走廊尽头推车声。\nnon_diegetic_music: 低频弦乐开始铺垫，音量很轻。\n\n备注：只做走路，后三人只给轮廓；末帧停在抬手将要敲门、门仍关着。\n\n【第9段｜3秒】\n参考图编号：Picture 1＝E01-15_门开人入.png（首帧）；Picture 2＝R04_沈维义.png；Picture 3＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内向门外看，木门正在被推开，走廊冷白光在地板上铺出一块长方形亮区，房内是午后暖光。开场状态承接上一镜：门外的人刚要敲门，门先一步被房内推开，他们站在光里。最前是 <Picture 2> 的男性，三十二岁，灰西装、白衬衫、无框眼镜，一手拎着公文包；侧后是 <Picture 3> 的男性，二十四岁，红发、印花T恤、黑机车皮衣、银项链。镜头全景低机位，机位固定。\n0.0～1.0秒：门被推到最大，地板上的亮区拉满。\n1.0～2.2秒：灰西装男性跨进门槛，红发男性跟着抬脚。\n2.2～3.0秒：末帧停在两人进门站定、第三人肩部仍在门外的状态，走廊白光留在地板上。\n\noverall_soundscape: 门轴到位一声，鞋底落在病房地面，走廊声涌进来又退下去。\nnon_diegetic_music: 低频弦乐压低，只留一个持续音。\n\n备注：门是被房内推开的，画面里不出现敲门的动作；后三人只给肩部轮廓。\n\n【第10段｜4秒】\n参考图编号：Picture 1＝E01-16_维义环顾.png（首帧）；Picture 2＝R04_沈维义.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内侧，背景病床与落地窗光虚化，门在他身后敞开。开场状态承接上一镜：他刚跨进门站定，公文包还拎在手里，屋里没有一个人迎上来。人物是 <Picture 2> 的男性，灰西装、白衬衫、无框眼镜，站在门内两步。镜头中近景，略高机位，机位固定。\n0.0～0.8秒：他站定，眉头锁起，视线向右扫过半间病房，扫过床头那台荧幕。\n0.8～3.2秒：他 (S5) says: <d>[Chinese] 陆队，为什么要来这儿？</d>\n3.2～4.0秒：末帧停在他闭嘴、视线落回画面左侧病床方向的状态，下巴收紧，公文包带被手指捏紧。\n\noverall_soundscape: 病房仪器声回到前景，公文包带与西装摩擦，地板一声轻响。\nnon_diegetic_music: N/A\n\n备注：环顾要扫过床头监护仪，为下一段台词留伏笔。\n\n【第11段｜5秒】\n参考图编号：Picture 1＝E01-10_病房中景.png（首帧）；Picture 2＝R01_陆启明.png；Picture 3＝S01_病房.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，午后病房，空间为 <Picture 3>，落地窗在画面右后方，病床与输液架虚化在左侧。开场状态承接上一镜：他的质问刚落，房里安静，陆启明仍站在窗边，没有转身迎客。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体朝画面左侧、头微微偏向门的方向。镜头中景平视，机位固定。\n0.0～0.6秒：他开口，头偏向门的方向半寸。\n0.6～3.8秒：他 (S1) says: <d>[Chinese] 你们父亲死前，最后见的人是我师父。</d>\n3.8～5.0秒：末帧停在他闭嘴、视线从进门的人身上移到病床的状态，手仍垂在体侧，没有做任何手势。\n\noverall_soundscape: 病房很静，窗边风轻，滴答间隔仍偏长。\nnon_diegetic_music: N/A\n\n备注：包内唯一 5 秒长镜头，台词不换气、语速偏慢；三人站位固定（沈维义在门内两步靠左、沈维廉靠门靠右、陆启明在窗边）。\n\n【第12段｜5秒】\n参考图编号：Picture 1＝E01-17_维廉讯笑.png（首帧）；Picture 2＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房靠门的位置，背景门框与走廊白光虚化。开场状态承接上一镜：那句“最后见的人是我师父”刚落，屋里没人接话，靠门站的年轻人已经笑出来。人物是 <Picture 2> 的男性，二十四岁，红发蓬松、印花T恤外搭黑机车皮衣、银项链，双手插在裤兜，重心压在一条腿上。镜头近景平视，机位固定。\n0.0～0.6秒：他开口，下巴先抬起来，嘴角挂上讥笑。\n0.6～3.8秒：他 (S6) says: <d>[Chinese] 破不了案，就摆门面交差吧？</d>\n3.8～5.0秒：末帧停在他闭嘴、嘴角笑意仍在、头侧向同伴的姿势，手没从兜里出来。\n\noverall_soundscape: 走廊远处推车滚过，皮衣与门框摩擦，室内安静。\nnon_diegetic_music: N/A\n\n备注：讥笑要在台词出声之前就成型；站位固定，靠门靠右，双手一直插在兜里。\n\n【第13段｜3秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧，只用画面右侧的指势区）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房窗边，背景虚化，落地窗暖光在他袖口和手背上有亮边。开场状态承接上一镜：年轻人刚讥笑完，屋里没人接话，陆启明转过半张脸，把手抬起来。画面里是他的侧脸、右肩与右手，手腕抬起，食指转向画面右下方的茶几。镜头中近景平视，机位固定。\n0.0～1.0秒：手腕抬起半尺，食指指向茶几方向。\n1.0～2.2秒：他点头一次，指尖向下压。\n2.2～3.0秒：末帧停在指势收住、手仍悬在半空的状态，指的方向是茶几上那几台笔记本。\n\noverall_soundscape: 西装袖口摩擦，椅子在地板上被推开一小段。\nnon_diegetic_music: N/A\n\n备注：参考图只用画面右侧的指势区域，不生成整张中景，避免与前面那张全身镜头撞脸。\n\n【第14段｜3秒】\n参考图编号：Picture 1＝V2-14_阿橘合本.png（首帧）；Picture 2＝R03_阿橘.png；Picture 3＝P02_三台笔记本.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房角落的茶几，三台笔记本参考 <Picture 3>，屏幕是蓝白冷光，室内是午后暖光。开场状态承接上一镜：那个指势刚落下，她已经在动手，三台屏幕全亮着，纠缠的线缆摊在茶几上。人物是 <Picture 2> 的女生，旧黑棒球帽、棕色卷发、厚黑框眼镜、黑T恤、发白工装裤、黑指甲，坐在茶几前，上身伸向右侧。镜头中近景，侧前方机位，机位固定。\n0.0～1.0秒：她把右边两台笔记本的盖子压下，屏幕一块块熄灭。\n1.0～2.2秒：剩最左一台仍亮，她用两根手指把屏幕转向房间中央。\n2.2～3.0秒：末帧停在她的手离开屏幕、屏光扫过病房地板的瞬间，两台合上的机器还叠在原处。\n\noverall_soundscape: 笔记本合盖的塑料轻响两次，一前一后，椅子承重声，屏光切换时的电流细响。\nnon_diegetic_music: N/A\n\n备注：核心信息是三台变一台，两次合盖要一前一后各响一次。\n\n【第15段｜4秒】\n参考图编号：Picture 1＝P03_屏幕凶器.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房因为合上两台机器而暗下来，只剩这台笔记本的屏幕作为主光源，屏光把桌面照白、把周围压黑。开场状态承接上一镜：屏幕刚刚转向房间中央，屏光扫过地板，屋里人的眼睛都被这块屏吸过去。屏内是一张失焦的现场物证照片，浅灰台面上横着一把带黑柄的刃器。镜头大特写微距，机位固定。\n0.0～1.2秒：屏幕从暗到亮，照片一点点显出来。\n1.2～2.8秒：照片被放大一档，刃部那处深色痕迹移到画面中心。\n2.8～4.0秒：末帧停在照片放大到位、屏光照白桌面的状态，刃器横在画面上三分之一处。\n\noverall_soundscape: 电流细响，触控板轻点一声，室内其余声音被压下去。\nnon_diegetic_music: 低频弦乐退到极轻，只留底噪。\n\n备注：屏内照片保持失焦，只让屏幕成为唯一光源，不生成清晰物证细节。\n\n【第16段｜3秒】\n参考图编号：Picture 1＝V2-16_维义看屏.png（首帧）；Picture 2＝R04_沈维义.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内侧，屏光是画面里最亮的东西，其余压暗。开场状态承接上一镜：那张凶器照片已经放大到位，房间里没有人出声，沈维义往前凑了半步。人物是 <Picture 2> 的男性，灰西装、白衬衫、无框眼镜，身体前倾、脖子向前伸，眼睛盯住画面右下方的笔记本屏幕。镜头中近景，略高机位，机位固定。\n0.0～0.6秒：他开口，喉头先动了一下。\n0.6～2.2秒：他 (S5) says: <d>[Chinese] 这……</d>\n2.2～3.0秒：末帧停在他闭嘴、右手刚抬到一半停在半空的状态，镜片上映着那块屏。\n\noverall_soundscape: 屏光下的安静，他吸气一次，衣料摩擦。\nnon_diegetic_music: N/A\n\n备注：台词只有两字；顺序是先看屏、后失态；末帧右手刚抬到一半就停住。\n\n【第17段｜4秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧，只用指向门边那一侧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房窗边到门边的连线上，屋内屏光仍是主光，落地窗暖光在袖口。开场状态承接上一镜：沈维义的手还停在半空，屋里没人说话，陆启明的指尖已经转过去，指向门边那个红发年轻人。画面是他的侧脸与右手，指尖指向画面右前方。镜头中近景平视，机位固定。\n0.0～0.6秒：他开口，指尖向前一送。\n0.6～3.2秒：他 (S1) says: <d>[Chinese] 凶器上那滴血，是他的。</d>\n3.2～4.0秒：末帧停在他闭嘴、手放下半尺、视线锁在红发年轻人脸上的状态，指尖仍朝那个方向。\n\noverall_soundscape: 病房安静，滴答仍在，指尖放下时袖口摩擦。\nnon_diegetic_music: N/A\n\n备注：参考图只用指向门边那一侧的区域，与指茶几那张区分开；分辨不清宁可做更紧的裁切。\n\n【第18段｜3秒】\n参考图编号：Picture 1＝V2-18_维廉变脸.png（首帧）；Picture 2＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房靠门位置，门框与走廊白光虚化在背景，屏光在他脸上压出半边冷色。开场状态承接上一镜：那根手指还指着他，他刚才嘴里还挂着笑。人物是 <Picture 2> 的男性，红发、印花T恤、黑机车皮衣、银项链。镜头近景平视，机位固定。\n0.0～1.2秒：嘴角的讥笑抽掉，下巴收回。\n1.2～2.4秒：手从裤兜抽出握成拳垂到体侧，喉咙动了一次。\n2.4～3.0秒：末帧停在他视线躲开半步、胸腔起伏变快的状态，拳仍握着没松。\n\noverall_soundscape: 皮衣摩擦，一次短促的吸气，走廊远处人声被门挡住。\nnon_diegetic_music: N/A\n\n备注：笑意消失按嘴角→下巴→眼睛三步走完 3 秒。\n\n【第19段｜3秒】\n参考图编号：Picture 1＝V2-19_报警波形.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床头墙面，房间被屏幕与窗光同时照着。开场状态承接上一镜：那个年轻人刚变了脸，屋里安静得能听见呼吸，床头那台荧幕的波形突然由缓转急。画面是十七寸平面监护荧幕，波形挤成密集的警示红，红光一层层溢出荧幕边缘，把米白墙面染成淡红。镜头大特写平视，机位固定。\n0.0～1.0秒：波形从缓变急，红色扫出荧幕边框。\n1.0～2.2秒：红光扫到墙面，边框跟着闪。\n2.2～3.0秒：末帧停在红光打到最亮、波形挤成一团的状态，整面墙都是淡红。\n\noverall_soundscape: 报警声连续响起，滴答变成连音，呼吸机声被压过去。\nnon_diegetic_music: 低频弦乐突然抬起，进入强拍。\n\n【第20段｜3秒】\n参考图编号：Picture 1＝V2-20_陆猛回头.png（首帧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内，背景被荧幕红光染暗，暖光只剩一线。开场状态承接上一镜：报警已经响成一片，红光铺满墙面，他还保持着指人的姿势。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体仍朝右前方，头颈扭向镜头左后方，牙关绷紧，双眼睁大。镜头近景，机位稍偏，景深落在他脸上。\n0.0～0.8秒：头颈硬生生扭过去，腮帮绷出牙关。\n0.8～2.0秒：他迈出半步，手已经伸向画面左侧。\n2.0～3.0秒：末帧停在他身体转到一半、右手伸向病床方向的状态，红光扫过侧脸。\n\noverall_soundscape: 急促步伐，西装大幅摩擦，报警声在背景里连成一片。\nnon_diegetic_music: 强拍延续，节奏加快。\n\n备注：末帧身体只转到一半，右手已经伸向病床方向。\n\n【第21段｜4秒】\n参考图编号：Picture 1＝V2-21_手松开.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房白床单，斜阳以低角度从窗外打进来，光斑落在手背和床单交界处，房间里再没有第二种光。开场状态承接上一镜：他已经扑到床边，右手刚握住那只手，荧幕的报警红光正在最亮的一档。画面里是老人枯瘦的手，被男人的掌心包住，腕内侧接着输液细管。镜头大特写微距，机位固定。\n0.0～1.2秒：四指从掌心一根根松开，指尖垂到床单上。\n1.2～2.6秒：掌心下的床单凹陷回弹，输液管被带得弯了一下，报警声在同一拍拉长后停住。\n2.6～4.0秒：末帧停在手指停止滑落、光斑从手背移到床单边缘的状态，男人的掌心空出一半，房里只剩一个人的呼吸。\n\noverall_soundscape: 报警声拉长后突然停止，床单轻微摩擦，室内只剩一个人的呼吸。\nnon_diegetic_music: 强拍落下后留一个空拍，弦乐在半途断开。\n\n备注：报警声「拉长→突然停」要落在 1.2 秒前后，和手指松开是同一拍；不出现脸，不给老人反应镜头，不加哭喊。",
+   "mode": "第N段标记",
+   "custom_regex": "",
+   "keep_header": true,
+   "seconds_mode": "跟随文本标注",
+   "default_seconds": 3,
+   "auto_fill": true,
+   "randomize_seed": true,
+   "max_segments": 32,
+   "seed_start": 0
+  },
+  "_meta": {
+   "title": "AICG3DPromptSegmentSplit"
+  }
+ },
+ "1005": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第5段｜4秒】\n参考图编号：Picture 1＝E01-06_握手特写.png（首帧）；Picture 2＝R02_关世钧.png；Picture 3＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床侧，白床单为底，午后暖光斜切过手背，左侧一线荧幕冷光。开场状态承接上一镜：老人刚说完那句话，屋里只有呼吸机与滴答，画面已经下移到床边两只手上。老人的手枯瘦、有老年斑、指甲略长，腕内侧插着细针、接透明输液管，被 <Picture 3> 那个男人的手掌整个包住。镜头大特写微距，机位固定。\n0.0～0.8秒：男人开口，拇指在手背上压了一下。\n0.8～3.2秒：男人 (S1) says: <d>[Chinese] 师父，再给我十分钟。</d>\n3.2～4.0秒：末帧停在他闭嘴、拇指仍压在手背上的状态，输液管里的液面晃了一下，暖光停在床单边缘。\n\noverall_soundscape: 床单摩擦，输液管壁细响，滴答在近处。\nnon_diegetic_music: N/A\n\n备注：拇指压在手背上要压满半秒，不松手。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-06_握手特写.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-06_阿橘抬头.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-08_五人走廊.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1004",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段05｜包02"
+  }
+ },
+ "1006": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第6段｜3秒】\n参考图编号：Picture 1＝V2-06_阿橘抬头.png（首帧）；Picture 2＝R03_阿橘.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房角落的茶几，三台笔记本同时开着，屏光是蓝白冷调，室内其余部分是午后暖光。开场状态承接上一镜：床边那个男人的话刚落下，这句是冲她说的。人物是 <Picture 2> 的女生，二十六岁，旧黑棒球帽压到眉上、棕色卷发从帽檐下露出来、厚黑框眼镜、黑T恤、发白的工装裤、指甲涂黑，前倾坐着，双手刚离开键盘停在半空。镜头中近景，侧前方略低机位，机位固定。\n0.0～0.6秒：她开口，下巴抬起，视线转向画面左侧。\n0.6～2.2秒：她 (S2) says: <d>[Chinese] 十分钟？</d>\n2.2～3.0秒：末帧停在她闭嘴、手落回键盘、抬眼等人回话的状态，帽檐的影子压在眼镜上。\n\noverall_soundscape: 键盘停住，衣料摩擦，远处滴答。\nnon_diegetic_music: N/A\n\n备注：只抬眼，不站起来，身体不离椅。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-06_阿橘抬头.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"E01-06_握手特写.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-08_五人走廊.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1005",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段06｜包02"
+  }
+ },
+ "1007": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第7段｜4秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床边，背景落地窗的午后光虚化，门在画面右后方。开场状态承接上一镜：她已经抬眼等回话，他仍站在床边、手刚从老人手背上松开。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体从面向病床转为面向右后方的门。镜头中景平视，机位固定。\n0.0～0.8秒：他开口，肩膀先转过去。\n0.8～3.0秒：他 (S1) says: <d>[Chinese] 把人带来。</d>\n3.0～4.0秒：末帧停在他闭嘴、右手抬到胸前、食指指向门方向的姿势，人已经半侧过身，门仍是关着的。\n\noverall_soundscape: 西装摩擦，病房仪器声压低，走廊方向传来一声门响。\nnon_diegetic_music: N/A\n\n备注：转身在 1 秒内完成，指势定住不抖。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"E01-06_握手特写.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-06_阿橘抬头.png\"}, {\"filename\": \"V2-08_五人走廊.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1006",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段07｜包02"
+  }
+ },
+ "1008": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第8段｜4秒】\n参考图编号：Picture 1＝V2-08_五人走廊.png（首帧）；Picture 2＝S02_走廊.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，五楼走廊，空间为 <Picture 2> 的纵深，顶部冷白长条日光灯，地砖反光。开场状态承接上一镜：房内的指令已经发出去，走廊这头五个人成队列走过来。五人为一列，最前是灰西装白衬衫、无框眼镜的男性，正低头看手机；侧后是红发蓬松、印花T恤外搭黑机车皮衣、银项链的男性；再后三位是便装中年人。镜头中景略低平视，机位向后移动。\n0.0～1.4秒：灰西装男性把手机收进口袋，脚步加快。\n1.4～2.8秒：红发男性把手插回口袋，肩膀晃了一下。\n2.8～4.0秒：末帧停在最前的人走到病房门前、抬起手要敲的姿势，手离门一拳，走廊冷白光压在他们肩上。\n\noverall_soundscape: 多双皮鞋落在走廊地砖上，衣料摩擦，走廊尽头推车声。\nnon_diegetic_music: 低频弦乐开始铺垫，音量很轻。\n\n备注：只做走路，后三人只给轮廓；末帧停在抬手将要敲门、门仍关着。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-08_五人走廊.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"E01-06_握手特写.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"V2-06_阿橘抬头.png\"}, {\"filename\": \"V2-07_转身下令.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1007",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段08｜包02"
+  }
+ },
+ "1009": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第9段｜3秒】\n参考图编号：Picture 1＝E01-15_门开人入.png（首帧）；Picture 2＝R04_沈维义.png；Picture 3＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内向门外看，木门正在被推开，走廊冷白光在地板上铺出一块长方形亮区，房内是午后暖光。开场状态承接上一镜：门外的人刚要敲门，门先一步被房内推开，他们站在光里。最前是 <Picture 2> 的男性，三十二岁，灰西装、白衬衫、无框眼镜，一手拎着公文包；侧后是 <Picture 3> 的男性，二十四岁，红发、印花T恤、黑机车皮衣、银项链。镜头全景低机位，机位固定。\n0.0～1.0秒：门被推到最大，地板上的亮区拉满。\n1.0～2.2秒：灰西装男性跨进门槛，红发男性跟着抬脚。\n2.2～3.0秒：末帧停在两人进门站定、第三人肩部仍在门外的状态，走廊白光留在地板上。\n\noverall_soundscape: 门轴到位一声，鞋底落在病房地面，走廊声涌进来又退下去。\nnon_diegetic_music: 低频弦乐压低，只留一个持续音。\n\n备注：门是被房内推开的，画面里不出现敲门的动作；后三人只给肩部轮廓。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-15_门开人入.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"E01-10_病房中景.png\"}, {\"filename\": \"E01-16_维义环顾.png\"}, {\"filename\": \"E01-17_维廉讯笑.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"S01_病房.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1008",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段09｜包03"
+  }
+ },
+ "189": {
+  "class_type": "AICG3D_H3MediaLoader",
+  "inputs": {
+   "media_state": "{\"images\": [{\"filename\": \"E01-03_推门.png\"}, {\"filename\": \"E01-05_老人特写.png\"}, {\"filename\": \"P01_监护荧幕.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R02_关世钧.png\"}, {\"filename\": \"S02_走廊.png\"}, {\"filename\": \"V2-01_走廊快步.png\"}, {\"filename\": \"E01-06_握手特写.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"V2-06_阿橘抬头.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-08_五人走廊.png\"}, {\"filename\": \"E01-10_病房中景.png\"}, {\"filename\": \"E01-15_门开人入.png\"}, {\"filename\": \"E01-16_维义环顾.png\"}, {\"filename\": \"E01-17_维廉讯笑.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"S01_病房.png\"}, {\"filename\": \"P02_三台笔记本.png\"}, {\"filename\": \"P03_屏幕凶器.png\"}, {\"filename\": \"V2-14_阿橘合本.png\"}, {\"filename\": \"V2-16_维义看屏.png\"}, {\"filename\": \"V2-18_维廉变脸.png\"}, {\"filename\": \"V2-19_报警波形.png\"}, {\"filename\": \"V2-20_陆猛回头.png\"}, {\"filename\": \"V2-21_手松开.png\"}], \"audios\": [], \"videos\": []}"
+  },
+  "_meta": {
+   "title": "图库（第01集 27 张）"
+  }
+ },
+ "1010": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第10段｜4秒】\n参考图编号：Picture 1＝E01-16_维义环顾.png（首帧）；Picture 2＝R04_沈维义.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内侧，背景病床与落地窗光虚化，门在他身后敞开。开场状态承接上一镜：他刚跨进门站定，公文包还拎在手里，屋里没有一个人迎上来。人物是 <Picture 2> 的男性，灰西装、白衬衫、无框眼镜，站在门内两步。镜头中近景，略高机位，机位固定。\n0.0～0.8秒：他站定，眉头锁起，视线向右扫过半间病房，扫过床头那台荧幕。\n0.8～3.2秒：他 (S5) says: <d>[Chinese] 陆队，为什么要来这儿？</d>\n3.2～4.0秒：末帧停在他闭嘴、视线落回画面左侧病床方向的状态，下巴收紧，公文包带被手指捏紧。\n\noverall_soundscape: 病房仪器声回到前景，公文包带与西装摩擦，地板一声轻响。\nnon_diegetic_music: N/A\n\n备注：环顾要扫过床头监护仪，为下一段台词留伏笔。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-16_维义环顾.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"E01-10_病房中景.png\"}, {\"filename\": \"E01-15_门开人入.png\"}, {\"filename\": \"E01-17_维廉讯笑.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"S01_病房.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1009",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段10｜包03"
+  }
+ },
+ "191": {
+  "class_type": "DMADSampler",
+  "inputs": {},
+  "_meta": {
+   "title": "DMADSampler"
+  }
+ },
+ "1011": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第11段｜5秒】\n参考图编号：Picture 1＝E01-10_病房中景.png（首帧）；Picture 2＝R01_陆启明.png；Picture 3＝S01_病房.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，午后病房，空间为 <Picture 3>，落地窗在画面右后方，病床与输液架虚化在左侧。开场状态承接上一镜：他的质问刚落，房里安静，陆启明仍站在窗边，没有转身迎客。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体朝画面左侧、头微微偏向门的方向。镜头中景平视，机位固定。\n0.0～0.6秒：他开口，头偏向门的方向半寸。\n0.6～3.8秒：他 (S1) says: <d>[Chinese] 你们父亲死前，最后见的人是我师父。</d>\n3.8～5.0秒：末帧停在他闭嘴、视线从进门的人身上移到病床的状态，手仍垂在体侧，没有做任何手势。\n\noverall_soundscape: 病房很静，窗边风轻，滴答间隔仍偏长。\nnon_diegetic_music: N/A\n\n备注：包内唯一 5 秒长镜头，台词不换气、语速偏慢；三人站位固定（沈维义在门内两步靠左、沈维廉靠门靠右、陆启明在窗边）。",
+   "seconds": 5.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-10_病房中景.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"S01_病房.png\"}, {\"filename\": \"E01-15_门开人入.png\"}, {\"filename\": \"E01-16_维义环顾.png\"}, {\"filename\": \"E01-17_维廉讯笑.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"R05_沈维廉.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1010",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段11｜包03"
+  }
+ },
+ "192": {
+  "class_type": "DMADSigmas",
+  "inputs": {
+   "steps": 4,
+   "shift": 12
+  },
+  "_meta": {
+   "title": "DMADSigmas"
+  }
+ },
+ "1012": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第12段｜5秒】\n参考图编号：Picture 1＝E01-17_维廉讯笑.png（首帧）；Picture 2＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房靠门的位置，背景门框与走廊白光虚化。开场状态承接上一镜：那句“最后见的人是我师父”刚落，屋里没人接话，靠门站的年轻人已经笑出来。人物是 <Picture 2> 的男性，二十四岁，红发蓬松、印花T恤外搭黑机车皮衣、银项链，双手插在裤兜，重心压在一条腿上。镜头近景平视，机位固定。\n0.0～0.6秒：他开口，下巴先抬起来，嘴角挂上讥笑。\n0.6～3.8秒：他 (S6) says: <d>[Chinese] 破不了案，就摆门面交差吧？</d>\n3.8～5.0秒：末帧停在他闭嘴、嘴角笑意仍在、头侧向同伴的姿势，手没从兜里出来。\n\noverall_soundscape: 走廊远处推车滚过，皮衣与门框摩擦，室内安静。\nnon_diegetic_music: N/A\n\n备注：讥笑要在台词出声之前就成型；站位固定，靠门靠右，双手一直插在兜里。",
+   "seconds": 5.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"E01-17_维廉讯笑.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"E01-10_病房中景.png\"}, {\"filename\": \"E01-15_门开人入.png\"}, {\"filename\": \"E01-16_维义环顾.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"S01_病房.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1011",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段12｜包03"
+  }
+ },
+ "1013": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第13段｜3秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧，只用画面右侧的指势区）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房窗边，背景虚化，落地窗暖光在他袖口和手背上有亮边。开场状态承接上一镜：年轻人刚讥笑完，屋里没人接话，陆启明转过半张脸，把手抬起来。画面里是他的侧脸、右肩与右手，手腕抬起，食指转向画面右下方的茶几。镜头中近景平视，机位固定。\n0.0～1.0秒：手腕抬起半尺，食指指向茶几方向。\n1.0～2.2秒：他点头一次，指尖向下压。\n2.2～3.0秒：末帧停在指势收住、手仍悬在半空的状态，指的方向是茶几上那几台笔记本。\n\noverall_soundscape: 西装袖口摩擦，椅子在地板上被推开一小段。\nnon_diegetic_music: N/A\n\n备注：参考图只用画面右侧的指势区域，不生成整张中景，避免与前面那张全身镜头撞脸。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"P02_三台笔记本.png\"}, {\"filename\": \"P03_屏幕凶器.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"V2-14_阿橘合本.png\"}, {\"filename\": \"V2-16_维义看屏.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1012",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段13｜包04"
+  }
+ },
+ "82": {
+  "class_type": "ModelAttentionBackend",
+  "inputs": {
+   "attention": "comfy kitchen attention",
+   "model": [
+    "106",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "ModelAttentionBackend"
+  }
+ },
+ "1014": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第14段｜3秒】\n参考图编号：Picture 1＝V2-14_阿橘合本.png（首帧）；Picture 2＝R03_阿橘.png；Picture 3＝P02_三台笔记本.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房角落的茶几，三台笔记本参考 <Picture 3>，屏幕是蓝白冷光，室内是午后暖光。开场状态承接上一镜：那个指势刚落下，她已经在动手，三台屏幕全亮着，纠缠的线缆摊在茶几上。人物是 <Picture 2> 的女生，旧黑棒球帽、棕色卷发、厚黑框眼镜、黑T恤、发白工装裤、黑指甲，坐在茶几前，上身伸向右侧。镜头中近景，侧前方机位，机位固定。\n0.0～1.0秒：她把右边两台笔记本的盖子压下，屏幕一块块熄灭。\n1.0～2.2秒：剩最左一台仍亮，她用两根手指把屏幕转向房间中央。\n2.2～3.0秒：末帧停在她的手离开屏幕、屏光扫过病房地板的瞬间，两台合上的机器还叠在原处。\n\noverall_soundscape: 笔记本合盖的塑料轻响两次，一前一后，椅子承重声，屏光切换时的电流细响。\nnon_diegetic_music: N/A\n\n备注：核心信息是三台变一台，两次合盖要一前一后各响一次。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-14_阿橘合本.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"P02_三台笔记本.png\"}, {\"filename\": \"P03_屏幕凶器.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-16_维义看屏.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1013",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段14｜包04"
+  }
+ },
+ "190": {
+  "class_type": "MiniMaxH3SigmaShift",
+  "inputs": {
+   "shift_video": 12,
+   "shift_audio": 2,
+   "model": [
+    "82",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "ModelSamplingMiniMaxH3"
+  }
+ },
+ "1015": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第15段｜4秒】\n参考图编号：Picture 1＝P03_屏幕凶器.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房因为合上两台机器而暗下来，只剩这台笔记本的屏幕作为主光源，屏光把桌面照白、把周围压黑。开场状态承接上一镜：屏幕刚刚转向房间中央，屏光扫过地板，屋里人的眼睛都被这块屏吸过去。屏内是一张失焦的现场物证照片，浅灰台面上横着一把带黑柄的刃器。镜头大特写微距，机位固定。\n0.0～1.2秒：屏幕从暗到亮，照片一点点显出来。\n1.2～2.8秒：照片被放大一档，刃部那处深色痕迹移到画面中心。\n2.8～4.0秒：末帧停在照片放大到位、屏光照白桌面的状态，刃器横在画面上三分之一处。\n\noverall_soundscape: 电流细响，触控板轻点一声，室内其余声音被压下去。\nnon_diegetic_music: 低频弦乐退到极轻，只留底噪。\n\n备注：屏内照片保持失焦，只让屏幕成为唯一光源，不生成清晰物证细节。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"P03_屏幕凶器.png\"}, {\"filename\": \"P02_三台笔记本.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-14_阿橘合本.png\"}, {\"filename\": \"V2-16_维义看屏.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1014",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段15｜包04"
+  }
+ },
+ "78": {
+  "class_type": "AICG3D_H3SequenceGlobal",
+  "inputs": {
+   "resolution": "480P",
+   "aspect_ratio": "9:16",
+   "fps": 24,
+   "handoff_frames": 5,
+   "handoff_mode": "尾帧续写（latent）",
+   "ref_image_size": "match",
+   "sampler_name": "res_multistep",
+   "scheduler": "simple",
+   "steps": 4,
+   "denoise": 1,
+   "vram_policy": "释放缓存",
+   "sample_preview": "关",
+   "preview_interval": 1,
+   "prompt_optimizer_settings": false,
+   "audio_mode": "生成音频",
+   "vram_tier": "16G",
+   "exposure_lock": "跨段曝光锁定",
+   "keep_full": true,
+   "h3_bundle": [
+    "106",
+    0
+   ],
+   "model": [
+    "190",
+    0
+   ],
+   "sampler": [
+    "191",
+    0
+   ],
+   "sigmas": [
+    "192",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "AICG3D_H3SequenceGlobal"
+  }
+ },
+ "1016": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第16段｜3秒】\n参考图编号：Picture 1＝V2-16_维义看屏.png（首帧）；Picture 2＝R04_沈维义.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内侧，屏光是画面里最亮的东西，其余压暗。开场状态承接上一镜：那张凶器照片已经放大到位，房间里没有人出声，沈维义往前凑了半步。人物是 <Picture 2> 的男性，灰西装、白衬衫、无框眼镜，身体前倾、脖子向前伸，眼睛盯住画面右下方的笔记本屏幕。镜头中近景，略高机位，机位固定。\n0.0～0.6秒：他开口，喉头先动了一下。\n0.6～2.2秒：他 (S5) says: <d>[Chinese] 这……</d>\n2.2～3.0秒：末帧停在他闭嘴、右手刚抬到一半停在半空的状态，镜片上映着那块屏。\n\noverall_soundscape: 屏光下的安静，他吸气一次，衣料摩擦。\nnon_diegetic_music: N/A\n\n备注：台词只有两字；顺序是先看屏、后失态；末帧右手刚抬到一半就停住。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-16_维义看屏.png\"}, {\"filename\": \"R04_沈维义.png\"}, {\"filename\": \"P02_三台笔记本.png\"}, {\"filename\": \"P03_屏幕凶器.png\"}, {\"filename\": \"R03_阿橘.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-14_阿橘合本.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1015",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段16｜包04"
+  }
+ },
+ "1017": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第17段｜4秒】\n参考图编号：Picture 1＝V2-07_转身下令.png（首帧，只用指向门边那一侧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房窗边到门边的连线上，屋内屏光仍是主光，落地窗暖光在袖口。开场状态承接上一镜：沈维义的手还停在半空，屋里没人说话，陆启明的指尖已经转过去，指向门边那个红发年轻人。画面是他的侧脸与右手，指尖指向画面右前方。镜头中近景平视，机位固定。\n0.0～0.6秒：他开口，指尖向前一送。\n0.6～3.2秒：他 (S1) says: <d>[Chinese] 凶器上那滴血，是他的。</d>\n3.2～4.0秒：末帧停在他闭嘴、手放下半尺、视线锁在红发年轻人脸上的状态，指尖仍朝那个方向。\n\noverall_soundscape: 病房安静，滴答仍在，指尖放下时袖口摩擦。\nnon_diegetic_music: N/A\n\n备注：参考图只用指向门边那一侧的区域，与指茶几那张区分开；分辨不清宁可做更紧的裁切。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"V2-18_维廉变脸.png\"}, {\"filename\": \"V2-19_报警波形.png\"}, {\"filename\": \"V2-20_陆猛回头.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1016",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段17｜包05"
+  }
+ },
+ "1018": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第18段｜3秒】\n参考图编号：Picture 1＝V2-18_维廉变脸.png（首帧）；Picture 2＝R05_沈维廉.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房靠门位置，门框与走廊白光虚化在背景，屏光在他脸上压出半边冷色。开场状态承接上一镜：那根手指还指着他，他刚才嘴里还挂着笑。人物是 <Picture 2> 的男性，红发、印花T恤、黑机车皮衣、银项链。镜头近景平视，机位固定。\n0.0～1.2秒：嘴角的讥笑抽掉，下巴收回。\n1.2～2.4秒：手从裤兜抽出握成拳垂到体侧，喉咙动了一次。\n2.4～3.0秒：末帧停在他视线躲开半步、胸腔起伏变快的状态，拳仍握着没松。\n\noverall_soundscape: 皮衣摩擦，一次短促的吸气，走廊远处人声被门挡住。\nnon_diegetic_music: N/A\n\n备注：笑意消失按嘴角→下巴→眼睛三步走完 3 秒。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-18_维廉变脸.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-19_报警波形.png\"}, {\"filename\": \"V2-20_陆猛回头.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1017",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段18｜包05"
+  }
+ },
+ "1019": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第19段｜3秒】\n参考图编号：Picture 1＝V2-19_报警波形.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房床头墙面，房间被屏幕与窗光同时照着。开场状态承接上一镜：那个年轻人刚变了脸，屋里安静得能听见呼吸，床头那台荧幕的波形突然由缓转急。画面是十七寸平面监护荧幕，波形挤成密集的警示红，红光一层层溢出荧幕边缘，把米白墙面染成淡红。镜头大特写平视，机位固定。\n0.0～1.0秒：波形从缓变急，红色扫出荧幕边框。\n1.0～2.2秒：红光扫到墙面，边框跟着闪。\n2.2～3.0秒：末帧停在红光打到最亮、波形挤成一团的状态，整面墙都是淡红。\n\noverall_soundscape: 报警声连续响起，滴答变成连音，呼吸机声被压过去。\nnon_diegetic_music: 低频弦乐突然抬起，进入强拍。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-19_报警波形.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-18_维廉变脸.png\"}, {\"filename\": \"V2-20_陆猛回头.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1018",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段19｜包05"
+  }
+ },
+ "1020": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第20段｜3秒】\n参考图编号：Picture 1＝V2-20_陆猛回头.png（首帧）；Picture 2＝R01_陆启明.png\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房内，背景被荧幕红光染暗，暖光只剩一线。开场状态承接上一镜：报警已经响成一片，红光铺满墙面，他还保持着指人的姿势。人物是 <Picture 2> 的男性，深蓝西装、浅灰衬衫、深色领带、鬓角灰白，身体仍朝右前方，头颈扭向镜头左后方，牙关绷紧，双眼睁大。镜头近景，机位稍偏，景深落在他脸上。\n0.0～0.8秒：头颈硬生生扭过去，腮帮绷出牙关。\n0.8～2.0秒：他迈出半步，手已经伸向画面左侧。\n2.0～3.0秒：末帧停在他身体转到一半、右手伸向病床方向的状态，红光扫过侧脸。\n\noverall_soundscape: 急促步伐，西装大幅摩擦，报警声在背景里连成一片。\nnon_diegetic_music: 强拍延续，节奏加快。\n\n备注：末帧身体只转到一半，右手已经伸向病床方向。",
+   "seconds": 3.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-20_陆猛回头.png\"}, {\"filename\": \"R01_陆启明.png\"}, {\"filename\": \"R05_沈维廉.png\"}, {\"filename\": \"V2-07_转身下令.png\"}, {\"filename\": \"V2-18_维廉变脸.png\"}, {\"filename\": \"V2-19_报警波形.png\"}, {\"filename\": \"V2-21_手松开.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1019",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段20｜包05"
+  }
+ },
+ "1021": {
+  "class_type": "AICG3D_H3SequenceSegment",
+  "inputs": {
+   "prompt": "【第21段｜4秒】\n参考图编号：Picture 1＝V2-21_手松开.png（首帧）\nFor the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] 写实电影质感，9:16 竖屏，病房白床单，斜阳以低角度从窗外打进来，光斑落在手背和床单交界处，房间里再没有第二种光。开场状态承接上一镜：他已经扑到床边，右手刚握住那只手，荧幕的报警红光正在最亮的一档。画面里是老人枯瘦的手，被男人的掌心包住，腕内侧接着输液细管。镜头大特写微距，机位固定。\n0.0～1.2秒：四指从掌心一根根松开，指尖垂到床单上。\n1.2～2.6秒：掌心下的床单凹陷回弹，输液管被带得弯了一下，报警声在同一拍拉长后停住。\n2.6～4.0秒：末帧停在手指停止滑落、光斑从手背移到床单边缘的状态，男人的掌心空出一半，房里只剩一个人的呼吸。\n\noverall_soundscape: 报警声拉长后突然停止，床单轻微摩擦，室内只剩一个人的呼吸。\nnon_diegetic_music: 强拍落下后留一个空拍，弦乐在半途断开。\n\n备注：报警声「拉长→突然停」要落在 1.2 秒前后，和手指松开是同一拍；不出现脸，不给老人反应镜头，不加哭喊。",
+   "seconds": 4.0,
+   "seed": 1206592990,
+   "inline_media_state": "{\"images\": [{\"filename\": \"V2-21_手松开.png\"}]}",
+   "sequence_config": [
+    "78",
+    0
+   ],
+   "previous_segment": [
+    "1020",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "段21｜包06"
+  }
+ },
+ "2001": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段01_预览",
+   "segment": [
+    "1001",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览01"
+  }
+ },
+ "2002": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段02_预览",
+   "segment": [
+    "1002",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览02"
+  }
+ },
+ "2003": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段03_预览",
+   "segment": [
+    "1003",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览03"
+  }
+ },
+ "2004": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段04_预览",
+   "segment": [
+    "1004",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览04"
+  }
+ },
+ "2005": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段05_预览",
+   "segment": [
+    "1005",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览05"
+  }
+ },
+ "2006": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段06_预览",
+   "segment": [
+    "1006",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览06"
+  }
+ },
+ "2007": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段07_预览",
+   "segment": [
+    "1007",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览07"
+  }
+ },
+ "2008": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段08_预览",
+   "segment": [
+    "1008",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览08"
+  }
+ },
+ "2009": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段09_预览",
+   "segment": [
+    "1009",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览09"
+  }
+ },
+ "2010": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段10_预览",
+   "segment": [
+    "1010",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览10"
+  }
+ },
+ "2011": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段11_预览",
+   "segment": [
+    "1011",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览11"
+  }
+ },
+ "2012": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段12_预览",
+   "segment": [
+    "1012",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览12"
+  }
+ },
+ "2013": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段13_预览",
+   "segment": [
+    "1013",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览13"
+  }
+ },
+ "2014": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段14_预览",
+   "segment": [
+    "1014",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览14"
+  }
+ },
+ "2015": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段15_预览",
+   "segment": [
+    "1015",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览15"
+  }
+ },
+ "2016": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段16_预览",
+   "segment": [
+    "1016",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览16"
+  }
+ },
+ "2017": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段17_预览",
+   "segment": [
+    "1017",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览17"
+  }
+ },
+ "2018": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段18_预览",
+   "segment": [
+    "1018",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览18"
+  }
+ },
+ "2019": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段19_预览",
+   "segment": [
+    "1019",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览19"
+  }
+ },
+ "2020": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段20_预览",
+   "segment": [
+    "1020",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览20"
+  }
+ },
+ "2021": {
+  "class_type": "AICG3D_H3SegmentPreview",
+  "inputs": {
+   "filename_prefix": "video/第01集_段21_预览",
+   "segment": [
+    "1021",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "预览21"
+  }
+ }
+}

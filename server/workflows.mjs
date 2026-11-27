@@ -1,0 +1,186 @@
+// 工作流导入与参数映射：任何 ComfyUI「导出(API)」的 json 都能被识别出提示词/宽高/时长/步数/首帧/输出前缀。
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { BUILTIN_WF_DIR, IMPORTED_WF_DIR, httpError, readJson, safeName, writeJson } from "./store.mjs";
+
+const fields = ["prompt", "width", "height", "length", "steps", "image", "prefix"];
+const probe = {
+  prompt: /prompt|text/i,
+  width: /^width$/i,
+  height: /^height$/i,
+  length: /^(length|num_frames|frames)$/i,
+  steps: /^steps$/i,
+  image: /^image$/i,
+  prefix: /^filename_prefix$/i
+};
+
+/** 把「导出(API)」格式规范成 { nodeId: { class_type, inputs } } */
+export function normalizeApiWorkflow(raw) {
+  if (raw && raw.prompt && typeof raw.prompt === "object") return raw.prompt;
+  if (raw && raw.nodes && Array.isArray(raw.nodes)) {
+    throw httpError(400, "这是界面版工作流（含 nodes 数组）。请在 ComfyUI 里用「导出 (API)」再导入。");
+  }
+  if (!raw || typeof raw !== "object") throw httpError(400, "不是合法的 API 工作流 JSON");
+  const keys = Object.keys(raw);
+  if (!keys.length) throw httpError(400, "工作流是空的");
+  const ok = keys.every((k) => raw[k] && typeof raw[k] === "object" && raw[k].class_type);
+  if (!ok) throw httpError(400, "缺少 class_type，不像 API 格式工作流");
+  return raw;
+}
+
+// 节点类型优先级：优先取真正吃 prompt 的视频/文本节点，避免命中提示词拼接的中间节点。
+function promptScore(node) {
+  const cls = String(node.class_type || "");
+  let score = 0;
+  if (/ImageToVideo|H3|WanImage|I2V/i.test(cls)) score += 60;
+  if (/CLIPTextEncode|TextEncode/i.test(cls)) score += 30;
+  if (/Prompt/i.test(cls)) score += 8;
+  const p = node.inputs?.prompt;
+  const t = node.inputs?.text;
+  if (typeof p === "string") score += 25;
+  if (typeof t === "string") score += 18;
+  return score;
+}
+
+export function detectMap(api) {
+  const map = {};
+  const nodes = Object.entries(api).map(([id, node]) => ({ id, node, cls: String(node.class_type || "") }));
+
+  const promptCandidates = nodes
+    .filter(({ node }) => typeof node.inputs?.prompt === "string" || typeof node.inputs?.text === "string")
+    .sort((a, b) => promptScore(b.node) - promptScore(a.node));
+  if (promptCandidates[0]) {
+    const { id, node } = promptCandidates[0];
+    map.prompt = { node: id, field: typeof node.inputs?.prompt === "string" ? "prompt" : "text" };
+  }
+
+  for (const id of ["width", "height", "length"]) {
+    const hit = nodes.find(({ node }) => typeof node.inputs?.[id] === "number");
+    if (hit) map[id] = { node: hit.id, field: id };
+  }
+
+  const stepsHit = nodes.find(({ node }) => typeof node.inputs?.steps === "number");
+  if (stepsHit) map.steps = { node: stepsHit.id, field: "steps" };
+
+  const imageHit = nodes.find(
+    ({ cls, node }) => /^LoadImage$/i.test(cls) && typeof node.inputs?.image === "string"
+  );
+  if (imageHit) map.image = { node: imageHit.id, field: "image" };
+
+  const prefixHit = nodes.find(({ cls, node }) => /Save(Video|Image|AnimatedWEBP)/i.test(cls) && node.inputs?.filename_prefix);
+  if (prefixHit) map.prefix = { node: prefixHit.id, field: "filename_prefix" };
+
+  return map;
+}
+
+const BUILTIN_NAMES = {
+  "pi-h3-dwd-4step": "pi-H3 四步预览",
+  "pi-h3-dwd-2step": "pi-H3 两步极速",
+  "h3-sixview-16step": "H3 六视图角色造型",
+  "aicg3d-dmad-4step": "AICG3D 无限分段（DMAD 四步）",
+  "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）"
+};
+
+export async function listWorkflows() {
+  const out = new Map();
+  for (const [dir, source] of [
+    [BUILTIN_WF_DIR, "builtin"],
+    [IMPORTED_WF_DIR, "imported"]
+  ]) {
+    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.endsWith(".meta.json")) continue;
+      const file = path.join(dir, entry.name);
+      const key = entry.name.replace(/\.json$/, "");
+      const meta = (await readJson(file.replace(/\.json$/, ".meta.json"))) || {};
+
+      // 内置工作流没有 meta：就地解析一次拿节点数与参数映射（4 个文件，代价可忽略）
+      let map = meta.map;
+      let nodeCount = meta.nodeCount;
+      if (!map || !nodeCount) {
+        const raw = await readJson(file);
+        if (raw) {
+          try {
+            const api = normalizeApiWorkflow(raw);
+            map = map || detectMap(api);
+            nodeCount = nodeCount || Object.keys(api).length;
+          } catch {
+            /* 坏文件在列表里显示为 0 节点，点开时再报错 */
+          }
+        }
+      }
+
+      out.set(key, {
+        key,
+        name: meta.name || BUILTIN_NAMES[key] || key,
+        source,
+        builtin: source === "builtin",
+        file: entry.name,
+        map: map || {},
+        note: meta.note || "",
+        nodeCount: nodeCount || 0
+      });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+export async function loadWorkflow(key) {
+  if (!/^[\w.\-\u4e00-\u9fa5]+$/.test(String(key || ""))) throw httpError(400, "非法工作流 key");
+  for (const dir of [IMPORTED_WF_DIR, BUILTIN_WF_DIR]) {
+    const file = path.join(dir, `${key}.json`);
+    const api = await readJson(file);
+    if (!api) continue;
+    const meta = (await readJson(path.join(dir, `${key}.meta.json`))) || {};
+    return { key, api: normalizeApiWorkflow(api), map: meta.map || detectMap(normalizeApiWorkflow(api)), meta };
+  }
+  throw httpError(404, `工作流 ${key} 不存在`);
+}
+
+export async function importWorkflow(rawJson, fileName) {
+  const api = normalizeApiWorkflow(rawJson);
+  const base = safeName(String(fileName || "workflow").replace(/\.json$/i, ""), "workflow");
+  const key = `${base}_${Date.now().toString(36).slice(-4)}`;
+  await writeJson(path.join(IMPORTED_WF_DIR, `${key}.json`), api);
+  const map = detectMap(api);
+  await writeJson(path.join(IMPORTED_WF_DIR, `${key}.meta.json`), {
+    name: base,
+    map,
+    nodeCount: Object.keys(api).length,
+    note: ""
+  });
+  return { key, name: base, map, nodeCount: Object.keys(api).length };
+}
+
+export async function saveWorkflowMeta(key, meta) {
+  const file = path.join(IMPORTED_WF_DIR, `${key}.meta.json`);
+  const current = (await readJson(file)) || {};
+  await writeJson(file, { ...current, ...meta });
+  return { ...current, ...meta };
+}
+
+/** 按映射把参数写进工作流副本；同时保留上游已有的其它字段。 */
+export function applyParams(api, map, params) {
+  const clone = JSON.parse(JSON.stringify(api));
+  const applied = [];
+  for (const field of fields) {
+    const slot = map?.[field];
+    const value = params?.[field];
+    if (!slot || value === undefined || value === null || value === "") continue;
+    const node = clone[slot.node];
+    if (!node) continue;
+    node.inputs = node.inputs || {};
+    node.inputs[slot.field] = value;
+    applied.push(field);
+  }
+  for (const [nodeId, patch] of Object.entries(params?.extra || {})) {
+    if (!clone[nodeId]) continue;
+    clone[nodeId].inputs = { ...(clone[nodeId].inputs || {}), ...patch };
+    applied.push(`extra:${nodeId}`);
+  }
+  return { api: clone, applied };
+}
+
+export function describeWorkflow(key, meta, map) {
+  return { key, name: meta?.name || key, map, note: meta?.note || "" };
+}

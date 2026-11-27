@@ -1,0 +1,712 @@
+// 单端口入口：8787 = 前端 + /api + /media + /3d（3D 导演台子应用）。
+import express from "express";
+import multer from "multer";
+import path from "node:path";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { spawn } from "node:child_process";
+import archiver from "archiver";
+import * as store from "./store.mjs";
+import * as comfy from "./comfy.mjs";
+import * as jobs from "./jobs.mjs";
+import * as workflows from "./workflows.mjs";
+
+const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || "127.0.0.1";
+const PROD = process.argv.includes("--prod") || process.env.NODE_ENV === "production";
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 64 * 1024 * 1024 } });
+
+store.ensureDirs();
+
+const app = express();
+app.use(express.json({ limit: "30mb" }));
+
+const wrap = (fn) => (req, res) =>
+  Promise.resolve(fn(req, res)).catch((error) => {
+    const status = error?.status || 500;
+    if (status >= 500) console.error("[api]", req.method, req.url, error);
+    res.status(status).json({ ok: false, error: String(error?.message || error), ...(error?.extra || {}) });
+  });
+
+/* ---------------- 基础状态 ---------------- */
+
+app.get("/api/health", wrap(async (_req, res) => {
+  res.json({
+    ok: true,
+    prod: PROD,
+    port: PORT,
+    dataDir: store.DATA_DIR,
+    comfy: comfy.COMFY_BASE,
+    has3d: fs.existsSync(path.join(store.ROOT, "public", "3d", "index.html"))
+  });
+}));
+
+app.get("/api/comfy/status", wrap(async (_req, res) => res.json(await comfy.status())));
+app.post("/api/comfy/interrupt", wrap(async (_req, res) => res.json({ ok: true, result: await comfy.interrupt() })));
+
+/* ---------------- 项目 ---------------- */
+
+app.get("/api/projects", wrap(async (_req, res) => res.json({ ok: true, projects: await store.listProjects() })));
+
+app.post("/api/projects", wrap(async (req, res) => {
+  const project = store.emptyProject(req.body || {});
+  await store.saveProject(project);
+  res.json({ ok: true, project });
+}));
+
+app.get("/api/projects/:id", wrap(async (req, res) => {
+  res.json({ ok: true, project: await store.loadProject(req.params.id) });
+}));
+
+app.patch("/api/projects/:id", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const body = req.body || {};
+  for (const key of ["title", "intro", "aspect", "workflows"]) {
+    if (body[key] !== undefined) project[key] = body[key];
+  }
+  res.json({ ok: true, project: await store.saveProject(project) });
+}));
+
+app.delete("/api/projects/:id", wrap(async (req, res) => {
+  await store.deleteProject(req.params.id);
+  res.json({ ok: true });
+}));
+
+/* ---------------- 章 / 镜头 ---------------- */
+
+app.post("/api/projects/:id/chapters", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = {
+    id: store.newId("ch"),
+    title: req.body?.title || `第 ${project.chapters.length + 1} 章`,
+    shots: []
+  };
+  project.chapters.push(chapter);
+  await store.saveProject(project);
+  res.json({ ok: true, chapter });
+}));
+
+app.patch("/api/projects/:id/chapters/:cid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  if (req.body?.title !== undefined) chapter.title = req.body.title;
+  await store.saveProject(project);
+  res.json({ ok: true, chapter });
+}));
+
+app.delete("/api/projects/:id/chapters/:cid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  project.chapters = project.chapters.filter((c) => c.id !== req.params.cid);
+  await store.saveProject(project);
+  res.json({ ok: true });
+}));
+
+function makeShot(index) {
+  return {
+    id: store.newId("shot"),
+    no: index + 1,
+    title: `镜头 ${index + 1}`,
+    prompt: "",
+    aspect: null,
+    length: 124,
+    firstFrame: null,
+    from3d: null,
+    preview: null,
+    final: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+app.post("/api/projects/:id/chapters/:cid/shots", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  const shot = makeShot(chapter.shots.length);
+  if (req.body?.title) shot.title = req.body.title;
+  chapter.shots.push(shot);
+  await store.saveProject(project);
+  res.json({ ok: true, shot });
+}));
+
+app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const body = req.body || {};
+  const allow = ["title", "prompt", "aspect", "length", "firstFrame", "from3d", "preview", "final", "no"];
+  for (const key of allow) {
+    if (body[key] !== undefined) found.shot[key] = body[key];
+  }
+  found.shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot });
+}));
+
+app.delete("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  for (const chapter of project.chapters) {
+    chapter.shots = chapter.shots.filter((s) => s.id !== req.params.sid);
+  }
+  await store.saveProject(project);
+  res.json({ ok: true });
+}));
+
+app.post("/api/projects/:id/shots/:sid/duplicate", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const copy = JSON.parse(JSON.stringify(found.shot));
+  copy.id = store.newId("shot");
+  copy.title = `${found.shot.title} 副本`;
+  copy.preview = null;
+  copy.final = null;
+  copy.createdAt = new Date().toISOString();
+  const index = found.chapter.shots.findIndex((s) => s.id === req.params.sid);
+  found.chapter.shots.splice(index + 1, 0, copy);
+  await store.saveProject(project);
+  res.json({ ok: true, shot: copy });
+}));
+
+/* 粘贴文本自动切章/切镜 */
+const CHAPTER_RE = /^\s*(第\s*[0-9一二三四五六七八九十百]+\s*[章集回]|[0-9]+\s*[、.]\s*|#\s*)/;
+const SHOT_RE = /^\s*(镜头\s*\d+|shot\s*\d+|[0-9]+\s*[-－—]\s*|S\d+\b)/i;
+
+app.post("/api/projects/:id/import-script", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const text = String(req.body?.text || "").replace(/\r\n/g, "\n").trim();
+  if (!text) throw store.httpError(400, "没有要导入的文本");
+
+  const blocks = text.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+  const chapters = [];
+  let current = null;
+
+  for (const block of blocks) {
+    const lines = block.split("\n");
+    const head = lines[0].trim();
+    const isChapter = CHAPTER_RE.test(head) || /第\s*[0-9一二三四五六七八九十百]+\s*[章集回]/.test(head);
+    if (isChapter) {
+      current = { id: store.newId("ch"), title: head.replace(/^#\s*/, ""), shots: [] };
+      chapters.push(current);
+      const rest = lines.slice(1).join("\n").trim();
+      if (rest) current.shots.push({ ...makeShot(current.shots.length), title: rest.split("\n")[0].slice(0, 40), prompt: rest });
+      continue;
+    }
+    if (!current) {
+      current = { id: store.newId("ch"), title: "第 1 章", shots: [] };
+      chapters.push(current);
+    }
+    const isShot = SHOT_RE.test(head) || lines.length > 1;
+    if (isShot) {
+      current.shots.push({
+        ...makeShot(current.shots.length),
+        title: head.replace(SHOT_RE, "").replace(/^[:：\s]+/, "").slice(0, 40) || `镜头 ${current.shots.length + 1}`,
+        prompt: block
+      });
+    }
+  }
+
+  project.chapters.push(...chapters);
+  await store.saveProject(project);
+  res.json({ ok: true, project, added: { chapters: chapters.length, shots: chapters.reduce((n, c) => n + c.shots.length, 0) } });
+}));
+
+/* ---------------- 资产库 / 造型室 ---------------- */
+
+function makeAsset({ type, name, desc }) {
+  return {
+    id: store.newId("ast"),
+    type: type || "character",
+    name: name || "未命名",
+    desc: desc || "",
+    tags: [],
+    cover: "",
+    variants: [],
+    createdAt: new Date().toISOString()
+  };
+}
+
+async function saveVariantFile(projectId, assetId, variantId, buffer, originalName) {
+  const ext = (path.extname(originalName || "") || ".png").toLowerCase();
+  const fileName = `${variantId}${ext}`;
+  const abs = store.assetPath(projectId, assetId, fileName);
+  await fsp.mkdir(path.dirname(abs), { recursive: true });
+  await fsp.writeFile(abs, buffer);
+  return { fileName, url: store.toMediaUrl(projectId, abs) };
+}
+
+app.post("/api/projects/:id/assets", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = makeAsset(req.body || {});
+  const variant = {
+    id: store.newId("var"),
+    label: req.body?.label || "母版",
+    note: "",
+    source: "upload",
+    createdAt: new Date().toISOString()
+  };
+  if (req.file) {
+    const saved = await saveVariantFile(project.id, asset.id, variant.id, req.file.buffer, req.file.originalname);
+    variant.file = saved.fileName;
+    variant.url = saved.url;
+    asset.cover = variant.id;
+  }
+  asset.variants.push(variant);
+  project.assets.push(asset);
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+app.post("/api/projects/:id/assets/:aid/variants", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  if (!req.file) throw store.httpError(400, "没有收到图片文件");
+  const variant = {
+    id: store.newId("var"),
+    label: req.body?.label || "变体",
+    note: req.body?.note || "",
+    source: req.body?.source || "upload",
+    workflowKey: req.body?.workflowKey || "",
+    prompt: req.body?.prompt || "",
+    createdAt: new Date().toISOString()
+  };
+  const saved = await saveVariantFile(project.id, asset.id, variant.id, req.file.buffer, req.file.originalname);
+  variant.file = saved.fileName;
+  variant.url = saved.url;
+  asset.variants.push(variant);
+  if (!asset.cover) asset.cover = variant.id;
+  await store.saveProject(project);
+  res.json({ ok: true, asset, variant });
+}));
+
+app.post("/api/projects/:id/assets/:aid/variants/:vid/capture", express.json({ limit: "40mb" }), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const variant = asset.variants.find((v) => v.id === req.params.vid);
+  if (!variant) throw store.httpError(404, "变体不存在");
+  if (req.body?.cover) asset.cover = variant.id;
+  if (req.body?.label) variant.label = req.body.label;
+  if (req.body?.desc !== undefined) asset.desc = req.body.desc;
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+/** 角色造型室：拿资产里的一张图 + 造型参数，跑一次 ComfyUI，产出存成新变体。 */
+app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+
+  const workflowKey = req.body?.workflowKey || project.workflows?.portrait || "h3-sixview-16step";
+  const { api, map } = await workflows.loadWorkflow(workflowKey);
+
+  // 参考图：优先本次上传，其次指定的变体，最后用封面
+  let buffer = req.file?.buffer || null;
+  let fileName = req.file?.originalname || "portrait.png";
+  if (!buffer) {
+    const variantId = req.body?.imageVariantId || asset.cover;
+    const variant = asset.variants.find((v) => v.id === variantId);
+    if (variant?.file) {
+      const abs = store.assetPath(project.id, asset.id, variant.file);
+      if (fs.existsSync(abs)) {
+        buffer = await fsp.readFile(abs);
+        fileName = path.basename(abs);
+      }
+    }
+  }
+
+  const extra = {};
+  const uploadName = buffer ? await comfy.uploadImage(buffer, fileName) : "";
+  for (const [nodeId, node] of Object.entries(api)) {
+    const type = String(node?.class_type || "");
+    if (uploadName && /LoadImage/i.test(type)) extra[nodeId] = { image: uploadName };
+    if (req.body?.stateJson && /CharacterSheetDesigner|H3Image/i.test(type) && node.inputs?.state_json !== undefined) {
+      extra[nodeId] = { ...(extra[nodeId] || {}), state_json: req.body.stateJson };
+    }
+  }
+  if (req.body?.extra) Object.assign(extra, JSON.parse(req.body.extra));
+
+  const job = await jobs.enqueue({
+    project,
+    asset,
+    kind: "asset",
+    workflowKey,
+    params: {
+      prefix: `h3desk/${project.id}/${asset.id}/portrait`,
+      variantLabel: req.body?.label || "造型室出图",
+      prompt: req.body?.stateJson ? "" : String(req.body?.prompt || ""),
+      extra
+    },
+    label: `${asset.name} · 造型室`
+  });
+  res.json({ ok: true, job, map });
+}));
+
+app.patch("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const body = req.body || {};
+  for (const key of ["name", "desc", "type", "cover", "tags"]) {
+    if (body[key] !== undefined) asset[key] = body[key];
+  }
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+app.delete("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  project.assets = project.assets.filter((a) => a.id !== req.params.aid);
+  await fsp.rm(path.dirname(store.assetPath(project.id, req.params.aid, "x")), { recursive: true, force: true });
+  await store.saveProject(project);
+  res.json({ ok: true });
+}));
+
+app.delete("/api/projects/:id/assets/:aid/variants/:vid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const variant = asset.variants.find((v) => v.id === req.params.vid);
+  asset.variants = asset.variants.filter((v) => v.id !== req.params.vid);
+  if (variant?.file) {
+    await fsp.rm(store.assetPath(project.id, asset.id, variant.file), { force: true }).catch(() => {});
+  }
+  if (asset.cover === req.params.vid) asset.cover = asset.variants[0]?.id || "";
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+/* ---------------- 工作流 ---------------- */
+
+app.get("/api/workflows", wrap(async (_req, res) => res.json({ ok: true, workflows: await workflows.listWorkflows() })));
+
+app.get("/api/workflows/:key", wrap(async (req, res) => {
+  const wf = await workflows.loadWorkflow(req.params.key);
+  // 造型类工作流：把节点里预置的 state_json 带出去，前端可直接当模板改
+  const sheet = {};
+  const loadImages = [];
+  for (const [id, node] of Object.entries(wf.api)) {
+    if (typeof node?.inputs?.state_json === "string") sheet[id] = node.inputs.state_json;
+    if (/LoadImage/i.test(String(node?.class_type || ""))) loadImages.push(id);
+  }
+  res.json({
+    ok: true,
+    workflow: {
+      key: wf.key,
+      map: wf.map,
+      meta: wf.meta,
+      nodes: Object.keys(wf.api).length,
+      sheet,
+      loadImages
+    }
+  });
+}));
+
+app.post("/api/workflows", upload.single("file"), wrap(async (req, res) => {
+  let raw = req.body?.json;
+  let fileName = req.body?.name || "workflow";
+  if (req.file) {
+    raw = req.file.buffer.toString("utf8");
+    fileName = req.file.originalname;
+  }
+  if (!raw) throw store.httpError(400, "请上传 API 格式工作流 json");
+  let parsed;
+  try {
+    parsed = JSON.parse(typeof raw === "string" ? raw : JSON.stringify(raw));
+  } catch {
+    throw store.httpError(400, "JSON 解析失败");
+  }
+  const imported = await workflows.importWorkflow(parsed, fileName);
+  res.json({ ok: true, workflow: imported });
+}));
+
+app.patch("/api/workflows/:key", wrap(async (req, res) => {
+  res.json({ ok: true, meta: await workflows.saveWorkflowMeta(req.params.key, req.body || {}) });
+}));
+
+/* ---------------- 预览 / 生产 ---------------- */
+
+const DIMS = {
+  "16:9": { width: 1344, height: 768 },
+  "9:16": { width: 768, height: 1344 },
+  "1:1": { width: 1024, height: 1024 },
+  "4:3": { width: 1152, height: 864 }
+};
+
+export function expandPrompt(project, text) {
+  return String(text || "").replace(/@([\u4e00-\u9fa5A-Za-z0-9_\-]+)/g, (whole, name) => {
+    const asset = (project.assets || []).find((a) => a.name === name);
+    if (!asset) return whole;
+    const desc = String(asset.desc || "").trim();
+    return desc ? `${asset.name}：${desc}` : asset.name;
+  });
+}
+
+async function firstFrameBuffer(project, shot) {
+  const ref = shot.firstFrame;
+  if (!ref) return null;
+  if (ref.type === "asset") {
+    const asset = (project.assets || []).find((a) => a.id === ref.assetId);
+    const variant = asset?.variants?.find((v) => v.id === (ref.variantId || asset.cover));
+    if (!variant?.file) return null;
+    const abs = store.assetPath(project.id, asset.id, variant.file);
+    if (!fs.existsSync(abs)) return null;
+    return { buffer: await fsp.readFile(abs), name: `${asset.id}.png` };
+  }
+  if (ref.type === "file" && ref.file) {
+    const abs = store.mediaAbsPath(project.id, ref.file);
+    if (!fs.existsSync(abs)) return null;
+    return { buffer: await fsp.readFile(abs), name: path.basename(abs) };
+  }
+  return null;
+}
+
+app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const aspect = found.shot.aspect || project.aspect || "9:16";
+  const dims = DIMS[aspect] || DIMS["9:16"];
+  const workflowKey = project.workflows?.preview || "pi-h3-dwd-4step";
+  const frame = await firstFrameBuffer(project, found.shot);
+  const job = await jobs.enqueue({
+    project,
+    chapter: found.chapter,
+    shot: found.shot,
+    kind: "preview",
+    workflowKey,
+    params: {
+      prompt: expandPrompt(project, found.shot.prompt),
+      width: dims.width,
+      height: dims.height,
+      length: Number(found.shot.length) || 124,
+      steps: 4,
+      prefix: `h3desk/${project.id}/${found.shot.id}/preview`
+    },
+    firstFrameBuffer: frame?.buffer,
+    firstFrameName: frame?.name
+  });
+  res.json({ ok: true, job });
+}));
+
+app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const workflowKey = req.body?.workflowKey || project.workflows?.production;
+  if (!workflowKey) throw store.httpError(400, "还没选生产工作流：先去生产台导入并指定");
+  const aspect = found.shot.aspect || project.aspect || "9:16";
+  const dims = DIMS[aspect] || DIMS["9:16"];
+  const frame = await firstFrameBuffer(project, found.shot);
+  const job = await jobs.enqueue({
+    project,
+    chapter: found.chapter,
+    shot: found.shot,
+    kind: "final",
+    workflowKey,
+    params: {
+      prompt: expandPrompt(project, found.shot.prompt),
+      width: dims.width,
+      height: dims.height,
+      length: Number(found.shot.length) || 124,
+      prefix: `h3desk/${project.id}/${found.shot.id}/final`,
+      ...(req.body?.params || {})
+    },
+    firstFrameBuffer: frame?.buffer,
+    firstFrameName: frame?.name
+  });
+  res.json({ ok: true, job });
+}));
+
+app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  const workflowKey = req.body?.workflowKey || project.workflows?.production;
+  if (!workflowKey) throw store.httpError(400, "还没选生产工作流");
+  const queued = [];
+  for (const shot of chapter.shots) {
+    if (req.body?.onlyMissing && shot.final?.rel) continue;
+    const aspect = shot.aspect || project.aspect || "9:16";
+    const dims = DIMS[aspect] || DIMS["9:16"];
+    const frame = await firstFrameBuffer(project, shot);
+    queued.push(await jobs.enqueue({
+      project,
+      chapter,
+      shot,
+      kind: "final",
+      workflowKey,
+      params: {
+        prompt: expandPrompt(project, shot.prompt),
+        width: dims.width,
+        height: dims.height,
+        length: Number(shot.length) || 124,
+        prefix: `h3desk/${project.id}/${shot.id}/final`
+      },
+      firstFrameBuffer: frame?.buffer,
+      firstFrameName: frame?.name
+    }));
+  }
+  res.json({ ok: true, jobs: queued });
+}));
+
+/* ---------------- 3D 台回存 ---------------- */
+
+app.post("/api/projects/:id/shots/:sid/capture", explicitJson(45), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const { dataUrl, cameraText, scene, cameraName } = req.body || {};
+  // 只回存场号（无新截图）时保留上一次的截图，不然分镜台的静帧会被清掉
+  let rel = found.shot.from3d?.rel || "";
+  if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+    const base64 = dataUrl.split(",")[1] || "";
+    const dir = store.shotDir(project.id, found.shot.id);
+    await fsp.mkdir(dir, { recursive: true });
+    const abs = path.join(dir, "frame.png");
+    await fsp.writeFile(abs, Buffer.from(base64, "base64"));
+    rel = path.relative(store.projectDir(project.id), abs);
+    found.shot.firstFrame = { type: "file", file: rel };
+  }
+  found.shot.from3d = {
+    rel,
+    cameraText: cameraText || "",
+    cameraName: cameraName || "",
+    scene: scene || null,
+    at: new Date().toISOString()
+  };
+  found.shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot, frameUrl: rel ? store.toMediaUrl(project.id, path.join(store.projectDir(project.id), rel)) : "" });
+}));
+
+app.get("/api/projects/:id/shots/:sid/scene", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  res.json({ ok: true, scene: found.shot.from3d?.scene || null });
+}));
+
+/* ---------------- 任务 / 事件 ---------------- */
+
+app.get("/api/jobs", wrap(async (_req, res) => res.json({ ok: true, ...jobs.queueState() })));
+
+app.get("/api/events", (req, res) => {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive"
+  });
+  res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+  const off = jobs.onEvent((job) => res.write(`event: job\ndata: ${JSON.stringify(job)}\n\n`));
+  const timer = setInterval(() => res.write(": ping\n\n"), 15000);
+  req.on("close", () => {
+    clearInterval(timer);
+    off();
+  });
+});
+
+/* ---------------- 合成 / 导出 ---------------- */
+
+const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+
+function runFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(FFMPEG, args, { windowsHide: true });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d.toString()));
+    child.on("error", (error) =>
+      reject(new Error(`调用 ffmpeg 失败（${FFMPEG}）：${error.message}。可用环境变量 FFMPEG_PATH 指定可执行文件。`))
+    );
+    child.on("close", (code) => (code === 0 ? resolve(stderr) : reject(new Error(`ffmpeg 退出码 ${code}：${stderr.slice(-400)}`))));
+  });
+}
+
+app.post("/api/projects/:id/chapters/:cid/concat", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  const files = chapter.shots
+    .map((s) => (s.final?.rel ? store.mediaAbsPath(project.id, s.final.rel) : ""))
+    .filter((f) => f && fs.existsSync(f));
+  if (!files.length) throw store.httpError(400, "这一章还没有已生产的镜头");
+
+  const dir = path.join(store.projectDir(project.id), "output");
+  await fsp.mkdir(dir, { recursive: true });
+  const listFile = path.join(dir, `${chapter.id}.txt`);
+  await fsp.writeFile(listFile, files.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"), "utf8");
+  const out = path.join(dir, `${chapter.title || chapter.id}.mp4`);
+
+  try {
+    await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", out]);
+  } catch {
+    await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", out]);
+  }
+  chapter.concat = { rel: path.relative(store.projectDir(project.id), out), at: new Date().toISOString() };
+  await store.saveProject(project);
+  res.json({ ok: true, url: store.toMediaUrl(project.id, out), shots: files.length });
+}));
+
+app.get("/api/projects/:id/export", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const dir = store.projectDir(project.id);
+  res.attachment(`${store.safeName(project.title)}.zip`);
+  const archive = archiver("zip", { zlib: { level: 6 } });
+  archive.on("error", (error) => res.destroy(error));
+  archive.pipe(res);
+  archive.directory(dir, false);
+  await archive.finalize();
+}));
+
+/* ---------------- 媒资 ---------------- */
+
+app.get("/media/:pid/*", wrap(async (req, res) => {
+  const abs = store.mediaAbsPath(req.params.pid, decodeURIComponent(req.params[0] || ""));
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw store.httpError(404, "文件不存在");
+  res.sendFile(abs, { headers: { "Cache-Control": "no-cache" } });
+}));
+
+app.use("/api", (_req, res) => res.status(404).json({ ok: false, error: "接口不存在" }));
+
+function explicitJson(limitMb) {
+  return express.json({ limit: `${limitMb}mb` });
+}
+
+/* ---------------- 3D 子应用 + 前端 ---------------- */
+
+const PUBLIC_3D = path.join(store.ROOT, "public", "3d");
+app.use("/3d", express.static(PUBLIC_3D, { index: "index.html" }));
+
+if (PROD) {
+  const dist = path.join(store.ROOT, "dist");
+  if (!fs.existsSync(path.join(dist, "index.html"))) {
+    console.error("[启动] 没找到 dist/index.html，先跑 npm run build");
+    process.exit(1);
+  }
+  app.use(express.static(dist, { index: false }));
+  app.get("*", (_req, res) => res.sendFile(path.join(dist, "index.html")));
+} else {
+  const { createServer } = await import("vite");
+  const vite = await createServer({
+    root: store.ROOT,
+    server: { middlewareMode: true, hmr: { port: PORT + 1 } },
+    appType: "spa"
+  });
+  app.use(vite.middlewares);
+}
+
+app.use((error, _req, res, _next) => {
+  const status = error?.status || 500;
+  if (status >= 500) console.error("[server]", error);
+  res.status(status).json({ ok: false, error: String(error?.message || error) });
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`\n  H3 导演工作台  →  http://${HOST}:${PORT}`);
+  console.log(`  模式：${PROD ? "生产构建" : "开发（Vite middleware）"}`);
+  console.log(`  ComfyUI：${comfy.COMFY_BASE}`);
+  console.log(`  数据目录：${store.DATA_DIR}\n`);
+});

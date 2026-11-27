@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+public/3d/
+
+# 项目数据（作品、素材、生成的视频都在这里，不进仓库）
+data/
+
+# 本地杂项
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

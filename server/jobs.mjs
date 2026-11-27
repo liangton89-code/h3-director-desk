@@ -1,0 +1,213 @@
+// 任务队列：一个 GPU 一次只跑一条，预览 / 生产 / 造型室共用，进度通过 SSE 推给前端。
+import path from "node:path";
+import fsp from "node:fs/promises";
+import * as comfy from "./comfy.mjs";
+import { applyParams, loadWorkflow } from "./workflows.mjs";
+import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
+
+const jobs = new Map();
+const queue = [];
+const listeners = new Set();
+let activeId = null;
+
+export function onEvent(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function broadcast(job) {
+  const payload = snapshot(job);
+  for (const fn of listeners) {
+    try {
+      fn(payload);
+    } catch {
+      /* 忽略单个订阅者异常 */
+    }
+  }
+}
+
+export function snapshot(job) {
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    projectId: job.projectId,
+    projectTitle: job.projectTitle,
+    shotId: job.shotId,
+    shotLabel: job.shotLabel,
+    assetId: job.assetId || "",
+    chapterTitle: job.chapterTitle,
+    workflowKey: job.workflowKey,
+    queuedAt: job.queuedAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    elapsed: job.startedAt
+      ? Math.round(((job.finishedAt ? Date.parse(job.finishedAt) : Date.now()) - Date.parse(job.startedAt)) / 1000)
+      : 0,
+    url: job.url || "",
+    file: job.file || "",
+    error: job.error || "",
+    promptId: job.promptId || "",
+    label: job.label || ""
+  };
+}
+
+export function listJobs() {
+  return [...jobs.values()]
+    .sort((a, b) => String(b.queuedAt).localeCompare(String(a.queuedAt)))
+    .slice(0, 80)
+    .map(snapshot);
+}
+
+export function queueState() {
+  return {
+    activeId,
+    running: activeId ? snapshot(jobs.get(activeId)) : null,
+    pending: queue.map((id) => snapshot(jobs.get(id))).filter(Boolean),
+    history: listJobs().filter((j) => j.status === "done" || j.status === "error").slice(0, 12)
+  };
+}
+
+export async function enqueue(input) {
+  if (queue.length >= 8) {
+    throw Object.assign(new Error("队列已满（8 条待跑），等一会再排"), { status: 429 });
+  }
+  const job = {
+    id: newId("job"),
+    kind: input.kind,
+    status: "queued",
+    projectId: input.project.id,
+    projectTitle: input.project.title,
+    chapterId: input.chapter?.id || "",
+    chapterTitle: input.chapter?.title || "",
+    shotId: input.shot?.id || "",
+    shotLabel: input.shot?.title || "",
+    assetId: input.asset?.id || "",
+    label: input.label || input.shot?.title || input.asset?.name || input.kind,
+    workflowKey: input.workflowKey,
+    params: input.params,
+    firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
+    queuedAt: new Date().toISOString()
+  };
+  jobs.set(job.id, job);
+  queue.push(job.id);
+  broadcast(job);
+  void pump();
+  return snapshot(job);
+}
+
+async function pump() {
+  if (activeId || !queue.length) return;
+  activeId = queue.shift();
+  const job = jobs.get(activeId);
+  try {
+    await run(job);
+    job.status = "done";
+  } catch (error) {
+    job.status = "error";
+    job.error = String(error?.message || error);
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    job.firstFrame = null;
+    broadcast(job);
+    activeId = null;
+    setTimeout(() => void pump(), 250);
+  }
+}
+
+async function run(job) {
+  job.status = "running";
+  job.startedAt = new Date().toISOString();
+  broadcast(job);
+
+  const { api, map } = await loadWorkflow(job.workflowKey);
+  const params = { ...job.params };
+
+  if (job.firstFrame?.buffer) {
+    params.image = await comfy.uploadImage(job.firstFrame.buffer, job.firstFrame.name || "first-frame.png");
+  }
+
+  const { api: promptApi } = applyParams(api, map, params);
+  const promptId = await comfy.submitPrompt(promptApi);
+  job.promptId = promptId;
+  broadcast(job);
+
+  const started = Date.now();
+  let entry = null;
+  while (Date.now() - started < 30 * 60 * 1000) {
+    await sleep(1500);
+    const hist = await comfy.history(promptId).catch(() => null);
+    const record = hist?.[promptId];
+    if (!record) continue;
+    if (record.status?.status_str === "error") {
+      const messages = (record.status?.messages || []).map((m) => JSON.stringify(m)).join(" ");
+      throw new Error(`ComfyUI 执行报错：${messages.slice(0, 500)}`);
+    }
+    if (record.outputs && Object.keys(record.outputs).length) {
+      entry = record;
+      break;
+    }
+  }
+  if (!entry) throw new Error("等待超时（30 分钟没出结果）");
+
+  const project = await loadProject(job.projectId);
+
+  // 造型室出图 → 存成该资产下的新变体
+  if (job.assetId) {
+    const asset = (project.assets || []).find((a) => a.id === job.assetId);
+    if (!asset) throw new Error("资产已被删除，结果丢弃");
+    const probeDir = shotDir(project.id, `_probe_${job.id}`);
+    const probe = path.join(probeDir, "probe.bin");
+    const info = await comfy.downloadOutput(entry.outputs, probe);
+    const raw = await fsp.readFile(probe);
+    await fsp.rm(probeDir, { recursive: true, force: true }).catch(() => {});
+    const ext = (info.file.match(/\.[a-z0-9]+$/i) || [".png"])[0].toLowerCase();
+    const variantId = newId("var");
+    const abs = assetPath(project.id, asset.id, `${variantId}${ext}`);
+    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    await fsp.writeFile(abs, raw);
+    asset.variants.push({
+      id: variantId,
+      label: job.params?.variantLabel || "造型室出图",
+      note: "",
+      source: "comfy",
+      workflowKey: job.workflowKey,
+      prompt: job.params?.prompt || "",
+      file: `${variantId}${ext}`,
+      url: toMediaUrl(project.id, abs),
+      createdAt: new Date().toISOString()
+    });
+    if (!asset.cover) asset.cover = variantId;
+    await saveProject(project);
+    job.url = toMediaUrl(project.id, abs);
+    job.file = info.file;
+    broadcast(job);
+    return;
+  }
+
+  const dir = shotDir(project.id, job.shotId);
+  await fsp.mkdir(dir, { recursive: true });
+  const abs = path.join(dir, `${job.kind}.mp4`);
+  const info = await comfy.downloadOutput(entry.outputs, abs);
+  const found = findShot(project, job.shotId);
+  if (found) {
+    const rel = path.relative(projectDir(project.id), abs).split(path.sep).join("/");
+    found.shot[job.kind] = {
+      jobId: job.id,
+      rel,
+      file: info.file,
+      workflowKey: job.workflowKey,
+      at: new Date().toISOString(),
+      bytes: info.bytes
+    };
+    found.shot.updatedAt = new Date().toISOString();
+    await saveProject(project);
+    job.url = toMediaUrl(project.id, abs);
+  }
+  job.file = info.file;
+  broadcast(job);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

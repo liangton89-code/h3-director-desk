@@ -1,0 +1,134 @@
+{
+  "prompt": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "C01_孙可望_半身_写实.png"
+      }
+    },
+    "2": {
+      "class_type": "MiniMaxH3ImageCharacterSheetDesigner",
+      "inputs": {
+        "state_json": "{\"hand_state\":\"reference\",\"clothing_mode\":\"garment\",\"clothing_type\":\"reference\",\"footwear_state\":\"reference\",\"schema_version\":3,\"views\":[\"face_front\",\"face_3q_left\",\"face_back\",\"body_front\",\"body_left\",\"body_back\"],\"size\":{\"mode\":\"manual\",\"body_height\":2144,\"manual_width\":3840,\"manual_height\":2144},\"part_prompts\":{},\"view_prompts\":{\"face_front\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Use the uploaded Picture 1 image unchanged for this front head-and-shoulders portrait: keep the same front face, hairstyle, headwear and shoulder-level clothing. Do not redesign, restyle, turn, mirror, or regenerate this face view.\",\"face_3q_left\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Right three-quarter head-and-shoulders portrait facing the LEFT edge of this panel. Keep the same person, hairstyle, headwear, colors, shoulder-level clothing and materials as Picture 1; show the complete head and upper shoulders, with a small white margin around the silhouette.\",\"face_back\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Direct rear head-and-shoulders portrait. Show the back of the same head, hairstyle, headwear and upper shoulders only; no face, eyes, nose, mouth, front clothing, waist, legs or feet.\",\"body_front\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Front view cropped strictly below the chin: neck down through both feet or footwear. No head, hair, face, chin, jaw or neck appears in this region; leave plain white space above the shoulders. Match Picture 1's outfit, layers, proportions, stance, colors and materials.\",\"body_left\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Strict anatomical right side view cropped strictly below the chin: neck down through both feet or footwear, shoulders, chest and toes point to the LEFT edge of the sheet. No head, hair, face, chin, jaw or neck appears in this region; leave plain white space above the shoulders. Match Picture 1 outfit, layers, proportions, stance, colors and materials.\",\"body_back\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Direct rear view cropped strictly below the chin: neck down through both feet or footwear. No head, hair, face, chin, jaw or neck appears in this region; leave plain white space above the shoulders. Match Picture 1's outfit back, layers, proportions, stance, colors and materials.\",\"body\":\"Strictly preserve the person from Picture 1 as the character prototype: do not redesign the face, age, facial bone structure, cheekbones, jaw, eyes, eyebrows, nose, mouth, beard, mustache, skin tone, skin texture, headwrap, hairstyle, hair color, body type, armor, straps, robe, color palette, leather, metal and materials. The front head portrait must match Picture 1 as closely as possible; do not beautify, youthify, anime-ify, reshape, mirror, turn, or alter the original prototype. Reference image is the identity anchor, not a clothing sketch only. Picture 1 is Sun Kewang: a middle-aged East Asian male soldier, square weathered face, rough short beard and mustache, dark brown skin tone, dark cloth headwrap with long hair at the nape, dark brown leather-and-bronze studded scale armor, crossed leather straps, teal-green crossed-collar underrobe. Preserve this exact face, beard, headwrap, skin tone, armor, straps, colors and materials in every view. Avoid young clean-shaven anime face, modern jacket, shirt, jeans, casual shoes, color drift, face drift, armor drift. Body-only view cropped below the chin: neck down through both feet or footwear. The head, hair, face, chin, jaw and neck must stay completely outside the frame; plain white space remains above the shoulders. Keep the reference stance, proportions, outfit, layers, colors and materials.\"},\"resolution_profile\":\"current\"}",
+        "character_image": [
+          "1",
+          0
+        ],
+        "use_layout_image": false,
+        "style": "none"
+      }
+    },
+    "3": {
+      "class_type": "UnetLoaderGGUF",
+      "inputs": {
+        "unet_name": "MiniMax-H3-Image-Pruned-Q4_K_M.gguf"
+      }
+    },
+    "4": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "5": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+      }
+    },
+    "6": {
+      "class_type": "MiniMaxH3ImageConditioning",
+      "inputs": {
+        "clip": [
+          "4",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "images": {
+          "image_0": [
+            "1",
+            0
+          ]
+        },
+        "prompt": [
+          "2",
+          0
+        ],
+        "width": [
+          "2",
+          1
+        ],
+        "height": [
+          "2",
+          2
+        ]
+      }
+    },
+    "7": {
+      "class_type": "ConditioningZeroOut",
+      "inputs": {
+        "conditioning": [
+          "6",
+          0
+        ]
+      }
+    },
+    "8": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "latent_image": [
+          "6",
+          1
+        ],
+        "seed": 42,
+        "control_after_generate": "fixed",
+        "steps": 16,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0
+      }
+    },
+    "9": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "8",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ]
+      }
+    },
+    "10": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "9",
+          0
+        ],
+        "filename_prefix": "C01_SunKewang_H3_sixview_preserve_16step_4K"
+      }
+    }
+  },
+  "client_id": "doubao-h3-sixview"
+}

@@ -1,0 +1,157 @@
+// 本地落盘：项目 / 资产 / 镜头产物 全部存在 data/ 下，可随项目整体打包。
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+export const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+export const DATA_DIR = process.env.DIRECTOR_DATA
+  ? path.resolve(process.env.DIRECTOR_DATA)
+  : path.join(ROOT, "data");
+export const PROJECTS_DIR = path.join(DATA_DIR, "projects");
+export const IMPORTED_WF_DIR = path.join(DATA_DIR, "workflows");
+export const BUILTIN_WF_DIR = path.join(ROOT, "workflows");
+export const THUMB_DIR = path.join(DATA_DIR, "tmp");
+
+export function ensureDirs() {
+  for (const dir of [DATA_DIR, PROJECTS_DIR, IMPORTED_WF_DIR, THUMB_DIR]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+export const newId = (prefix = "id") =>
+  `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}`;
+
+export function safeName(name, fallback = "file") {
+  const base = String(name || "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+    .trim();
+  return base || fallback;
+}
+
+export function projectDir(id) {
+  return path.join(PROJECTS_DIR, safeName(id));
+}
+
+export async function readJson(file, fallback = null) {
+  try {
+    return JSON.parse(await fsp.readFile(file, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+export async function writeJson(file, value) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(value, null, 2), "utf8");
+  await fsp.rename(tmp, file);
+}
+
+const projectFile = (dir) => path.join(dir, "project.json");
+
+export async function listProjects() {
+  ensureDirs();
+  const entries = await fsp.readdir(PROJECTS_DIR, { withFileTypes: true }).catch(() => []);
+  const out = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const project = await readJson(projectFile(path.join(PROJECTS_DIR, entry.name)));
+    if (project) out.push(summarize(project));
+  }
+  return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+export function summarize(project) {
+  const chapters = project.chapters || [];
+  const shots = chapters.reduce((n, c) => n + (c.shots || []).length, 0);
+  const done = chapters.reduce(
+    (n, c) => n + (c.shots || []).filter((s) => s.final?.file).length,
+    0
+  );
+  return {
+    id: project.id,
+    title: project.title,
+    intro: project.intro,
+    aspect: project.aspect,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    chapters: chapters.length,
+    shots,
+    done,
+    assets: (project.assets || []).length,
+  };
+}
+
+export function emptyProject({ title, intro, aspect }) {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    id: newId("proj"),
+    title: title || "未命名项目",
+    intro: intro || "",
+    aspect: aspect || "9:16",
+    createdAt: now,
+    updatedAt: now,
+    workflows: { preview: "pi-h3-dwd-4step", production: "" },
+    chapters: [],
+    assets: [],
+  };
+}
+
+export async function loadProject(id) {
+  const dir = projectDir(id);
+  const project = await readJson(projectFile(dir));
+  if (!project) throw httpError(404, "项目不存在");
+  return project;
+}
+
+export async function saveProject(project) {
+  project.updatedAt = new Date().toISOString();
+  await writeJson(projectFile(projectDir(project.id)), project);
+  return project;
+}
+
+export async function deleteProject(id) {
+  await fsp.rm(projectDir(id), { recursive: true, force: true });
+}
+
+export function findShot(project, shotId) {
+  for (const chapter of project.chapters || []) {
+    const shot = (chapter.shots || []).find((s) => s.id === shotId);
+    if (shot) return { chapter, shot };
+  }
+  return null;
+}
+
+export function httpError(status, message, extra) {
+  const error = new Error(message);
+  error.status = status;
+  if (extra) error.extra = extra;
+  return error;
+}
+
+export function assetPath(projectId, assetId, file) {
+  return path.join(projectDir(projectId), "assets", safeName(assetId), safeName(file));
+}
+
+export function shotDir(projectId, shotId) {
+  return path.join(projectDir(projectId), "shots", safeName(shotId));
+}
+
+/** data/projects/<pid>/... 的对外 URL；其它路径一律拒绝。 */
+export function toMediaUrl(projectId, absPath) {
+  const base = projectDir(projectId);
+  const rel = path.relative(base, absPath);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return "";
+  return `/media/${encodeURIComponent(projectId)}/${rel.split(path.sep).map(encodeURIComponent).join("/")}`;
+}
+
+export function mediaAbsPath(projectId, relPath) {
+  const base = projectDir(projectId);
+  const abs = path.resolve(base, String(relPath || ""));
+  const rel = path.relative(base, abs);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw httpError(400, "非法路径");
+  return abs;
+}
