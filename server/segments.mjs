@@ -91,6 +91,8 @@ export function splitByShots(promptText) {
       ...tail
     ].filter(Boolean);
     return {
+      from: shot.start,
+      to: shot.end,
       seconds,
       prompt: parts.join("\n\n"),
       label: `原 [Shot ${shot.no}] · ${shot.start}-${shot.end}s`

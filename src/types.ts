@@ -113,6 +113,13 @@ export interface ShotSegment {
   seed: number;
   /** 只给这一段写的提示词；空就用整镜的 */
   prompt?: string;
+  /** gen = 重新生成（吃 GPU）；cut = 直接从原片截这一段（不跑模型） */
+  source?: "gen" | "cut";
+  /** 截取段的起点（原片里的秒数） */
+  from?: number;
+  /** 这一段的终点（原片里第几秒结束）；时长 = to - from */
+  to?: number;
+  label?: string;
   media: MediaRef | null;
   at: string | null;
 }
@@ -165,6 +172,8 @@ export interface Project {
   title: string;
   intro: string;
   aspect: Aspect;
+  /** 出片画布分辨率（360P…1080P），预览与分段都跟着它 */
+  resolution?: string;
   createdAt: string;
   updatedAt: string;
   workflows: { preview: string; production: string; portrait?: string; voice?: string; upscale?: string };

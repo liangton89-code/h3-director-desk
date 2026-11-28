@@ -90,7 +90,7 @@ app.patch("/api/projects/:id", wrap(async (req, res) => {
       }
     }
   }
-  for (const key of ["title", "intro", "aspect", "workflows"]) {
+  for (const key of ["title", "intro", "aspect", "resolution", "workflows"]) {
     if (body[key] !== undefined) project[key] = body[key];
   }
   res.json({ ok: true, project: await store.saveProject(project) });
@@ -1060,11 +1060,16 @@ app.post("/api/projects/:id/shots/:sid/segments", wrap(async (req, res) => {
   const segments = segmentsOf(found.shot);
   if (segments.length >= 12) throw store.httpError(400, "一个镜头最多 12 段");
   const seconds = Math.min(30, Math.max(0.5, Number(req.body?.seconds) || 5));
+  const from = Math.max(0, Number(req.body?.from) || 0);
+  const to = Math.max(from + 0.5, Number(req.body?.to) || from + seconds);
   const segment = {
     id: store.newId("seg"),
-    seconds,
+    from,
+    to,
+    seconds: Math.round((to - from) * 10) / 10,
     seed: Number.isInteger(req.body?.seed) ? Number(req.body.seed) : Math.floor(Math.random() * 2 ** 31),
     prompt: String(req.body?.prompt || ""),
+    source: req.body?.source === "cut" ? "cut" : "gen",
     media: null,
     at: null
   };
@@ -1083,6 +1088,14 @@ app.patch("/api/projects/:id/shots/:sid/segments/:segId", wrap(async (req, res) 
   if (req.body?.seconds !== undefined) segment.seconds = Math.min(30, Math.max(0.5, Number(req.body.seconds) || 5));
   if (req.body?.seed !== undefined) segment.seed = Number(req.body.seed) || 0;
   if (req.body?.prompt !== undefined) segment.prompt = String(req.body.prompt);
+  if (req.body?.source !== undefined) segment.source = req.body.source === "cut" ? "cut" : "gen";
+  if (req.body?.from !== undefined) segment.from = Math.max(0, Number(req.body.from) || 0);
+  if (req.body?.to !== undefined) segment.to = Math.max(0.5, Number(req.body.to) || 0);
+  // 有起止秒数就以区间为准算时长
+  if (segment.from !== undefined && segment.to !== undefined && segment.to > segment.from) {
+    segment.seconds = Math.min(30, Math.round((segment.to - segment.from) * 10) / 10);
+    if (segment.seconds < 0.5) segment.seconds = 0.5;
+  }
   found.shot.updatedAt = new Date().toISOString();
   await store.saveProject(project);
   res.json({ ok: true, segment, shot: found.shot });
@@ -1117,6 +1130,8 @@ app.post("/api/projects/:id/shots/:sid/segments/split", wrap(async (req, res) =>
   if (!plan.segments.length) throw store.httpError(400, plan.reason || "切不出分段");
   shot.segments = plan.segments.map((item) => ({
     id: store.newId("seg"),
+    from: item.from,
+    to: item.to,
     seconds: item.seconds,
     seed: Math.floor(Math.random() * 2 ** 31),
     prompt: item.prompt,
@@ -1127,6 +1142,60 @@ app.post("/api/projects/:id/shots/:sid/segments/split", wrap(async (req, res) =>
   shot.updatedAt = new Date().toISOString();
   await store.saveProject(project);
   res.json({ ok: true, shot, segments: shot.segments, total: plan.total });
+}));
+
+/** 截取段：直接从原片（成品优先，否则预览）按秒数截一段，不跑模型 */
+app.post("/api/projects/:id/shots/:sid/segments/:segId/cut", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const segments = segmentsOf(found.shot);
+  const segment = segments.find((item) => item.id === req.params.segId);
+  if (!segment) throw store.httpError(404, "这一段不存在");
+  const wantFinal = req.body?.source === "final" || (!found.shot.preview?.rel && found.shot.final?.rel);
+  const src = wantFinal ? found.shot.final?.rel : found.shot.preview?.rel;
+  if (!src) throw store.httpError(400, "这个镜头还没有原片（预览或成品），没法截取");
+  const srcAbs = store.mediaAbsPath(project.id, src);
+  if (!fs.existsSync(srcAbs)) throw store.httpError(404, "原片文件不在了");
+
+  const from = req.body?.from !== undefined ? Math.max(0, Number(req.body.from) || 0) : Math.max(0, Number(segment.from) || 0);
+  const seconds = req.body?.seconds !== undefined
+    ? Math.min(30, Math.max(0.5, Number(req.body.seconds) || 5))
+    : Math.min(30, Math.max(0.5, Number(segment.seconds) || 5));
+  segment.source = "cut";
+  segment.from = from;
+  segment.seconds = seconds;
+
+  const dir = store.shotDir(project.id, found.shot.id);
+  await fsp.mkdir(dir, { recursive: true });
+  const abs = path.join(dir, `seg-${segment.id}.mp4`);
+  try {
+    // 先尝试流拷贝（快），不行再重编码（保证切点精确）
+    await runFfmpeg(["-y", "-ss", String(from), "-t", String(seconds), "-i", srcAbs, "-c", "copy", abs]);
+  } catch {
+    await runFfmpeg([
+      "-y", "-ss", String(from), "-t", String(seconds), "-i", srcAbs,
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", abs
+    ]);
+  }
+  if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) throw store.httpError(500, "截出来是空的，检查起止秒数");
+
+  const probed = await probeSize(abs).catch(() => ({ width: 0, height: 0 }));
+  segment.media = {
+    jobId: `cut-${Date.now().toString(36)}`,
+    rel: path.relative(store.projectDir(project.id), abs).split(path.sep).join("/"),
+    file: path.basename(abs),
+    workflowKey: "cut-from-source",
+    at: new Date().toISOString(),
+    bytes: fs.statSync(abs).size,
+    length: Math.round(seconds * (project.fps || 24)),
+    width: probed.width || 0,
+    height: probed.height || 0
+  };
+  segment.at = segment.media.at;
+  found.shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot: found.shot, segment });
 }));
 
 /** 分段出片：只跑这一段，用上一段的末帧当本段第一帧锚点，画面才接得上 */
@@ -1189,6 +1258,84 @@ app.get("/api/projects/:id/shots/:sid/segments", wrap(async (req, res) => {
   const found = store.findShot(project, req.params.sid);
   if (!found) throw store.httpError(404, "镜头不存在");
   res.json({ ok: true, segments: segmentsOf(found.shot) });
+}));
+
+/** 在线替换：把重抽出来的这一段，原位替换回原片，生成一版新的整镜预览 */
+app.post("/api/projects/:id/shots/:sid/segments/:segId/replace", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const segment = segmentsOf(shot).find((item) => item.id === req.params.segId);
+  if (!segment) throw store.httpError(404, "这一段不存在");
+  if (!segment.media?.rel) throw store.httpError(400, "这一段还没抽，先抽出来再替换");
+
+  // 原片：默认用当前预览，也可以指定某一版（body.baseJobId）
+  const baseList = [shot.preview, ...(Array.isArray(shot.previews) ? shot.previews : [])].filter((item) => item?.rel);
+  const base = (req.body?.baseJobId && baseList.find((item) => item.jobId === req.body.baseJobId)) || baseList[0];
+  if (!base) throw store.httpError(400, "这个镜头还没有原片，没法在线替换");
+  const baseAbs = store.mediaAbsPath(project.id, base.rel);
+  if (!fs.existsSync(baseAbs)) throw store.httpError(404, "原片文件不在了");
+
+  const segAbs = store.mediaAbsPath(project.id, segment.media.rel);
+  if (!fs.existsSync(segAbs)) throw store.httpError(404, "这一段视频文件不在了");
+
+  const total = await probeDuration(baseAbs).catch(() => 0);
+  const from = Math.max(0, Number(segment.from) || 0);
+  const to = Number(segment.to) > from ? Number(segment.to) : from + (Number(segment.seconds) || 5);
+  if (total && to > total + 0.2) throw store.httpError(400, `原片只有 ${total.toFixed(1)} 秒，${to} 秒超出范围`);
+
+  const dir = store.shotDir(project.id, shot.id);
+  const tmpDir = path.join(dir, `_replace_${segment.id}`);
+  await fsp.mkdir(tmpDir, { recursive: true });
+  const parts = [];
+  try {
+    if (from > 0.05) {
+      const head = path.join(tmpDir, "1_head.mp4");
+      await runFfmpeg(["-y", "-t", String(from), "-i", baseAbs, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", head]);
+      parts.push(head);
+    }
+    const mid = path.join(tmpDir, "2_mid.mp4");
+    await runFfmpeg(["-y", "-i", segAbs, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", mid]);
+    parts.push(mid);
+    if (!total || to < total - 0.05) {
+      const tailFile = path.join(tmpDir, "3_tail.mp4");
+      await runFfmpeg(["-y", "-ss", String(to), "-i", baseAbs, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", tailFile]);
+      const tailSize = fs.statSync(tailFile).size;
+      if (tailSize > 2000) parts.push(tailFile);
+    }
+    const listFile = path.join(tmpDir, "list.txt");
+    await fsp.writeFile(listFile, parts.map((file) => `file '${file.replace(/'/g, "'\\''")}'`).join("\n"), "utf8");
+    const out = path.join(dir, `replaced-${Date.now().toString(36)}.mp4`);
+    await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", out]);
+
+    const probed = await probeSize(out).catch(() => ({ width: 0, height: 0 }));
+    const duration = await probeDuration(out).catch(() => 0);
+    const record = {
+      jobId: `replaced-${Date.now().toString(36)}`,
+      rel: path.relative(store.projectDir(project.id), out).split(path.sep).join("/"),
+      file: path.basename(out),
+      workflowKey: "segment-replace",
+      at: new Date().toISOString(),
+      bytes: fs.statSync(out).size,
+      length: Math.round(duration * (project.fps || 24)),
+      width: probed.width || 0,
+      height: probed.height || 0
+    };
+    shot.preview = record;
+    shot.previews = [record, ...(Array.isArray(shot.previews) ? shot.previews : [])].slice(0, 12);
+    shot.updatedAt = new Date().toISOString();
+    await store.saveProject(project);
+    res.json({
+      ok: true,
+      shot,
+      preview: record,
+      url: store.toMediaUrl(project.id, out),
+      replaced: { from, to, base: base.rel, seconds: Math.round((to - from) * 10) / 10 }
+    });
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 }));
 
 /** 按顺序把各段拼成整镜 */

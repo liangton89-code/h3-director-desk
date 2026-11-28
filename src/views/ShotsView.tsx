@@ -592,6 +592,22 @@ function Stage({
           <span className="tag" title="沿用第一个镜头定的画幅，要改去第一个镜头改">
             {aspect} · 沿用
           </span>        )}
+        <select
+          className="select"
+          title="出片画布分辨率（预览、分段重抽都跟着它；越往右越慢）"
+          style={{ width: 78, height: 28, padding: "0 8px" }}
+          value={project.resolution || "360P"}
+          onChange={(e) => {
+            const next = e.target.value;
+            void onProjectPatch({ resolution: next }).then(() => toast(`分辨率改为 ${next}`));
+          }}
+        >
+          {["360P", "416P", "480P", "540P", "640P", "720P", "768P", "832P", "928P", "1024P", "1080P"].map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </select>
         <div className="row" title="帧数（24fps，124 ≈ 5 秒）">
           <input
             className="input mono"
@@ -1598,6 +1614,9 @@ function ShotInspector({  project,
             {segments.map((seg, index) => {
               const busy = jobs.some((j) => j.status === "running" && j.segmentId === seg.id) ||
                 jobs.some((j) => j.status === "queued" && j.segmentId === seg.id);
+              // 老数据没有 from/to：按前面各段时长累加推
+              const segStart = seg.from ?? segments.slice(0, index).reduce((sum, item) => sum + (Number(item.seconds) || 0), 0);
+              const segEnd = seg.to ?? segStart + (Number(seg.seconds) || 0);
               return (
                 <div className="seg-block" key={seg.id}>
                 <div className="seg-row">
@@ -1605,16 +1624,31 @@ function ShotInspector({  project,
                   <input
                     className="inp num"
                     type="number"
-                    min={0.5}
-                    max={30}
+                    min={0}
+                    max={60}
                     step={0.5}
-                    value={seg.seconds}
+                    value={segStart}
+                    title="从第几秒开始"
                     onChange={(e) => {
-                      const next = Math.min(30, Math.max(0.5, Number(e.target.value) || 0.5));
-                      void api.patchSegment(project.id, shot.id, seg.id, { seconds: next }).then(onRefresh).catch(toastError);
+                      const next = Math.max(0, Number(e.target.value) || 0);
+                      void api.patchSegment(project.id, shot.id, seg.id, { from: next, to: segEnd }).then(onRefresh).catch(toastError);
                     }}
                   />
-                  <span className="label">s</span>
+                  <span className="label">–</span>
+                  <input
+                    className="inp num"
+                    type="number"
+                    min={0.5}
+                    max={60}
+                    step={0.5}
+                    value={segEnd}
+                    title="到第几秒结束"
+                    onChange={(e) => {
+                      const next = Math.max(0.5, Number(e.target.value) || 0.5);
+                      void api.patchSegment(project.id, shot.id, seg.id, { from: segStart, to: next }).then(onRefresh).catch(toastError);
+                    }}
+                  />
+                  <span className="label">s · {(Number(seg.seconds) || 0).toFixed(1)}s</span>
                   <input
                     className="inp mono seg-seed"
                     value={seg.seed}
@@ -1644,6 +1678,22 @@ function ShotInspector({  project,
                     }}
                   >
                     {busy ? "抽卡中…" : seg.media?.rel ? "重抽" : "抽这段"}
+                  </button>
+                  <button
+                    className="btn tiny ghost"
+                    disabled={!seg.media?.rel}
+                    title="把这一段原位替换回原片，出一版新的整镜"
+                    onClick={async () => {
+                      try {
+                        await api.replaceSegment(project.id, shot.id, seg.id);
+                        toast("替换好了，已作为新一版预览");
+                        await onRefresh();
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  >
+                    在线替换
                   </button>
                   <button
                     className={`btn tiny ghost${openSeg === seg.id ? " on" : ""}`}

@@ -126,9 +126,9 @@ export const api = {
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/tail`, { method: "DELETE" }),
 
   /** 分段重抽：一个镜头切成几段，只重跑不满意的那几秒 */
-  addSegment: (pid: string, sid: string, body: { seconds?: number; seed?: number; prompt?: string } = {}) =>
+  addSegment: (pid: string, sid: string, body: { seconds?: number; seed?: number; prompt?: string; source?: "gen" | "cut"; from?: number } = {}) =>
     request<{ segment: ShotSegment; shot: Shot }>(`/api/projects/${pid}/shots/${sid}/segments`, json(body)),
-  patchSegment: (pid: string, sid: string, segId: string, body: { seconds?: number; seed?: number; prompt?: string }) =>
+  patchSegment: (pid: string, sid: string, segId: string, body: { seconds?: number; seed?: number; prompt?: string; source?: "gen" | "cut"; from?: number; to?: number }) =>
     request<{ segment: ShotSegment; shot: Shot }>(`/api/projects/${pid}/shots/${sid}/segments/${segId}`, {
       method: "PATCH",
       body: JSON.stringify(body)
@@ -143,6 +143,18 @@ export const api = {
   splitSegments: (pid: string, sid: string, body: { force?: boolean } = {}) =>
     request<{ shot: Shot; segments: ShotSegment[]; total: number }>(
       `/api/projects/${pid}/shots/${sid}/segments/split`,
+      json(body)
+    ),
+  /** 在线替换：把抽好的这一段原位替换回原片，出一版新预览 */
+  replaceSegment: (pid: string, sid: string, segId: string, body: { baseJobId?: string } = {}) =>
+    request<{ shot: Shot; preview: MediaRef; url: string; replaced: { from: number; to: number; seconds: number } }>(
+      `/api/projects/${pid}/shots/${sid}/segments/${segId}/replace`,
+      json(body)
+    ),
+  /** 截取段：从原片按秒数截一段，不跑模型 */
+  cutSegment: (pid: string, sid: string, segId: string, body: { from?: number; seconds?: number; source?: "preview" | "final" } = {}) =>
+    request<{ shot: Shot; segment: ShotSegment }>(
+      `/api/projects/${pid}/shots/${sid}/segments/${segId}/cut`,
       json(body)
     ),
   concatSegments: (pid: string, sid: string) =>
