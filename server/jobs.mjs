@@ -2,7 +2,7 @@
 import path from "node:path";
 import fsp from "node:fs/promises";
 import * as comfy from "./comfy.mjs";
-import { applyParams, keepRefSlots, loadWorkflow, noiseNodes, refImageNodes } from "./workflows.mjs";
+import { applyParams, keepRefSlots, loadWorkflow, refImageNodes, seedInputs } from "./workflows.mjs";
 import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
 import { extractTail } from "./ffmpeg.mjs";
 
@@ -174,13 +174,15 @@ async function run(job) {
   }
 
   // 每次生成换种子：同一条提示词连跑几次也能看出差别（工作流里的 seed 是写死的）
-  const noises = noiseNodes(api);
-  if (noises.length) {
-    const seed = Number.isInteger(job.seed) && job.seed >= 0 ? job.seed : Math.floor(Math.random() * 2 ** 31);
+  const seeds = seedInputs(api);
+  if (seeds.length) {
+    const base = Number.isInteger(job.seed) && job.seed >= 0 ? job.seed : Math.floor(Math.random() * 2 ** 31);
     const extra = { ...(params.extra || {}) };
-    for (const id of noises) extra[id] = { ...(extra[id] || {}), noise_seed: seed };
+    seeds.forEach((hit, index) => {
+      extra[hit.node] = { ...(extra[hit.node] || {}), [hit.field]: base + index };
+    });
     params.extra = extra;
-    job.seedUsed = seed;
+    job.seedUsed = base;
   }
 
   const { api: promptApi } = applyParams(api, map, params);

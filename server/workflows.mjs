@@ -263,11 +263,20 @@ export function keepRefSlots(api, keep) {
   return removed;
 }
 
-/** RandomNoise 节点 id（用来给每次生成换种子，避免连跑几次结果一模一样）。 */
-export function noiseNodes(api) {
-  return Object.entries(api || {})
-    .filter(([, node]) => /RandomNoise/i.test(node?.class_type || ""))
-    .map(([id]) => id);
+/**
+ * 带种子的输入：RandomNoise.noise_seed，或各种 seed 字段。
+ * 返回 [{ node, field }]，调用方自己决定填什么值。
+ */
+export function seedInputs(api) {
+  const hits = [];
+  for (const [nodeId, node] of Object.entries(api || {})) {
+    for (const [field, value] of Object.entries(node?.inputs || {})) {
+      if (!/^(noise_seed|seed)$/i.test(field)) continue;
+      if (typeof value !== "number") continue;
+      hits.push({ node: nodeId, field });
+    }
+  }
+  return hits;
 }
 
 export function describeWorkflow(key, meta, map) {
