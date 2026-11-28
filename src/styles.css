@@ -2053,3 +2053,96 @@ h4 {
   width: 62px;
   flex: none;
 }
+
+/* 分镜台：可视化时间轴 */
+.tl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tl-ruler {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.tl-track {
+  display: flex;
+  gap: 2px;
+  height: 74px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #0a0c10;
+  border: 1px solid var(--line-soft);
+}
+.tl-clip {
+  position: relative;
+  min-width: 26px;
+  overflow: hidden;
+  cursor: grab;
+  background: #14171d;
+  border: 1px solid #24282f;
+  border-radius: 4px;
+  user-select: none;
+}
+.tl-clip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.82;
+  pointer-events: none;
+}
+.tl-clip .tl-blank {
+  width: 100%;
+  height: 100%;
+  background: repeating-linear-gradient(45deg, #14171d, #14171d 6px, #101318 6px, #101318 12px);
+}
+.tl-clip.active {
+  outline: 2px solid var(--accent);
+}
+.tl-clip.drop {
+  outline: 2px dashed var(--accent);
+}
+.tl-clip .tl-n {
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  font-size: 10px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.tl-clip .tl-dur {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 10px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.tl-handle {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 100%;
+  cursor: ew-resize;
+  background: linear-gradient(transparent, rgba(217, 161, 92, 0.5), transparent);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.tl-clip:hover .tl-handle {
+  opacity: 1;
+}
+.tl-handle.left {
+  left: 0;
+}
+.tl-handle.right {
+  right: 0;
+}
+.tl-hint {
+  font-size: 10.5px;
+  color: var(--faint);
+}

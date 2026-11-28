@@ -3,6 +3,7 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import { spawn } from "node:child_process";
 import archiver from "archiver";
@@ -1337,6 +1338,31 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/replace", wrap(async (req
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+}));
+
+/** 剪辑台缩略图：截某一版某一秒的一帧，按内容缓存 */
+app.post("/api/projects/:id/shots/:sid/thumb", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const src = String(req.body?.src || "");
+  if (!editSources(shot, project).has(src)) throw store.httpError(400, "不认识的源片段");
+  const at = Math.max(0, Number(req.body?.at) || 0);
+  const srcAbs = store.mediaAbsPath(project.id, src);
+  if (!fs.existsSync(srcAbs)) throw store.httpError(404, "源文件不在了");
+
+  const key = crypto.createHash("sha1").update(`${src}@${at.toFixed(2)}`).digest("hex").slice(0, 16);
+  const thumbDir = path.join(store.projectDir(project.id), "thumbs");
+  await fsp.mkdir(thumbDir, { recursive: true });
+  const abs = path.join(thumbDir, `${key}.jpg`);
+  if (!fs.existsSync(abs)) {
+    await extractFrame(srcAbs, abs, at).catch(async () => {
+      await extractFrame(srcAbs, abs, 0);
+    });
+  }
+  if (!fs.existsSync(abs)) throw store.httpError(500, "截不到这一帧");
+  res.json({ ok: true, url: store.toMediaUrl(project.id, abs), at });
 }));
 
 /** 剪辑台：保存片段列表（裁切区间 + 顺序） */

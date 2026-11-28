@@ -151,6 +151,9 @@ export const api = {
       `/api/projects/${pid}/shots/${sid}/segments/${segId}/replace`,
       json(body)
     ),
+  /** 剪辑台缩略图：截某一版某一秒的一帧 */
+  makeThumb: (pid: string, sid: string, body: { src: string; at: number }) =>
+    request<{ url: string; at: number }>(`/api/projects/${pid}/shots/${sid}/thumb`, json(body)),
   /** 剪辑台：保存片段列表（裁切区间 + 顺序） */
   saveEdit: (pid: string, sid: string, body: { clips: ShotEditClip[]; fade?: number }) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/edit`, { method: "PUT", ...json(body) }),

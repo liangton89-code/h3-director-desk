@@ -2,7 +2,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
-import type { Aspect, Asset, Job, Project, Shot, ShotFields } from "../types";
+import type { Aspect, Asset, Job, Project, Shot, ShotEditClip, ShotFields } from "../types";
 import type { Selection } from "../App";
 import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm, IconLayers } from "../icons";
 
@@ -729,6 +729,24 @@ function Stage({
 
         {editClips.length > 0 && (
           <div className="edit-strip">
+            <ClipTimeline
+              project={project}
+              shot={shot}
+              clips={editClips}
+              save={(next) => api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).then(() => undefined)}
+              onSeek={(src, at) => {
+                const el = videoRef.current;
+                if (!el) return;
+                el.src = mediaUrl(project.id, src);
+                const seek = () => {
+                  const max = Math.max(0, (el.duration || 0) - 0.05);
+                  el.currentTime = Math.max(0, Math.min(at, max));
+                  void el.play().catch(() => {});
+                  el.removeEventListener("loadedmetadata", seek);
+                };
+                el.addEventListener("loadedmetadata", seek);
+              }}
+            />
             <div className="edit-head">
               <span className="label">剪辑台</span>
               <span className="mono">{editClips.length} 段 · {editClips.reduce((sum, c) => sum + Math.max(0, c.to - c.from), 0).toFixed(1)}s</span>
@@ -1154,6 +1172,140 @@ function audioSlotsOf(text: string, assets: Asset[]): AudioSlot[] {
     });
   }
   return out;
+}
+
+/**
+ * 可视化时间轴：每段是一块（宽度按时长），拖左右边缘裁切、拖块本身换顺序、点一下定位到该段起点。
+ */
+function ClipTimeline({
+  project,
+  shot,
+  clips,
+  save,
+  onSeek
+}: {
+  project: Project;
+  shot: Shot;
+  clips: ShotEditClip[];
+  save: (clips: ShotEditClip[]) => Promise<void>;
+  onSeek: (src: string, at: number) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [live, setLive] = useState(clips);
+  const liveRef = useRef(clips);
+  liveRef.current = live;
+  const [drag, setDrag] = useState<{ index: number; edge: "left" | "right" | null; startX: number; from: number; to: number; moved: boolean } | null>(null);
+  const [order, setOrder] = useState<number | null>(null);
+  const total = clips.reduce((sum, clip) => sum + Math.max(0.1, clip.to - clip.from), 0) || 1;
+
+  useEffect(() => {
+    setLive(clips);
+  }, [clips]);
+
+  useEffect(() => {
+    for (const clip of clips) {
+      const key = `${clip.src}@${clip.from.toFixed(1)}`;
+      if (thumbs[key]) continue;
+      void api
+        .makeThumb(project.id, shot.id, { src: clip.src, at: clip.from })
+        .then((data) => setThumbs((prev) => ({ ...prev, [key]: data.url })))
+        .catch(() => {});
+    }
+  }, [clips.map((clip) => `${clip.src}@${clip.from.toFixed(1)}`).join("|")]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const width = trackRef.current?.getBoundingClientRect().width || 600;
+    const secondsPerPx = total / Math.max(120, width);
+    const onMove = (event: PointerEvent) => {
+      const dx = (event.clientX - drag.startX) * secondsPerPx;
+      if (Math.abs(event.clientX - drag.startX) > 3) setDrag((prev) => (prev ? { ...prev, moved: true } : prev));
+      if (drag.edge) {
+        setLive(
+          clips.map((clip, index) => {
+            if (index !== drag.index) return clip;
+            if (drag.edge === "left") return { ...clip, from: Math.max(0, Math.min(clip.to - 0.2, drag.from + dx)) };
+            return { ...clip, to: Math.max(clip.from + 0.2, drag.to + dx) };
+          })
+        );
+      } else {
+        const rect = trackRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const ratio = Math.min(0.999, Math.max(0, (event.clientX - rect.left) / rect.width));
+        setOrder(Math.min(clips.length - 1, Math.floor(ratio * clips.length)));
+      }
+    };
+    const onUp = () => {
+      if (drag.edge && drag.moved) {
+        void save(liveRef.current);
+      } else if (!drag.edge && order !== null && order !== drag.index) {
+        const next = [...clips];
+        const [moved] = next.splice(drag.index, 1);
+        next.splice(order, 0, moved);
+        void save(next);
+      }
+      setDrag(null);
+      setOrder(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [drag, order, total, clips, save]);
+
+  if (!clips.length) return null;
+
+  return (
+    <div className="tl">
+      <div className="tl-ruler">
+        <span className="mono">0s</span>
+        <span className="mono">{total.toFixed(1)}s</span>
+      </div>
+      <div className="tl-track" ref={trackRef}>
+        {live.map((clip, index) => {
+          const dur = Math.max(0.1, clip.to - clip.from);
+          const key = `${clip.src}@${clip.from.toFixed(1)}`;
+          const near = thumbs[key] || Object.entries(thumbs).find(([k]) => k.split("@")[0] === clip.src)?.[1];
+          return (
+            <div
+              key={`${clip.src}-${index}`}
+              className={`tl-clip${order === index ? " drop" : ""}${drag?.index === index ? " active" : ""}`}
+              style={{ flexGrow: dur, flexBasis: 0 }}
+              title={`${clip.src.split("/").pop()} · ${clip.from.toFixed(1)}–${clip.to.toFixed(1)}s`}
+              onPointerDown={(event) => {
+                onSeek(clip.src, clip.from);
+                setDrag({ index, edge: null, startX: event.clientX, from: clip.from, to: clip.to, moved: false });
+              }}
+            >
+              {near ? <img src={near} alt="" draggable={false} /> : <div className="tl-blank" />}
+              <span className="tl-n">{index + 1}</span>
+              <span className="tl-dur mono">{dur.toFixed(1)}s</span>
+              <div
+                className="tl-handle left"
+                title="拖这里改起点"
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  setDrag({ index, edge: "left", startX: event.clientX, from: clip.from, to: clip.to, moved: false });
+                }}
+              />
+              <div
+                className="tl-handle right"
+                title="拖这里改终点"
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  setDrag({ index, edge: "right", startX: event.clientX, from: clip.from, to: clip.to, moved: false });
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="tl-hint">拖块换顺序 · 拖左右边缘裁切 · 点一下把这个版本定位到该秒</div>
+    </div>
+  );
 }
 
 function ShotInspector({  project,
