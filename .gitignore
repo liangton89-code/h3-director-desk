@@ -30,3 +30,17 @@ Thumbs.db
 # 一次性迁移脚本（指向本机私人素材目录，不入库）
 scripts/import-shangyou*.mjs
 .tmp-import-*.bak
+
+# 一次性数据整理脚本与抽帧临时图（指向本机私人素材/成片）
+scripts/*shangyou*.mjs
+scripts/diag-*.mjs
+scripts/adapt-*.mjs
+scripts/extend-*.mjs
+scripts/merge-*.mjs
+scripts/regroup-*.mjs
+scripts/restructure-*.mjs
+scripts/rollback-*.mjs
+scripts/split-*.mjs
+scripts/fix-ch1-*.mjs
+scripts/update-*.mjs
+.tmpframes/

@@ -811,8 +811,21 @@ function usesEnglish(shot) {
   return Boolean(shot.useEnglish && String(shot.promptEn || "").trim());
 }
 
+/* 画面禁止出现文字的硬约束：序列管线配中文提示词时，模型会把台词、行头当字幕烧进画面 */
+const NO_TEXT_ZH =
+  "画面严禁出现任何字幕、文字、水印、标题条或界面浮层；台词只作为对白发声，不得以文字形式出现在画面上。";
+const NO_TEXT_EN =
+  "Absolutely no subtitles, captions, on-screen text or watermarks anywhere in the frame: dialogue is spoken only and must never be rendered as written text.";
+
+function withNoTextClause(text, english = false) {
+  const body = String(text || "").trim();
+  if (!body || body.includes(NO_TEXT_ZH) || body.includes(NO_TEXT_EN)) return text;
+  return `${body}\n\n${english ? NO_TEXT_EN : NO_TEXT_ZH}`;
+}
+
 function shotPromptText(project, shot) {
-  return expandPrompt(project, usesEnglish(shot) ? shot.promptEn : shot.prompt);
+  const english = usesEnglish(shot);
+  return withNoTextClause(expandPrompt(project, english ? shot.promptEn : shot.prompt), english);
 }
 
 /** 本镜勾了「采用尾帧」且上一镜真有尾帧文件时才返回图片 */
@@ -1278,7 +1291,10 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/preview", wrap(async (req
     if (frame?.buffer) guideFrame = { buffer: frame.buffer, name: frame.name || "guide.png" };
   }
 
-  const segPrompt = String(segment.prompt || "").trim() || shotPromptText(project, found.shot);
+  const segPrompt = withNoTextClause(
+    String(segment.prompt || "").trim() || shotPromptText(project, found.shot),
+    usesEnglish(found.shot)
+  );
   const refs = await prepareRefs(project, segPrompt);
   const voiceCast = buildVoiceStateForPrompt(project, refs.text);
   const job = await jobs.enqueue({

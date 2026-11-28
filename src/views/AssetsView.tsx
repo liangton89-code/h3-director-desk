@@ -319,6 +319,7 @@ export function AssetsView({
             activeVariant={activeVariant}
             jobs={jobs}
             onRefresh={refresh}
+            onPickVariant={setActiveVariant}
             onDeleted={() => {
               setActiveId("");
               void refresh();
@@ -341,6 +342,7 @@ function AssetInspector({
   activeVariant,
   jobs,
   onRefresh,
+  onPickVariant,
   onDeleted
 }: {
   project: Project;
@@ -348,6 +350,7 @@ function AssetInspector({
   activeVariant: string;
   jobs: Job[];
   onRefresh: () => Promise<Project>;
+  onPickVariant: (id: string) => void;
   onDeleted: () => void;
 }) {
   const [name, setName] = useState(asset.name);
@@ -890,11 +893,38 @@ function AssetInspector({
         {asset.variants.map((v) => (
           <div key={v.id} className="row" style={{ fontSize: 11.5, color: "var(--dim)" }}>
             <span style={{ width: 6, height: 6, borderRadius: 3, background: v.source === "comfy" ? "var(--accent)" : "#3a3f49" }} />
-            <span>{v.label || "变体"}</span>
+            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={v.label}>
+              {v.label || "变体"}
+              {v.id === asset.cover ? " · 封面" : ""}
+            </span>
             <span className="spacer" />
             <span className="mono" style={{ color: "var(--faint)" }}>
               {v.source}
             </span>
+            <button
+              className="btn ghost sm"
+              title="预览这张"
+              onClick={() => onPickVariant(v.id)}
+            >
+              看
+            </button>
+            <button
+              className="btn danger sm"
+              title="删除这个变体（文件一起删）"
+              onClick={async () => {
+                if (!window.confirm(`删掉变体「${v.label || "变体"}」？文件也一起删。`)) return;
+                try {
+                  await api.deleteVariant(project.id, asset.id, v.id);
+                  if (activeVariant === v.id) onPickVariant("");
+                  await onRefresh();
+                  toast("已删除");
+                } catch (error) {
+                  toastError(error);
+                }
+              }}
+            >
+              <IconTrash size={12} />
+            </button>
           </div>
         ))}
       </div>
