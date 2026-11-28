@@ -961,8 +961,46 @@ function dropPictureFromText(text: string, no: number, name: string): string {
   return out;
 }
 
-function ShotInspector({
-  project,
+type AudioSlot = {
+  seat: number;
+  name: string;
+  asset: Asset | null;
+  mode: "reference" | "described";
+  url?: string;
+  seconds?: number;
+};
+
+/** 按提示词里的 <Audio N>=角色名 列出这镜会加载哪些声音，以及是不是真克隆 */
+function audioSlotsOf(text: string, assets: Asset[]): AudioSlot[] {
+  const nameBySeat = new Map<number, string>();
+  for (const hit of String(text || "").matchAll(/<Audio\s*(\d+)>\s*(?:=|＝|是|:)\s*([^\s，,。；;、<>]{1,20})/g)) {
+    const seat = Number(hit[1]);
+    if (seat && !nameBySeat.has(seat)) nameBySeat.set(seat, hit[2]);
+  }
+  const out: AudioSlot[] = [];
+  for (const seat of [...nameBySeat.keys()].sort((a, b) => a - b)) {
+    const wanted = nameBySeat.get(seat) as string;
+    const asset =
+      assets.find((a) => a.name === wanted) ||
+      assets.find((a) => a.name.includes(wanted) || wanted.includes(a.name)) ||
+      null;
+    const voice = asset?.voice || {};
+    const sounds = asset?.sounds || [];
+    const reference = String(voice.referenceFile || "");
+    const sound = sounds.find((s) => s.id === voice.referenceSoundId) || null;
+    out.push({
+      seat,
+      name: asset?.name || wanted,
+      asset,
+      mode: reference ? "reference" : "described",
+      url: sound?.url,
+      seconds: sound?.seconds || voice.referenceDuration
+    });
+  }
+  return out;
+}
+
+function ShotInspector({  project,
   shot,
   onRefresh,
   onGoDirector,
@@ -1050,6 +1088,9 @@ function ShotInspector({
   );
   const pictureMap = pictureIndex.map;
   const missingPictures = pictureIndex.missing;
+  const audioSlots = audioSlotsOf(text, assets);
+  // H3 靠提示词里的 (S1)/(S2) 说话人标记或 @角色 来锁定音色；都没有就不生效
+  const hasSpeakerLabel = /\(\s*S\d+\s*\)/i.test(text);
   const pictureNo = (asset: Asset) => {
     const known = pictureMap.get(asset.id);
     if (known) return known;
@@ -1607,6 +1648,47 @@ function ShotInspector({
           <div style={{ fontSize: 11, color: "var(--warn, #d3a13f)", marginTop: 6 }}>
             有 {missingPictures.length} 张参考图在资产库里找不到，去资产库按文件名导入就行。
           </div>
+        )}
+
+        {audioSlots.length > 0 && (
+          <>
+            <div className="row" style={{ marginTop: 10 }}>
+              <span className="label">本镜的声音</span>
+              <div className="spacer" />
+              <span className="label">
+                {audioSlots.filter((s) => s.mode === "reference").length} 个克隆 / {audioSlots.length} 个
+              </span>
+            </div>
+            {audioSlots.map((slot) => (              <div key={`audio-${slot.seat}`} className="sound-row" style={{ marginTop: 6 }}>
+                <div className="sound-meta">
+                  <span className="mono">A{slot.seat}</span>
+                  <span className="nm">{slot.name}</span>
+                  {slot.mode === "reference" ? (
+                    <span className="tag ok">
+                      克隆{slot.seconds ? ` ${slot.seconds.toFixed(1)}s` : ""}
+                    </span>
+                  ) : (
+                    <span className="tag warn">只有描述，没参考音</span>
+                  )}
+                </div>
+                {slot.url ? (
+                  <audio controls preload="none" src={slot.url} />
+                ) : (
+                  <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.5 }}>
+                    {slot.asset
+                      ? "去资产库给这个角色传一段录音（或生成试音后点「设为参考音」），出片才会真克隆。"
+                      : "资产库里没有这个角色，先导入它。"}
+                  </div>
+                )}
+              </div>
+            ))}
+            {!hasSpeakerLabel && (
+              <div style={{ fontSize: 11, color: "var(--warn, #d3a13f)", marginTop: 6, lineHeight: 1.55 }}>
+                提示词里没写 (S1)/(S2) 这种说话人标记，H3 不会把音色对上去。
+                在台词前面加上「（S1）说：」或「@林澈 说：」这类标记再出片。
+              </div>
+            )}
+          </>
         )}
       </div>
 

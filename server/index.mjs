@@ -324,6 +324,19 @@ function makeAsset({ type, name, desc }) {
   };
 }
 
+/* multer 把文件名当 latin1 解，中文会变成「ææ¾」这种；能转回 UTF-8 就转 */
+function fixUploadName(name) {
+  const raw = String(name || "");
+  if (!raw || /[\u4e00-\u9fa5]/.test(raw)) return raw;
+  try {
+    const decoded = Buffer.from(raw, "latin1").toString("utf8");
+    if (!decoded.includes("\uFFFD") && /[\u4e00-\u9fa5]/.test(decoded)) return decoded;
+  } catch {
+    /* 转不了就用原的 */
+  }
+  return raw;
+}
+
 async function saveVariantFile(projectId, assetId, variantId, buffer, originalName) {
   const ext = (path.extname(originalName || "") || ".png").toLowerCase();
   const fileName = `${variantId}${ext}`;
@@ -508,7 +521,7 @@ app.post("/api/projects/:id/assets/:aid/voice", upload.single("file"), wrap(asyn
   if (!asset) throw store.httpError(404, "资产不存在");
   if (!req.file) throw store.httpError(400, "没收到音频文件");
 
-  const original = String(req.file.originalname || "voice");
+  const original = fixUploadName(req.file.originalname || "voice");
   const ext = (original.match(/\.[a-z0-9]+$/i) || [""])[0].toLowerCase();
   if (!AUDIO_EXT.has(ext)) {
     throw store.httpError(400, `只支持 ${[...AUDIO_EXT].join(" / ")} 这些音频格式`);

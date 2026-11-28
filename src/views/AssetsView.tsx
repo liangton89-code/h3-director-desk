@@ -704,9 +704,14 @@ function AssetInspector({
               </div>
               <audio controls preload="auto" src={s.url} />
               {voice.referenceSoundId === s.id ? (
-                <button className="btn sm" title="当前就是参考音色，点一下取消" onClick={() => void clearReference(s.id)}>
-                  ★ 参考音
-                </button>
+                <>
+                  <span className="tag ok" title="出片就用这一段做音色克隆">
+                    ★ 参考音
+                  </span>
+                  <button className="btn sm" title="不再用这段做参考音（回到文字描述）" onClick={() => void clearReference(s.id)}>
+                    取消
+                  </button>
+                </>
               ) : (
                 <button className="btn sm" title="用这段当这个角色的音色参考" onClick={() => void setReference(s.id)}>
                   设为参考音
