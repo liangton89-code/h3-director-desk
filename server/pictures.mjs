@@ -29,14 +29,16 @@ export function matchScore(fileName, assetName) {
   return 0;
 }
 
-/** 从提示词的「参考图清单：图1=xxx.png；图2=yyy.png」里拆出 [{no, file}] */
+/** 从提示词的参考图清单里拆出 [{no, file}]：中文「图1=xxx.png」与英文「<Picture 1>=xxx.png」都认 */
 export function parsePictureList(text) {
   const items = [];
-  const re = /图\s*(\d+)\s*[=＝:：]\s*([^\s；;，,、。]+)/g;
-  let hit = re.exec(String(text || ""));
+  const re = /(?:图\s*(\d+)|<Picture\s*(\d+)>)\s*[=＝:：]\s*([^\s；;，,、。<]+)/g;
+  const source = String(text || "");
+  let hit = re.exec(source);
   while (hit) {
-    items.push({ no: Number(hit[1]), file: hit[2] });
-    hit = re.exec(String(text || ""));
+    const no = Number(hit[1] || hit[2]);
+    if (no) items.push({ no, file: hit[3] });
+    hit = re.exec(source);
   }
   return items;
 }

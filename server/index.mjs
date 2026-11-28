@@ -12,7 +12,7 @@ import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
 import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
-import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, voiceStateExtra } from "./voice.mjs";
+import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, voiceStateExtra } from "./voice.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
 
@@ -709,6 +709,16 @@ async function tailFrameBuffer(project, shot) {
   return { buffer: await fsp.readFile(abs), name: `tail_${prev.id}.png`, prev };
 }
 
+/** 序列型工作流要的整段参数（秒数 / 画幅 / 分辨率 / 音色表） */
+function sequenceParams(project, shot, aspect, voiceState) {
+  return {
+    seconds: Math.min(30, Math.max(0.2, (Number(shot.length) || 124) / 24)),
+    aspect,
+    resolution: project.resolution || "360P",
+    ...(voiceState ? { voiceState } : {})
+  };
+}
+
 app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const found = store.findShot(project, req.params.sid);
@@ -720,6 +730,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const frame = tail || (await firstFrameBuffer(project, found.shot));
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
+  const voiceCast = buildVoiceState(project);
   const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
@@ -736,6 +747,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
       length: Number(found.shot.length) || 124,
       // 步数不写死：让工作流自带（2 步档就是 2 步，4 步档就是 4 步）
       prefix: `h3desk/${project.id}/${found.shot.id}/preview`,
+      ...sequenceParams(project, found.shot, aspect, voiceCast),
       ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
     },
     firstFrameBuffer: frame?.buffer,
@@ -759,6 +771,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const frame = tail || frame2;
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
+  const voiceCast = buildVoiceState(project);
   const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
@@ -774,6 +787,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
       height: dims.height,
       length: Number(found.shot.length) || 124,
       prefix: `h3desk/${project.id}/${found.shot.id}/final`,
+      ...sequenceParams(project, found.shot, aspect, voiceCast),
       ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {}),
       ...(req.body?.params || {})
     },
@@ -792,6 +806,7 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
   const workflowKey = req.body?.workflowKey || project.workflows?.preview || "pi-h3-dwd-4step";
   const onlyMissing = req.body?.onlyMissing !== false;
   const queued = [];
+  const voiceCast = buildVoiceState(project);
   for (const shot of chapter.shots) {
     if (onlyMissing && shot.preview?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
@@ -813,7 +828,8 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
         width: dims.width,
         height: dims.height,
         length: Number(shot.length) || 124,
-        prefix: `h3desk/${project.id}/${shot.id}/preview`
+        prefix: `h3desk/${project.id}/${shot.id}/preview`,
+        ...sequenceParams(project, shot, aspect, voiceCast)
       },
       firstFrameBuffer: frame?.buffer,
       firstFrameName: frame?.name,
@@ -831,6 +847,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
   if (!workflowKey) throw store.httpError(400, "还没选生产工作流");
   const queued = [];
   const voiceExtra = await voiceStateExtra(workflowKey, project);
+  const voiceCast = buildVoiceState(project);
   for (const shot of chapter.shots) {
     if (req.body?.onlyMissing && shot.final?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
@@ -853,6 +870,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
         height: dims.height,
         length: Number(shot.length) || 124,
         prefix: `h3desk/${project.id}/${shot.id}/final`,
+        ...sequenceParams(project, shot, aspect, voiceCast),
         ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
       },
       firstFrameBuffer: frame?.buffer,

@@ -3,6 +3,7 @@ import path from "node:path";
 import fsp from "node:fs/promises";
 import * as comfy from "./comfy.mjs";
 import { applyParams, keepRefSlots, loadWorkflow, refImageNodes, seedInputs } from "./workflows.mjs";
+import { buildShotWorkflow } from "./sequence.mjs";
 import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
 import { extractTail } from "./ffmpeg.mjs";
 
@@ -145,6 +146,34 @@ async function pump() {
   }
 }
 
+function isSequenceWorkflow(api) {
+  return Object.values(api || {}).some((node) => node?.class_type === "AICG3D_H3SequenceSegment");
+}
+
+/** 序列型工作流（界面版序列节点插件）：整段参数由 buildShotWorkflow 重新拼，不走 applyParams。 */
+async function buildSequencePrompt(job, api, params) {
+  const images = [];
+  for (const item of job.refImages || []) {
+    if (!item?.buffer) continue;
+    const uploaded = await comfy.uploadImage(item.buffer, item.name || "ref.png", "参考图");
+    images.push({ filename: uploaded });
+  }
+  job.refUsed = images.length;
+  const built = buildShotWorkflow(api, {
+    prompt: String(params.prompt || ""),
+    seconds: Number(params.seconds) || 5,
+    aspect: params.aspect,
+    resolution: params.resolution,
+    steps: params.steps,
+    seed: Number.isInteger(params.seed) ? params.seed : job.seed,
+    mediaState: images.length ? { images, audios: [], videos: [] } : undefined,
+    voiceState: params.voiceState,
+    prefix: params.prefix
+  });
+  for (const warning of built.warnings || []) console.warn(`[${job.id}] ${warning}`);
+  return { api: built.api };
+}
+
 async function run(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString();
@@ -185,7 +214,10 @@ async function run(job) {
     job.seedUsed = base;
   }
 
-  const { api: promptApi } = applyParams(api, map, params);
+  const built = isSequenceWorkflow(api)
+    ? await buildSequencePrompt(job, api, params)
+    : applyParams(api, map, params);
+  const promptApi = built.api;
   const promptId = await comfy.submitPrompt(promptApi);
   job.promptId = promptId;
   broadcast(job);
