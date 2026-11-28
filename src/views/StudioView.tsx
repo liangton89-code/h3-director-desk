@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
 import type { Job, Project, WorkflowInfo } from "../types";
-import { IconUpload, IconDownload, IconPlay, IconFactory, IconFilm, IconRefresh } from "../icons";
+import { IconUpload, IconDownload, IconPlay, IconFactory, IconFilm, IconRefresh, IconSpark } from "../icons";
 
 interface Props {
   project: Project;
@@ -194,6 +194,25 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
     [project.id, setProject]
   );
 
+  const upscaleChapter = useCallback(
+    async (chapterId: string) => {
+      setBusy(`u:${chapterId}`);
+      try {
+        const data = await api.upscaleChapter(project.id, chapterId, { onlyMissing: true });
+        toast(
+          data.jobs.length
+            ? `已排上 ${data.jobs.length} 个超分任务` + (data.noVideo ? `（${data.noVideo} 个还没片）` : "")
+            : "这一章没有需要超分的镜头"
+        );
+      } catch (error) {
+        toastError(error);
+      } finally {
+        setBusy("");
+      }
+    },
+    [project.id]
+  );
+
   const myJobs = jobs.filter((j) => j.projectId === project.id);
   const pending = myJobs.filter((j) => j.status === "running" || j.status === "queued").length;
 
@@ -329,6 +348,7 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
           <tbody>
             {project.chapters.map((chapter, index) => {
               const done = chapter.shots.filter((s) => s.final).length;
+              const canUp = chapter.shots.filter((s) => !s.upscale?.rel && (s.preview?.rel || s.final?.rel)).length;
               return (
                 <tr key={chapter.id}>
                   <td>
@@ -368,6 +388,14 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                         title="把本章成品按顺序拼成一条"
                       >
                         合成整集
+                      </button>
+                      <button
+                        className="btn ghost sm"
+                        disabled={busy === `u:${chapter.id}` || !canUp}
+                        onClick={() => void upscaleChapter(chapter.id)}
+                        title={`把本章还没超分的 ${canUp} 个镜头排 2 倍放大`}
+                      >
+                        <IconSpark size={12} /> 2× 超分
                       </button>
                     </div>
                   </td>

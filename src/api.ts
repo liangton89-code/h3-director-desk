@@ -124,6 +124,10 @@ export const api = {
   upscaleShot: (pid: string, sid: string, body: { source?: "preview" | "final"; detail?: number; workflowKey?: string } = {}) =>
     request<{ job: Job; source: string }>(`/api/projects/${pid}/shots/${sid}/upscale`, json(body)),
 
+  /** 章级批量超分：把这一章还没超分的镜头一起排队 */
+  upscaleChapter: (pid: string, cid: string, body: { onlyMissing?: boolean; source?: "preview" | "final"; detail?: number } = {}) =>
+    request<{ jobs: Job[]; skipped: number; noVideo: number }>(`/api/projects/${pid}/chapters/${cid}/upscale`, json(body)),
+
   listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
   /** 取消还在排队、没开跑的任务 */
   cancelJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`, { method: "DELETE" }),

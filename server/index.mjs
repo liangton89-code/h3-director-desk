@@ -982,38 +982,64 @@ app.delete("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
 
 /* ---------------- 超分 / 修复（RelayVSR） ---------------- */
 
-app.post("/api/projects/:id/shots/:sid/upscale", wrap(async (req, res) => {
-  const project = await store.loadProject(req.params.id);
-  const found = store.findShot(project, req.params.sid);
-  if (!found) throw store.httpError(404, "镜头不存在");
-  const shot = found.shot;
-  const wantFinal = req.body?.source === "final" || (!shot.preview?.rel && shot.final?.rel);
+/** 把一个镜头送进超分排队：源片选成品优先，其次预览 */
+async function queueUpscale(project, chapter, shot, body = {}) {
+  const wantFinal = body.source === "final" || (!shot.preview?.rel && shot.final?.rel);
   const src = wantFinal ? shot.final?.rel : shot.preview?.rel;
-  if (!src) throw store.httpError(400, "这个镜头还没有视频，先生成预览或成品");
-  const srcAbs = store.mediaAbsPath(project.id, src);
-  if (!fs.existsSync(srcAbs)) throw store.httpError(404, "视频文件不在了");
-
-  const workflowKey = req.body?.workflowKey || project.workflows?.upscale || "relayvsr-upscale";
-  const stamp = Date.now().toString(36);
+  const srcAbs = src ? store.mediaAbsPath(project.id, src) : "";
+  if (!srcAbs || !fs.existsSync(srcAbs)) return null;
+  const workflowKey = body.workflowKey || project.workflows?.upscale || "relayvsr-upscale";
+  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
   const videoFile = await comfy.uploadImage(
     await fsp.readFile(srcAbs),
     `h3desk_up_${project.id.slice(-6)}_${shot.id.slice(-6)}_${stamp}.mp4`,
     "视频"
   );
-  const job = await jobs.enqueue({
+  return jobs.enqueue({
     project,
-    chapter: found.chapter,
+    chapter,
     shot,
     kind: "upscale",
     workflowKey,
     label: `${shot.title} · 超分`,
     params: {
       videoFile,
-      detail: req.body?.detail === undefined ? 0.5 : Number(req.body.detail),
+      detail: body.detail === undefined ? 0.5 : Number(body.detail),
       prefix: `h3desk/${project.id}/${shot.id}/upscale`
     }
   });
-  res.json({ ok: true, job, source: wantFinal ? "final" : "preview" });
+}
+
+app.post("/api/projects/:id/shots/:sid/upscale", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  if (!shot.preview?.rel && !shot.final?.rel) throw store.httpError(400, "这个镜头还没有视频，先生成预览或成品");
+  const job = await queueUpscale(project, found.chapter, shot, req.body || {});
+  if (!job) throw store.httpError(404, "视频文件不在了");
+  res.json({ ok: true, job, source: shot.preview?.rel && req.body?.source !== "final" ? "preview" : "final" });
+}));
+
+/** 章级批量超分：一章的片子都跑完、看过没问题之后手动按一下 */
+app.post("/api/projects/:id/chapters/:cid/upscale", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const chapter = project.chapters.find((c) => c.id === req.params.cid);
+  if (!chapter) throw store.httpError(404, "章不存在");
+  const onlyMissing = req.body?.onlyMissing !== false;
+  const queued = [];
+  let noVideo = 0;
+  for (const shot of chapter.shots) {
+    if (onlyMissing && shot.upscale?.rel) continue;
+    if (!shot.preview?.rel && !shot.final?.rel) {
+      noVideo += 1;
+      continue;
+    }
+    const job = await queueUpscale(project, chapter, shot, req.body || {});
+    if (job) queued.push(job);
+    else noVideo += 1;
+  }
+  res.json({ ok: true, jobs: queued, skipped: chapter.shots.length - queued.length, noVideo });
 }));
 
 /* ---------------- 预览版本 ---------------- */
