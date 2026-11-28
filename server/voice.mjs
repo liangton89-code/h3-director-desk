@@ -19,6 +19,21 @@ export const VOICE_PITCH_TO_TTS = {
 };
 export const VOICE_PACE_TO_TTS = { slow: "low", natural: "moderate", fast: "high" };
 
+/**
+ * H3 的音色库节点是「六个固定座位」：roles 必须按座位顺序用固定的 id
+ * （girl / boy / heroine / hero / old_woman / old_man），
+ * 节点只按 id 合并，自己编的 id 会被整条忽略、退回默认六个通用音色。
+ * 所以我们要把角色填进这些座位里，名字/描述/参考音可以随便改，id 必须是这几个。
+ */
+export const VOICE_SEAT_IDS = ["girl", "boy", "heroine", "hero", "old_woman", "old_man"];
+
+/** 占一个座位：seat 从 1 数，超出 1..6 返回 null。 */
+function seatRole(seat) {
+  const index = Number(seat) - 1;
+  if (!Number.isInteger(index) || index < 0 || index >= VOICE_SEAT_IDS.length) return null;
+  return VOICE_SEAT_IDS[index];
+}
+
 /** 把项目里的角色音色拼成 H3 的 voice_state（没有音色描述的角色不进表）。 */
 export function buildVoiceState(project) {
   const roles = [];
@@ -29,8 +44,10 @@ export function buildVoiceState(project) {
     // 有参考音色的角色，描述可以为空（H3 直接照那段音频克隆）
     const reference = String(voice.referenceFile || "").trim();
     if (!desc && !reference) continue;
+    const id = seatRole(roles.length + 1);
+    if (!id) break; // H3 只有 6 个座位，多出来的角色无法配音
     roles.push({
-      id: asset.id,
+      id,
       name: asset.name,
       description: desc,
       language: "Chinese",
@@ -115,8 +132,10 @@ export function buildVoiceStateForPrompt(project, promptText) {
     const desc = String(voice.desc || assetDesc || descByNo.get(no) || "").trim();
     if (!desc && !reference) continue;
     const name = asset?.name || wanted;
+    const seatId = seatRole(no);
+    if (!seatId) continue; // <Audio 7> 之后没有座位，H3 只支持 6 个
     roles.push({
-      id: asset?.id || name,
+      id: seatId,
       name,
       description: desc,
       language: "Chinese",
