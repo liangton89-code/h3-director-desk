@@ -1519,7 +1519,7 @@ async function queueUpscale(project, chapter, shot, body = {}) {
     label: `${shot.title} · 超分`,
     params: {
       videoFile,
-      detail: body.detail === undefined ? 0.5 : Number(body.detail),
+      detail: body.detail === undefined ? 1.0 : Number(body.detail),
       prefix: `h3desk/${project.id}/${shot.id}/upscale`
     }
   });
@@ -1648,6 +1648,30 @@ app.post("/api/projects/:id/chapters/:cid/concat", wrap(async (req, res) => {
   chapter.concat = { rel: path.relative(store.projectDir(project.id), out), at: new Date().toISOString() };
   await store.saveProject(project);
   res.json({ ok: true, url: store.toMediaUrl(project.id, out), shots: files.length });
+}));
+
+/* 在系统文件管理器里打开项目目录（本机单用户工具，只允许 data/ 里面的路径） */
+
+app.post("/api/projects/:id/reveal", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const root = store.projectDir(project.id);
+  const rel = String(req.body?.rel || "").replace(/\\/g, "/");
+  const target = rel ? path.resolve(root, rel) : root;
+  const dataRoot = path.resolve(store.DATA_DIR);
+  if (target !== path.resolve(root) && !target.startsWith(root + path.sep)) {
+    throw store.httpError(400, "只能打开这个项目目录里的位置");
+  }
+  if (!target.startsWith(dataRoot + path.sep) && target !== dataRoot) {
+    throw store.httpError(400, "只能打开数据目录里的位置");
+  }
+  if (!fs.existsSync(target)) throw store.httpError(404, "这个目录还不存在（先生成点东西吧）");
+
+  const opener = process.platform === "win32" ? "explorer.exe"
+    : process.platform === "darwin" ? "open" : "xdg-open";
+  const child = spawn(opener, [target], { detached: true, stdio: "ignore" });
+  child.on("error", (error) => console.warn(`[reveal] 打开失败：${error.message}`));
+  child.unref();
+  res.json({ ok: true, path: target });
 }));
 
 app.get("/api/projects/:id/export", wrap(async (req, res) => {

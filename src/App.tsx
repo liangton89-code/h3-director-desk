@@ -348,6 +348,20 @@ export default function App() {
               </span>
             )}
             {project && (
+              <button
+                className="btn ghost sm"
+                title="在资源管理器里打开这个项目的文件夹（素材、预览、成品都在里面）"
+                onClick={() => {
+                  void api
+                    .reveal(project.id)
+                    .then(() => toast("已在资源管理器里打开项目文件夹"))
+                    .catch(toastError);
+                }}
+              >
+                <IconFolder size={14} /> 打开文件夹
+              </button>
+            )}
+            {project && (
               <a className="btn ghost sm" href={`/api/projects/${project.id}/export`} title="打包导出整个项目（含素材与视频）">
                 <IconDownload size={14} /> 导出 zip
               </a>

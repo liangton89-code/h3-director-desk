@@ -31,6 +31,8 @@ export const api = {
   patchProject: (id: string, body: Partial<Pick<Project, "title" | "intro" | "aspect" | "workflows">>) =>
     request<{ project: Project }>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),
   deleteProject: (id: string) => request<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+  reveal: (pid: string, rel?: string) =>
+    request<{ ok: boolean; path: string }>(`/api/projects/${pid}/reveal`, { ...json({ rel }), method: "POST" }),
 
   addChapter: (pid: string, title?: string) => request<{ chapter: Chapter }>(`/api/projects/${pid}/chapters`, json({ title })),
   patchChapter: (pid: string, cid: string, body: { title?: string }) =>

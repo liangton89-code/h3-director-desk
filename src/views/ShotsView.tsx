@@ -4,7 +4,7 @@ import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
 import type { Aspect, Asset, Job, Project, Shot, ShotEditClip, ShotFields } from "../types";
 import type { Selection } from "../App";
-import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm, IconLayers } from "../icons";
+import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFilm, IconLayers, IconFolder } from "../icons";
 
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "4:3"];
 const SHOOT_FPS = 24;
@@ -940,6 +940,19 @@ function Stage({
           title="把这条片子拉到 RelayVSR 做成 2 倍分辨率（检查完再交付）"
         >
           <IconSpark size={13} /> {upscaleJob ? "超分中…" : "2× 超分"}
+        </button>
+        <button
+          className="btn ghost"
+          onClick={() => {
+            const target = shot.final?.rel || shot.upscale?.rel || shot.preview?.rel || "";
+            void api
+              .reveal(project.id, target ? target.split("/").slice(0, -1).join("/") : "")
+              .then(() => toast("已打开这一镜的文件夹"))
+              .catch(toastError);
+          }}
+          title="在资源管理器里打开这一镜的文件夹（预览、成品、尾帧、机位截图都在里面）"
+        >
+          <IconFolder size={13} /> 文件夹
         </button>
         <div className="spacer" />
         {shot.background && <span className="meta-chip mono">背景板 {shot.background.at.toFixed(1)}s</span>}
