@@ -47,6 +47,21 @@ export function probeSize(videoAbs) {
   });
 }
 
+/** 这条媒体有没有音轨 */
+export function probeHasAudio(absPath) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      FFPROBE,
+      ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", absPath],
+      { windowsHide: true }
+    );
+    let out = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.on("error", () => resolve(false));
+    child.on("close", () => resolve(String(out).trim().length > 0));
+  });
+}
+
 /** 读音频/视频的时长（秒）；读不到返回 0 */
 export function probeDuration(absPath) {
   return new Promise((resolve) => {

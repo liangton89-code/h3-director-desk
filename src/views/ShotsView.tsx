@@ -437,6 +437,8 @@ function Stage({
   const [busy, setBusy] = useState(false);
   const [bgBusy, setBgBusy] = useState(false);
   const [upBusy, setUpBusy] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const editClips = shot.edit?.clips || [];
   const videoRef = useRef<HTMLVideoElement | null>(null);
   /** 帧数用防抖落盘（不再靠 onBlur，焦点没丢也能存下来） */
   const lengthTimer = useRef<number>(0);
@@ -684,6 +686,21 @@ function Stage({
                     <div className="spacer" />
                     <button
                       className="btn ghost sm"
+                      title="把这一整版加进剪辑台"
+                      onClick={() => {
+                        const seconds = v.length ? v.length / 24 : 5;
+                        const next = [...(shot.edit?.clips || []), { src: v.rel, from: 0, to: Math.round(seconds * 100) / 100 }];
+                        void api
+                          .saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 })
+                          .then(onRefresh)
+                          .then(() => toast("已加进剪辑台"))
+                          .catch(toastError);
+                      }}
+                    >
+                      加进剪辑台
+                    </button>
+                    <button
+                      className="btn ghost sm"
                       title="删掉这一版（文件一起删）"
                       onClick={() => void deleteVersion(v.jobId || "")}
                     >
@@ -707,6 +724,129 @@ function Stage({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {editClips.length > 0 && (
+          <div className="edit-strip">
+            <div className="edit-head">
+              <span className="label">剪辑台</span>
+              <span className="mono">{editClips.length} 段 · {editClips.reduce((sum, c) => sum + Math.max(0, c.to - c.from), 0).toFixed(1)}s</span>
+              <div className="spacer" />
+              <span className="label">转场</span>
+              <input
+                className="inp num"
+                type="number"
+                min={0}
+                max={1}
+                step={0.1}
+                value={shot.edit?.fade || 0}
+                title="相邻两段之间的交叉淡化秒数，0 = 硬切"
+                onChange={(e) => {
+                  const fade = Math.min(1, Math.max(0, Number(e.target.value) || 0));
+                  void api.saveEdit(project.id, shot.id, { clips: editClips, fade }).then(onRefresh).catch(toastError);
+                }}
+              />
+              <span className="label">s</span>
+              <button
+                className="btn sm"
+                disabled={editBusy}
+                title="按剪辑台顺序拼成一条，作为新的一版"
+                onClick={async () => {
+                  setEditBusy(true);
+                  try {
+                    const done = await api.renderEdit(project.id, shot.id, { fade: shot.edit?.fade || 0 });
+                    toast(`拼好了：${done.info.seconds.toFixed(1)}s`);
+                    await onRefresh();
+                  } catch (error) {
+                    toastError(error);
+                  } finally {
+                    setEditBusy(false);
+                  }
+                }}
+              >
+                {editBusy ? "渲染中…" : "拼成一条"}
+              </button>
+              <button
+                className="btn ghost sm"
+                title="清空剪辑台"
+                onClick={() => void api.saveEdit(project.id, shot.id, { clips: [], fade: 0 }).then(onRefresh).catch(toastError)}
+              >
+                清空
+              </button>
+            </div>
+            {editClips.map((clip, index) => (
+              <div className="edit-row" key={`${clip.src}-${index}`}>
+                <span className="mono">{String(index + 1).padStart(2, "0")}</span>
+                <span className="src" title={clip.src}>
+                  {clip.src === shot.preview?.rel ? "当前版" : clip.src.split("/").pop()}
+                </span>
+                <input
+                  className="inp num"
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={clip.from}
+                  title="从第几秒开始"
+                  onChange={(e) => {
+                    const next = editClips.map((item, i) =>
+                      i === index ? { ...item, from: Math.max(0, Number(e.target.value) || 0) } : item
+                    );
+                    void api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).catch(toastError);
+                  }}
+                />
+                <span className="label">–</span>
+                <input
+                  className="inp num"
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={clip.to}
+                  title="到第几秒结束"
+                  onChange={(e) => {
+                    const next = editClips.map((item, i) =>
+                      i === index ? { ...item, to: Math.max(0.2, Number(e.target.value) || 0.2) } : item
+                    );
+                    void api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).catch(toastError);
+                  }}
+                />
+                <span className="label">s · {Math.max(0, clip.to - clip.from).toFixed(1)}s</span>
+                <button
+                  className="btn ghost sm"
+                  disabled={index === 0}
+                  title="往前挪"
+                  onClick={() => {
+                    const next = [...editClips];
+                    [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                    void api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).catch(toastError);
+                  }}
+                >
+                  ↑
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={index === editClips.length - 1}
+                  title="往后挪"
+                  onClick={() => {
+                    const next = [...editClips];
+                    [next[index + 1], next[index]] = [next[index], next[index + 1]];
+                    void api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).catch(toastError);
+                  }}
+                >
+                  ↓
+                </button>
+                <button
+                  className="btn ghost sm"
+                  title="从剪辑台删掉这一段"
+                  onClick={() => {
+                    const next = editClips.filter((_, i) => i !== index);
+                    void api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).catch(toastError);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
           </div>
         )}
 

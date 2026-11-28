@@ -124,6 +124,19 @@ export interface ShotSegment {
   at: string | null;
 }
 
+export interface ShotEditClip {
+  src: string;
+  from: number;
+  to: number;
+}
+
+export interface ShotEdit {
+  clips: ShotEditClip[];
+  fade: number;
+  result?: MediaRef | null;
+  at?: string | null;
+}
+
 export interface Shot {
   id: string;
   no: number;
@@ -155,6 +168,8 @@ export interface Shot {
   upscale?: MediaRef | null;
   /** 分段：只重抽不满意的某几秒，抽完可以拼回整镜 */
   segments?: ShotSegment[];
+  /** 剪辑台：从多版里各取一段拼起来 */
+  edit?: ShotEdit | null;
   createdAt: string;
   updatedAt: string;
 }

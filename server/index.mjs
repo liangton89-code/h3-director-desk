@@ -14,6 +14,7 @@ import * as pictures from "./pictures.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
+import { renderEdit } from "./edit.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
 
@@ -1337,6 +1338,92 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/replace", wrap(async (req
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }));
+
+/** 剪辑台：保存片段列表（裁切区间 + 顺序） */
+app.put("/api/projects/:id/shots/:sid/edit", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const clips = Array.isArray(req.body?.clips) ? req.body.clips.slice(0, 24) : [];
+  const allowed = editSources(shot, project);
+  const clean = [];
+  for (const clip of clips) {
+    const src = String(clip?.src || "");
+    if (!allowed.has(src)) throw store.httpError(400, `不认识的源片段：${src}`);
+    const from = Math.max(0, Number(clip?.from) || 0);
+    const to = Math.max(from + 0.2, Number(clip?.to) || from + 1);
+    clean.push({ src, from: Math.round(from * 100) / 100, to: Math.round(to * 100) / 100 });
+  }
+  shot.edit = {
+    clips: clean,
+    fade: Math.min(1, Math.max(0, Number(req.body?.fade) || 0)),
+    result: shot.edit?.result || null,
+    at: shot.edit?.at || null
+  };
+  shot.updatedAt = new Date().toISOString();
+  const saved = await store.saveProject(project);
+  res.json({ ok: true, shot: store.findShot(saved, shot.id)?.shot || shot });
+}));
+
+/** 剪辑台：渲染成一条新片子，进版本列表 */
+app.post("/api/projects/:id/shots/:sid/edit/render", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const edit = shot.edit || { clips: [], fade: 0 };
+  if (!edit.clips?.length) throw store.httpError(400, "剪辑台是空的，先点视频下面的「加进剪辑台」");
+
+  const dir = store.shotDir(project.id, shot.id);
+  const tmpDir = path.join(dir, `_edit_${Date.now().toString(36)}`);
+  const outAbs = path.join(dir, `edited-${Date.now().toString(36)}.mp4`);
+  let info;
+  try {
+    info = await renderEdit({
+      clips: edit.clips,
+      fade: Number(req.body?.fade ?? edit.fade ?? 0),
+      resolve: (rel) => store.mediaAbsPath(project.id, rel),
+      dir: tmpDir,
+      outAbs
+    });
+  } catch (error) {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    throw store.httpError(500, `渲染失败：${error.message || error}`);
+  }
+
+  const record = {
+    jobId: `edited-${Date.now().toString(36)}`,
+    rel: path.relative(store.projectDir(project.id), outAbs).split(path.sep).join("/"),
+    file: path.basename(outAbs),
+    workflowKey: "edit-render",
+    at: new Date().toISOString(),
+    bytes: fs.statSync(outAbs).size,
+    length: Math.round(info.seconds * (project.fps || 24)),
+    width: info.width,
+    height: info.height
+  };
+  shot.edit = { ...edit, fade: info.fade, result: record, at: record.at };
+  shot.preview = record;
+  shot.previews = [record, ...(Array.isArray(shot.previews) ? shot.previews : [])].slice(0, 12);
+  shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot, preview: record, url: store.toMediaUrl(project.id, outAbs), info });
+}));
+
+/** 这个镜头可以当剪辑源的所有相对路径 */
+function editSources(shot, project) {
+  const set = new Set();
+  const push = (item) => {
+    if (item?.rel) set.add(item.rel);
+  };
+  push(shot.preview);
+  push(shot.final);
+  push(shot.upscale);
+  for (const item of shot.previews || []) push(item);
+  for (const segment of shot.segments || []) push(segment.media);
+  return set;
+}
 
 /** 按顺序把各段拼成整镜 */
 app.post("/api/projects/:id/shots/:sid/segments/concat", wrap(async (req, res) => {
