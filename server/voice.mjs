@@ -1,4 +1,5 @@
 // 音色：资产上单独存一段描述 + 四个档位；试音（SparkTTS）与出片配音（H3 的 voice_state）共用同一份。
+import { matchScore } from "./pictures.mjs";
 import * as workflows from "./workflows.mjs";
 
 export const VOICE_AGE_TO_TTS = {
@@ -47,6 +48,92 @@ export function buildVoiceState(project) {
     });
   }
   return roles.length ? { version: 1, roles } : null;
+}
+
+/** 从音色描述里猜性别，猜不到给 female */
+function guessGender(desc, fallback) {
+  const text = String(desc || "");
+  if (/男/.test(text)) return "male";
+  if (/女/.test(text)) return "female";
+  return fallback || "female";
+}
+
+/**
+ * 按提示词里的 <Audio N> 引用生成 voice_state：
+ * 席位（seat）就是提示词里的 <Audio N>，所以「<Audio 2>=老阎」一定落在第 2 个音色上；
+ * picture_index 指向同一个角色在参考图清单里的 <Picture M>，让模型知道这副声音属于画里哪个人。
+ * 提示词里没写 <Audio> 时退回按资产表全量生成。
+ */
+export function buildVoiceStateForPrompt(project, promptText) {
+  const text = String(promptText || "");
+  const assets = [...(project.assets || [])].filter((a) => a.type === "character");
+
+  const nameByNo = new Map();
+  for (const hit of text.matchAll(/<Audio\s*(\d+)>\s*(?:=|＝|是|:)\s*([^\s，,。；;、<>]{1,20})/g)) {
+    const no = Number(hit[1]);
+    if (no && !nameByNo.has(no)) nameByNo.set(no, hit[2]);
+  }
+  if (!nameByNo.size) return buildVoiceState(project);
+
+  // 「<Audio 2> 是 … 的音色参考，男、低沉厚实」/「<Audio 2> is the voice reference of <Subject 2>: male, low…」
+  // 只看以 <Audio N> 开头的行，避免把「参考图清单」那一行误食
+  const descByNo = new Map();
+  for (const line of text.split("\n")) {
+    const hit = /^\s*<Audio\s*(\d+)>/.exec(line);
+    if (!hit) continue;
+    const tail = line.slice(hit[0].length).split(/[：:]/).pop().trim();
+    if (tail && !/<Subject|<Picture/.test(tail)) descByNo.set(Number(hit[1]), tail);
+  }
+
+  // <Picture M>=文件名 → 角色名 → 图号
+  const pictureByName = new Map();
+  for (const hit of text.matchAll(/<Picture\s*(\d+)>\s*=\s*([^\s；;，,、。<]+)/g)) {
+    const no = Number(hit[1]);
+    const file = hit[2];
+    let best = null;
+    let bestScore = 0;
+    for (const asset of assets) {
+      const score = matchScore(file, asset.name);
+      if (score > bestScore) {
+        best = asset;
+        bestScore = score;
+      }
+    }
+    if (best && bestScore >= 50 && !pictureByName.has(best.name)) pictureByName.set(best.name, no);
+  }
+
+  const roles = [];
+  for (const no of [...nameByNo.keys()].sort((a, b) => a - b)) {
+    const wanted = nameByNo.get(no);
+    const asset =
+      assets.find((a) => a.name === wanted) ||
+      assets.find((a) => a.name.includes(wanted) || wanted.includes(a.name)) ||
+      null;
+    const voice = asset?.voice || {};
+    const reference = String(voice.referenceFile || "").trim();
+    const assetDesc = String(asset?.desc || "").match(/音色[：:]\s*([^\n]+)/)?.[1]?.trim() || "";
+    const desc = String(voice.desc || assetDesc || descByNo.get(no) || "").trim();
+    if (!desc && !reference) continue;
+    const name = asset?.name || wanted;
+    roles.push({
+      id: asset?.id || name,
+      name,
+      description: desc,
+      language: "Chinese",
+      age: voice.age || "adult",
+      gender: voice.gender || guessGender(desc),
+      pitch: voice.pitch || "medium",
+      pace: voice.pace || "natural",
+      seat: no,
+      mode: reference ? "reference" : "described",
+      reference,
+      reference_start: 0,
+      reference_duration: 8,
+      rights_confirmed: Boolean(reference),
+      picture_index: pictureByName.get(name) || 0
+    });
+  }
+  return roles.length ? { version: 1, roles } : buildVoiceState(project);
 }
 
 /** 工作流里若有 voice_state 输入，就把角色音色表写进去（pi-H3 四步没有这个节点，自动跳过）。 */

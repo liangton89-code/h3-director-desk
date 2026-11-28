@@ -12,7 +12,7 @@ import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
 import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
-import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, voiceStateExtra } from "./voice.mjs";
+import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
 
@@ -730,10 +730,10 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const frame = tail || (await firstFrameBuffer(project, found.shot));
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
-  const voiceCast = buildVoiceState(project);
   const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
+  const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -771,10 +771,10 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const frame = tail || frame2;
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
-  const voiceCast = buildVoiceState(project);
   const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
+  const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -806,7 +806,6 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
   const workflowKey = req.body?.workflowKey || project.workflows?.preview || "pi-h3-dwd-4step";
   const onlyMissing = req.body?.onlyMissing !== false;
   const queued = [];
-  const voiceCast = buildVoiceState(project);
   for (const shot of chapter.shots) {
     if (onlyMissing && shot.preview?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
@@ -817,6 +816,7 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
     const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
+  const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
     queued.push(await jobs.enqueue({
       project,
       chapter,
@@ -847,7 +847,6 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
   if (!workflowKey) throw store.httpError(400, "还没选生产工作流");
   const queued = [];
   const voiceExtra = await voiceStateExtra(workflowKey, project);
-  const voiceCast = buildVoiceState(project);
   for (const shot of chapter.shots) {
     if (req.body?.onlyMissing && shot.final?.rel) continue;
     const aspect = shot.aspect || project.aspect || "9:16";
@@ -858,6 +857,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
     const refs = await prepareRefs(project, promptText);
   const refImages = refs.images;
   const promptWithRefs = refs.text;
+  const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
     queued.push(await jobs.enqueue({
       project,
       chapter,
