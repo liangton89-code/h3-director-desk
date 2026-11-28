@@ -1,11 +1,26 @@
-// 临时诊断脚本：用 CDP 抓浏览器控制台报错（排查黑屏）
+// 开发用探针：用 CDP 起一个 headless Chrome，抓控制台报错 / 点界面 / 截图
+// 用法：node scripts/dev-probe.mjs "http://127.0.0.1:8787/"
+// 环境变量：CHROME（浏览器路径）、PROBE_CLICK / PROBE_CLICK_FILE（要点的表达式）、PROBE_SHOT（截图路径）、PROBE_SIZE（窗口尺寸）
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const CHROME = "C:\\Users\\Administrator\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+const CHROME = process.env.CHROME
+  || [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    path.join(os.homedir(), "AppData", "Local", "Google", "Chrome", "Application", "chrome.exe"),
+    "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  ].find((p) => fs.existsSync(p));
+if (!CHROME) {
+  console.error("找不到 Chrome，请用环境变量 CHROME 指定浏览器可执行文件路径");
+  process.exit(1);
+}
 const PORT = 9333;
 const URL = process.argv[2] || "http://127.0.0.1:8787/";
-const profile = "D:\\director\\.smoke4\\cdp";
+const profile = path.join(os.tmpdir(), "h3desk-cdp");
 fs.rmSync(profile, { recursive: true, force: true });
 
 const child = spawn(CHROME, [
