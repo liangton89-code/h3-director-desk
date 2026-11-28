@@ -363,8 +363,22 @@ function AssetInspector({
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
   const [stateJson, setStateJson] = useState("");
+  const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
+  const [sheet, setSheet] = useState<{ views: string[]; prompt: string; descUsed: boolean } | null>(null);
+  const [showSheet, setShowSheet] = useState(false);
   const [label, setLabel] = useState("造型室出图");
   const [genBusy, setGenBusy] = useState(false);
+
+  // 造型提示词永远由「这个角色自己的介绍」现拼，不再沿用工作流里内置的别的人物词
+  useEffect(() => {
+    if (!asset.id) return;
+    let alive = true;
+    void api
+      .getSheet(project.id, asset.id, sheetViews)
+      .then((d) => { if (alive) setSheet({ views: d.views, prompt: d.prompt, descUsed: d.descUsed }); })
+      .catch(() => { if (alive) setSheet(null); });
+    return () => { alive = false; };
+  }, [asset.id, asset.desc, sheetViews, project.id]);
 
   useEffect(() => {
     setName(asset.name);
@@ -377,17 +391,10 @@ function AssetInspector({
     void api.listWorkflows().then((d) => setWorkflows(d.workflows)).catch(() => {});
   }, []);
 
+  // 换资产时把手填的 state_json 清掉，回到「自动按角色介绍生成」
   useEffect(() => {
-    if (!wfKey) return;
-    void api
-      .getWorkflow(wfKey)
-      .then((d) => {
-        const sheet = d.workflow.sheet || {};
-        const first = Object.values(sheet)[0];
-        if (first) setStateJson((prev) => prev || first);
-      })
-      .catch(() => {});
-  }, [wfKey]);
+    setStateJson("");
+  }, [asset.id]);
 
   const activeJob = jobs.find(
     (j) => j.assetId === asset.id && j.kind !== "sound" && (j.status === "running" || j.status === "queued")
@@ -414,6 +421,7 @@ function AssetInspector({
       form.append("workflowKey", wfKey);
       form.append("label", label);
       if (stateJson.trim()) form.append("stateJson", stateJson);
+      if (!stateJson.trim()) form.append("views", sheetViews);
       if (activeVariant) form.append("imageVariantId", activeVariant);
       await api.generatePortrait(project.id, asset.id, form);
       toast("已排进队列，出图后自动出现在变体里");
@@ -768,13 +776,48 @@ function AssetInspector({
           </div>
         </div>
         <div className="field">
-          <label>造型参数（state_json，可改手/服装/场景等）</label>
+          <label>出图张数</label>
+          <div className="row">
+            {([["four", "四视图（正/侧/背 + 正面特写）"], ["five", "五视图"], ["six", "六视图"]] as const).map(([key, text]) => (
+              <button
+                key={key}
+                className={"btn sm " + (sheetViews === key ? "primary" : "ghost")}
+                disabled={!!stateJson.trim()}
+                title={stateJson.trim() ? "已经手填了 state_json，以手填的为准" : ""}
+                onClick={() => setSheetViews(key)}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <label>造型提示词（用这个角色的一致性描述自动生成）</label>
+          <div style={{ fontSize: 11.5, color: sheet?.descUsed ? "var(--dim)" : "var(--accent)", lineHeight: 1.7 }}>
+            {sheet?.descUsed
+              ? `会把这个角色的介绍写进提示词：${asset.name} · ${(asset.desc || "").replace(/\s+/g, " ").slice(0, 46)}…`
+              : "这个角色还没写一致性描述，现在只能靠参考图——先在下面「一致性描述」里写两句，出图会准很多。"}
+          </div>
+          <div className="row">
+            <button className="btn ghost sm" onClick={() => setShowSheet((v) => !v)}>
+              {showSheet ? "收起提示词" : "看这次送的提示词"}
+            </button>
+            <span className="mono" style={{ fontSize: 10.5, color: "var(--faint)" }}>
+              {(sheet?.views || []).join(" / ")}
+            </span>
+          </div>
+          {showSheet && (
+            <textarea className="textarea mono" rows={8} style={{ fontSize: 11 }} readOnly value={sheet?.prompt || ""} />
+          )}
+        </div>
+        <div className="field">
+          <label>高级：手填 state_json（留空 = 自动生成）</label>
           <textarea
             className="textarea mono"
-            rows={7}
+            rows={4}
             style={{ fontSize: 11 }}
             value={stateJson}
-            placeholder="选中六视图工作流会自动带出模板"
+            placeholder="留空就行。需要精细控制手部/服装/鞋履时再填。"
             onChange={(e) => setStateJson(e.target.value)}
           />
         </div>

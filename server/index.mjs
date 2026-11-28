@@ -12,6 +12,7 @@ import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
+import * as portrait from "./portrait.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
@@ -434,11 +435,23 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
 
   const extra = {};
   const uploadName = buffer ? await comfy.uploadImage(buffer, fileName) : "";
+  // 造型参数：没手填就用「本角色自己的介绍」现拼一套（不再沿用工作流里内置的别的人物提示词）
+  const wantedViews = req.body?.views || asset.views || "four";
+  const stateJson = req.body?.stateJson
+    || portrait.buildSheetState({
+      views: wantedViews,
+      name: asset.name,
+      desc: asset.desc || asset.anchor || "",
+      style: req.body?.style,
+    });
   for (const [nodeId, node] of Object.entries(api)) {
     const type = String(node?.class_type || "");
     if (uploadName && /LoadImage/i.test(type)) extra[nodeId] = { image: uploadName };
-    if (req.body?.stateJson && /CharacterSheetDesigner|H3Image/i.test(type) && node.inputs?.state_json !== undefined) {
-      extra[nodeId] = { ...(extra[nodeId] || {}), state_json: req.body.stateJson };
+    if (node.inputs?.state_json !== undefined) {
+      extra[nodeId] = { ...(extra[nodeId] || {}), state_json: stateJson };
+    }
+    if (req.body?.style && node.inputs?.style !== undefined) {
+      extra[nodeId] = { ...(extra[nodeId] || {}), style: String(req.body.style) };
     }
   }
   if (req.body?.extra) Object.assign(extra, JSON.parse(req.body.extra));
@@ -452,11 +465,33 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
       prefix: `h3desk/${project.id}/${asset.id}/portrait`,
       variantLabel: req.body?.label || "造型室出图",
       prompt: req.body?.stateJson ? "" : String(req.body?.prompt || ""),
-      extra
+      extra,
+      views: wantedViews
     },
     label: `${asset.name} · 造型室`
   });
   res.json({ ok: true, job, map });
+}));
+
+/* 造型室：看一眼这次会送进去的提示词（不跑任务） */
+app.get("/api/projects/:id/assets/:aid/sheet", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const views = String(req.query.views || asset.views || "four");
+  const stateJson = portrait.buildSheetState({
+    views,
+    name: asset.name,
+    desc: asset.desc || asset.anchor || "",
+  });
+  const state = JSON.parse(stateJson);
+  res.json({
+    ok: true,
+    views: state.views,
+    prompt: state.view_prompts[state.views[0]] || "",
+    stateJson,
+    descUsed: Boolean(String(asset.desc || asset.anchor || "").trim()),
+  });
 }));
 
 /* 试音：按角色的音色描述合成一句样音，存进该资产的声音素材库 */

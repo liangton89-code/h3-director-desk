@@ -62,6 +62,8 @@ export const api = {
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}`, { method: "DELETE" }),
   generatePortrait: (pid: string, aid: string, form: FormData) =>
     request<{ job: Job }>(`/api/projects/${pid}/assets/${aid}/generate`, { method: "POST", body: form }),
+  getSheet: (pid: string, aid: string, views: string) =>
+    request<{ views: string[]; prompt: string; descUsed: boolean }>(`/api/projects/${pid}/assets/${aid}/sheet?views=${encodeURIComponent(views)}`),
   generateSound: (
     pid: string,
     aid: string,
