@@ -439,6 +439,12 @@ function Stage({
   const [upBusy, setUpBusy] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const editClips = shot.edit?.clips || [];
+  /** 某个版本的总时长（秒），用来限制裁切范围 */
+  const sourceSeconds = (src: string) => {
+    const pool = [shot.preview, shot.final, shot.upscale, ...(shot.previews || []), ...(shot.segments || []).map((item) => item.media)];
+    const hit = pool.find((item) => item?.rel === src);
+    return hit?.length ? hit.length / 24 : 0;
+  };
   const videoRef = useRef<HTMLVideoElement | null>(null);
   /** 帧数用防抖落盘（不再靠 onBlur，焦点没丢也能存下来） */
   const lengthTimer = useRef<number>(0);
@@ -688,6 +694,10 @@ function Stage({
                       className="btn ghost sm"
                       title="把这一整版加进剪辑台"
                       onClick={() => {
+                        if ((shot.edit?.clips || []).some((clip) => clip.src === v.rel)) {
+                          toast("这一版已经在剪辑台里了");
+                          return;
+                        }
                         const seconds = v.length ? v.length / 24 : 5;
                         const next = [...(shot.edit?.clips || []), { src: v.rel, from: 0, to: Math.round(seconds * 100) / 100 }];
                         void api
@@ -733,6 +743,7 @@ function Stage({
               project={project}
               shot={shot}
               clips={editClips}
+              sourceSeconds={sourceSeconds}
               save={(next) => api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).then(() => undefined)}
               onSeek={(src, at) => {
                 const el = videoRef.current;
@@ -1182,13 +1193,15 @@ function ClipTimeline({
   shot,
   clips,
   save,
-  onSeek
+  onSeek,
+  sourceSeconds
 }: {
   project: Project;
   shot: Shot;
   clips: ShotEditClip[];
   save: (clips: ShotEditClip[]) => Promise<void>;
   onSeek: (src: string, at: number) => void;
+  sourceSeconds: (src: string) => number;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -1222,11 +1235,13 @@ function ClipTimeline({
       const dx = (event.clientX - drag.startX) * secondsPerPx;
       if (Math.abs(event.clientX - drag.startX) > 3) setDrag((prev) => (prev ? { ...prev, moved: true } : prev));
       if (drag.edge) {
+        const limit = sourceSeconds(clips[drag.index]?.src || "");
         setLive(
           clips.map((clip, index) => {
             if (index !== drag.index) return clip;
+            const max = limit > 0 ? limit : 600;
             if (drag.edge === "left") return { ...clip, from: Math.max(0, Math.min(clip.to - 0.2, drag.from + dx)) };
-            return { ...clip, to: Math.max(clip.from + 0.2, drag.to + dx) };
+            return { ...clip, to: Math.min(max, Math.max(clip.from + 0.2, drag.to + dx)) };
           })
         );
       } else {
@@ -1262,7 +1277,7 @@ function ClipTimeline({
     <div className="tl">
       <div className="tl-ruler">
         <span className="mono">0s</span>
-        <span className="mono">{total.toFixed(1)}s</span>
+        <span className="mono">拼出来共 {total.toFixed(1)}s</span>
       </div>
       <div className="tl-track" ref={trackRef}>
         {live.map((clip, index) => {
@@ -1283,6 +1298,9 @@ function ClipTimeline({
               {near ? <img src={near} alt="" draggable={false} /> : <div className="tl-blank" />}
               <span className="tl-n">{index + 1}</span>
               <span className="tl-dur mono">{dur.toFixed(1)}s</span>
+              {sourceSeconds(clip.src) > 0 ? (
+                <span className="tl-src mono">源 {sourceSeconds(clip.src).toFixed(1)}s · {clip.from.toFixed(1)}→</span>
+              ) : null}
               <div
                 className="tl-handle left"
                 title="拖这里改起点"
