@@ -1042,6 +1042,9 @@ function ShotInspector({  project,
 
   const segments = shot.segments || [];
   const segTotal = segments.reduce((sum, seg) => sum + (Number(seg.seconds) || 0), 0);
+  const [openSeg, setOpenSeg] = useState<string | null>(null);
+  const [segPromptDraft, setSegPromptDraft] = useState<Record<string, string>>({});
+  const segTimer = useRef<number>(0);
 
   /** 停手 600ms 才落盘 */
   const later = (fn: () => Promise<unknown>) => {
@@ -1559,6 +1562,21 @@ function ShotInspector({  project,
           <div className="spacer" />
           <span className="label">{segments.length} 段 · 共 {segTotal.toFixed(1)}s</span>
           <button
+            className="btn tiny"
+            title="按提示词里 detailed_description 的 [Shot N]（…，起-止秒）自动切段"
+            onClick={async () => {
+              try {
+                await api.splitSegments(project.id, shot.id, { force: true });
+                toast("按提示词切好了，每段自带自己那条 [Shot N]");
+                await onRefresh();
+              } catch (error) {
+                toastError(error);
+              }
+            }}
+          >
+            按提示词切段
+          </button>
+          <button
             className="btn tiny ghost"
             disabled={segments.length >= 12}
             onClick={async () => {
@@ -1581,7 +1599,8 @@ function ShotInspector({  project,
               const busy = jobs.some((j) => j.status === "running" && j.segmentId === seg.id) ||
                 jobs.some((j) => j.status === "queued" && j.segmentId === seg.id);
               return (
-                <div className="seg-row" key={seg.id}>
+                <div className="seg-block" key={seg.id}>
+                <div className="seg-row">
                   <span className="mono">{String(index + 1).padStart(2, "0")}</span>
                   <input
                     className="inp num"
@@ -1627,6 +1646,13 @@ function ShotInspector({  project,
                     {busy ? "抽卡中…" : seg.media?.rel ? "重抽" : "抽这段"}
                   </button>
                   <button
+                    className={`btn tiny ghost${openSeg === seg.id ? " on" : ""}`}
+                    onClick={() => setOpenSeg(openSeg === seg.id ? null : seg.id)}
+                    title={seg.prompt ? "这一段有自己的提示词" : "这一段用整镜的提示词"}
+                  >
+                    {seg.prompt ? "改词·有" : "改词"}
+                  </button>
+                  <button
                     className="btn tiny ghost"
                     onClick={async () => {
                       try {
@@ -1639,6 +1665,22 @@ function ShotInspector({  project,
                   >
                     ×
                   </button>
+                </div>
+                {openSeg === seg.id ? (
+                  <textarea
+                    className="prompt-area seg-prompt"
+                    value={segPromptDraft[seg.id] ?? seg.prompt ?? ""}
+                    placeholder="留空 = 用整镜的提示词；写东西 = 这一段单独用这段提示词"
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setSegPromptDraft((prev) => ({ ...prev, [seg.id]: value }));
+                      window.clearTimeout(segTimer.current);
+                      segTimer.current = window.setTimeout(() => {
+                        void api.patchSegment(project.id, shot.id, seg.id, { prompt: value }).then(onRefresh).catch(toastError);
+                      }, 600);
+                    }}
+                  />
+                ) : null}
                 </div>
               );
             })}

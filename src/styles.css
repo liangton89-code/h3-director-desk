@@ -1984,3 +1984,21 @@ h4 {
 .seg-row .btn.tiny {
   margin-left: auto;
 }
+
+/* 分镜台：分段的段内提示词 */
+.seg-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.seg-prompt {
+  height: auto;
+  min-height: 96px;
+  max-height: 40vh;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.seg-row .btn.tiny.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}

@@ -13,6 +13,7 @@ import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
+import { splitByShots } from "./segments.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
 
@@ -1100,6 +1101,32 @@ app.delete("/api/projects/:id/shots/:sid/segments/:segId", wrap(async (req, res)
   found.shot.updatedAt = new Date().toISOString();
   await store.saveProject(project);
   res.json({ ok: true, shot: found.shot });
+}));
+
+/** 按提示词里的 [Shot N] 时间码自动切段（每段单独一条完整参考模式提示词） */
+app.post("/api/projects/:id/shots/:sid/segments/split", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const existing = segmentsOf(shot);
+  if (existing.length && req.body?.force !== true) {
+    throw store.httpError(409, "这个镜头已经有分段了，要按提示词重切就先删掉现有的（或带上 force）");
+  }
+  const plan = splitByShots(shot.prompt || shot.promptEn || "");
+  if (!plan.segments.length) throw store.httpError(400, plan.reason || "切不出分段");
+  shot.segments = plan.segments.map((item) => ({
+    id: store.newId("seg"),
+    seconds: item.seconds,
+    seed: Math.floor(Math.random() * 2 ** 31),
+    prompt: item.prompt,
+    label: item.label,
+    media: null,
+    at: null
+  }));
+  shot.updatedAt = new Date().toISOString();
+  await store.saveProject(project);
+  res.json({ ok: true, shot, segments: shot.segments, total: plan.total });
 }));
 
 /** 分段出片：只跑这一段，用上一段的末帧当本段第一帧锚点，画面才接得上 */

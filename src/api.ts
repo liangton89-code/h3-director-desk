@@ -140,6 +140,11 @@ export const api = {
       `/api/projects/${pid}/shots/${sid}/segments/${segId}/preview`,
       json(body)
     ),
+  splitSegments: (pid: string, sid: string, body: { force?: boolean } = {}) =>
+    request<{ shot: Shot; segments: ShotSegment[]; total: number }>(
+      `/api/projects/${pid}/shots/${sid}/segments/split`,
+      json(body)
+    ),
   concatSegments: (pid: string, sid: string) =>
     request<{ shot: Shot; preview: MediaRef; url: string; segments: number }>(
       `/api/projects/${pid}/shots/${sid}/segments/concat`,
