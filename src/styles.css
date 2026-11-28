@@ -2157,3 +2157,50 @@ h4 {
   border-radius: 3px;
   padding: 0 3px;
 }
+
+/* 时间轴：播放头与定位条 */
+.tl-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.tl-time {
+  font-size: 11px;
+  color: var(--dim);
+}
+.tl-scrub {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+  background: #0a0c10;
+  border: 1px solid var(--line-soft);
+  cursor: pointer;
+  overflow: hidden;
+}
+.tl-scrub i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, rgba(217, 161, 92, 0.28), rgba(217, 161, 92, 0.5));
+  pointer-events: none;
+}
+.tl-scrub b {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tl-track {
+  position: relative;
+}
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background: var(--accent);
+  box-shadow: 0 0 6px rgba(217, 161, 92, 0.8);
+  pointer-events: none;
+  z-index: 3;
+}

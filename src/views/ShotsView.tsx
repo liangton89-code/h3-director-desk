@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -744,6 +744,7 @@ function Stage({
               shot={shot}
               clips={editClips}
               sourceSeconds={sourceSeconds}
+              videoRef={videoRef}
               save={(next) => api.saveEdit(project.id, shot.id, { clips: next, fade: shot.edit?.fade || 0 }).then(onRefresh).then(() => undefined)}
               onSeek={(src, at) => {
                 const el = videoRef.current;
@@ -1194,7 +1195,8 @@ function ClipTimeline({
   clips,
   save,
   onSeek,
-  sourceSeconds
+  sourceSeconds,
+  videoRef
 }: {
   project: Project;
   shot: Shot;
@@ -1202,6 +1204,7 @@ function ClipTimeline({
   save: (clips: ShotEditClip[]) => Promise<void>;
   onSeek: (src: string, at: number) => void;
   sourceSeconds: (src: string) => number;
+  videoRef: RefObject<HTMLVideoElement | null>;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -1210,7 +1213,63 @@ function ClipTimeline({
   liveRef.current = live;
   const [drag, setDrag] = useState<{ index: number; edge: "left" | "right" | null; startX: number; from: number; to: number; moved: boolean } | null>(null);
   const [order, setOrder] = useState<number | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const total = clips.reduce((sum, clip) => sum + Math.max(0.1, clip.to - clip.from), 0) || 1;
+
+  /** 每段在“拼出来”的成品里从第几秒开始 */
+  const offsets = clips.reduce<number[]>((acc, clip, index) => {
+    acc.push(index === 0 ? 0 : acc[index - 1] + Math.max(0.1, clips[index - 1].to - clips[index - 1].from));
+    return acc;
+  }, []);
+  const clipAt = (pos: number) => {
+    for (let index = 0; index < clips.length; index += 1) {
+      const dur = Math.max(0.1, clips[index].to - clips[index].from);
+      if (pos < offsets[index] + dur || index === clips.length - 1) return { index, start: offsets[index], clip: clips[index] };
+    }
+    return null;
+  };
+  const playingIndex = useRef(0);
+
+  /** 从成品时间轴的第 pos 秒开始播 */
+  const playFrom = (pos: number) => {
+    const hit = clipAt(pos);
+    const el = videoRef.current;
+    if (!hit || !el) return;
+    playingIndex.current = hit.index;
+    const into = Math.max(0, pos - hit.start);
+    el.src = mediaUrl(project.id, hit.clip.src);
+    const go = () => {
+      el.currentTime = Math.min(hit.clip.to - 0.05, hit.clip.from + into);
+      void el.play().catch(() => setPlaying(false));
+      el.removeEventListener("loadedmetadata", go);
+    };
+    el.addEventListener("loadedmetadata", go);
+  };
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const onTime = () => {
+      if (!playing) return;
+      const index = playingIndex.current;
+      const clip = clips[index];
+      if (!clip) return setPlaying(false);
+      setPlayhead(offsets[index] + Math.max(0, Math.min(clip.to - clip.from, el.currentTime - clip.from)));
+      if (el.currentTime >= clip.to - 0.06) {
+        const next = index + 1;
+        if (next >= clips.length) {
+          setPlaying(false);
+          setPlayhead(total);
+          el.pause();
+          return;
+        }
+        playFrom(offsets[next]);
+      }
+    };
+    el.addEventListener("timeupdate", onTime);
+    return () => el.removeEventListener("timeupdate", onTime);
+  }, [playing, clips.map((clip) => `${clip.from}-${clip.to}`).join("|"), total]);
 
   useEffect(() => {
     setLive(clips);
@@ -1276,10 +1335,55 @@ function ClipTimeline({
   return (
     <div className="tl">
       <div className="tl-ruler">
-        <span className="mono">0s</span>
+        <div className="tl-controls">
+          <button
+            className="btn ghost sm"
+            title={playing ? "暂停" : "从播放头开始播拼出来的序列"}
+            onClick={() => {
+              if (playing) {
+                videoRef.current?.pause();
+                setPlaying(false);
+                return;
+              }
+              setPlaying(true);
+              playFrom(playhead >= total - 0.05 ? 0 : playhead);
+            }}
+          >
+            {playing ? "暂停" : "▶ 播放"}
+          </button>
+          <span className="mono tl-time">
+            {playhead.toFixed(1)} / {total.toFixed(1)}s
+          </span>
+        </div>
         <span className="mono">拼出来共 {total.toFixed(1)}s</span>
       </div>
+      <div
+        className="tl-scrub"
+        title="点或拖这里定位，再用左右边缘裁切"
+        onPointerDown={(event) => {
+          const bar = event.currentTarget;
+          const seek = (clientX: number) => {
+            const rect = bar.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+            const pos = Math.min(total - 0.05, ratio * total);
+            setPlayhead(pos);
+            if (playing) playFrom(pos);
+            else {
+              const hit = clipAt(pos);
+              if (hit) onSeek(hit.clip.src, hit.clip.from + (pos - hit.start));
+            }
+          };
+          seek(event.clientX);
+          const move = (moveEvent: PointerEvent) => seek(moveEvent.clientX);
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", () => window.removeEventListener("pointermove", move), { once: true });
+        }}
+      >
+        <i style={{ width: `${Math.min(100, (playhead / total) * 100)}%` }} />
+        <b style={{ left: `${Math.min(100, (playhead / total) * 100)}%` }} />
+      </div>
       <div className="tl-track" ref={trackRef}>
+        <div className="tl-playhead" style={{ left: `${Math.min(100, (playhead / total) * 100)}%` }} />
         {live.map((clip, index) => {
           const dur = Math.max(0.1, clip.to - clip.from);
           const key = `${clip.src}@${clip.from.toFixed(1)}`;
