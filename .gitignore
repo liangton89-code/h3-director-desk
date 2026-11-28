@@ -23,3 +23,6 @@ Thumbs.db
 *.png
 !public/**/*.png
 !director3d/public/**/*.png
+
+# 临时对比目录
+.cmp/
