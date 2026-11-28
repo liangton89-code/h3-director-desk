@@ -17,16 +17,31 @@ const VIEW_TEXT = {
   body_back: "One direct rear full-body neutral standing view. Include the complete head through feet or footwear. No face visible; do not turn the head.",
 };
 
+/**
+ * 大头四视图的取景：两张只有头部（正面大头照 / 背面），两张只有身体（正面 / 背面，头在画外）。
+ * 后两张刻意不用插件内置的 body_* 取景（那套要求「含完整头部到脚」），这里强制从颈部以下裁切。
+ */
+const HEAD_VIEW_TEXT = {
+  face_front:
+    "One clean front-facing head portrait: only the complete head from the crown to the base of the neck, filling the panel. No shoulders, no chest, no hands, no legs. Both eyes visible, sharp focus on the face.",
+  face_back:
+    "One clean direct rear head portrait: only the complete back of the head and hair from the crown to the base of the neck, filling the panel. No shoulders, no chest, no back. No face, no eyes, no ear; do not turn the head.",
+  body_front:
+    "One headless full-body front view in a neutral standing pose: the panel begins below the chin at the collarbone and ends at both feet or footwear. No head, no face, no hair anywhere in the panel.",
+  body_back:
+    "One headless full-body rear view in a neutral standing pose: the panel begins below the chin at the nape and ends at both feet or footwear. No head, no face, no hair anywhere in the panel; do not turn the torso.",
+};
+
 /** 常用的三种取景组合 */
 export const VIEW_PRESETS = {
-  four: ["face_front", "body_front", "body_left", "body_back"],
+  four: ["face_front", "face_back", "body_front", "body_back"],
   five: ["face_front", "face_left", "body_front", "body_left", "body_back"],
   six: ["face_front", "face_3q_left", "face_back", "body_front", "body_left", "body_back"],
 };
 
 const ANCHOR =
-  "Preserve the character from <Picture 1> as the prototype: keep the same face, age, facial bone structure, skin tone and texture, hairstyle, hair color, body type and the exact clothing, materials and color palette. " +
-  "Do not redesign, beautify, youthify, slimming, restyle, mirror or turn the person. <Picture 1> is the identity anchor, not a stray sketch.";
+  "Identity and appearance come only from <Picture 1>: keep that exact face, facial features and bone structure, age, skin tone and texture, hairstyle, hair color, body type and the exact clothing, materials and color palette shown there. " +
+  "Do not follow any written description of the person's face; do not redesign, beautify, youthify, slim, retouch, restyle, mirror or turn them, and never substitute another face.";
 
 const SHEET_RULES =
   "One character-sheet sheet: every panel shows the same person, same costume, same lighting and the same plain light-gray studio background. " +
@@ -34,32 +49,22 @@ const SHEET_RULES =
 
 /**
  * 拼 state_json。
- * @param {{ views?: "four"|"five"|"six"|string[], name?: string, desc?: string, style?: string, resolution?: string }} options
+ * @param {{ views?: "four"|"five"|"six"|string[], name?: string, style?: string, resolution?: string }} options
  */
 export function buildSheetState(options = {}) {
   const preset = typeof options.views === "string" ? options.views : "four";
   const views = Array.isArray(options.views) ? options.views : VIEW_PRESETS[preset] || VIEW_PRESETS.four;
   const name = String(options.name || "the character").trim();
-  const desc = String(options.desc || "").replace(/\s+/g, " ").trim();
-
-  // 人物介绍里「音色：…」「性格：…」是给配音/表演用的，画图用不上，去掉免得干扰
-  const visualDesc = desc
-    .replace(/音色\s*[：:][^。]*。?/g, "")
-    .replace(/性格\s*[：:][^。]*。?/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[。，,；;、\s]+$/, "");
-
-  const identity = visualDesc
-    ? `Picture 1 is ${name}: ${visualDesc}`
-    : `Picture 1 is ${name}; keep the exact appearance shown in Picture 1.`;
+  // 不再把角色介绍里的人物文字描述塞进提示词：那些文字会让模型照着它重画一张脸，
+  // 与参考图对不上就是「人像变化大」的根因。身份一律只认 <Picture 1>。
+  const identity = `Picture 1 is ${name}, the person whose sheet this is.`;
+  const headless = !Array.isArray(options.views) && preset === "four";
+  const texts = headless ? HEAD_VIEW_TEXT : VIEW_TEXT;
 
   const viewPrompts = {};
   for (const view of views) {
-    const frame = VIEW_TEXT[view] || "";
-    // 人物介绍里可能自带「拍法/光线」这类单图取景说明，画设定图时以这里的取景为准
-    const override = "If the description above carries any single-shot camera or lighting notes, ignore them; the framing below wins.";
-    viewPrompts[view] = `${ANCHOR} ${identity}. ${override} ${frame} ${SHEET_RULES}`.replace(/\s+/g, " ").trim();
+    const frame = texts[view] || "";
+    viewPrompts[view] = `${ANCHOR} ${identity} ${frame} ${SHEET_RULES}`.replace(/\s+/g, " ").trim();
   }
 
   return JSON.stringify({

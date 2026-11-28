@@ -368,7 +368,7 @@ function AssetInspector({
   const [stateJson, setStateJson] = useState("");
   const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
   const [cardSize, setCardSize] = useState({ width: 2048, height: 2880 });
-  const [sheet, setSheet] = useState<{ views: string[]; prompt: string; descUsed: boolean } | null>(null);
+  const [sheet, setSheet] = useState<{ views: string[]; prompt: string } | null>(null);
   const [showSheet, setShowSheet] = useState(false);
   const [label, setLabel] = useState("造型室出图");
   const [genBusy, setGenBusy] = useState(false);
@@ -379,7 +379,7 @@ function AssetInspector({
     let alive = true;
     void api
       .getSheet(project.id, asset.id, sheetViews)
-      .then((d) => { if (alive) setSheet({ views: d.views, prompt: d.prompt, descUsed: d.descUsed }); })
+      .then((d) => { if (alive) setSheet({ views: d.views, prompt: d.prompt }); })
       .catch(() => { if (alive) setSheet(null); });
     return () => { alive = false; };
   }, [asset.id, asset.desc, sheetViews, project.id]);
@@ -791,7 +791,7 @@ function AssetInspector({
         <div className="field">
           <label>出图张数</label>
           <div className="row">
-            {([["four", "四视图（正/侧/背 + 正面特写）"], ["five", "五视图"], ["six", "六视图"]] as const).map(([key, text]) => (
+            {([["four", "四视图（大头正/背 + 去头全身正/背）"], ["five", "五视图"], ["six", "六视图"]] as const).map(([key, text]) => (
               <button
                 key={key}
                 className={"btn sm " + (sheetViews === key ? "primary" : "ghost")}
@@ -805,11 +805,10 @@ function AssetInspector({
           </div>
         </div>
         <div className="field">
-          <label>造型提示词（用这个角色的一致性描述自动生成）</label>
-          <div style={{ fontSize: 11.5, color: sheet?.descUsed ? "var(--dim)" : "var(--accent)", lineHeight: 1.7 }}>
-            {sheet?.descUsed
-              ? `会把这个角色的介绍写进提示词：${asset.name} · ${(asset.desc || "").replace(/\s+/g, " ").slice(0, 46)}…`
-              : "这个角色还没写一致性描述，现在只能靠参考图——先在下面「一致性描述」里写两句，出图会准很多。"}
+          <label>造型提示词（样貌只认参考图）</label>
+          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
+            身份与样貌只认参考图（&lt;Picture 1&gt;）：角色介绍不再写进提示词，免得模型照着文字重画一张脸。
+            四视图取景：头部正面大头照 / 头部背面 / 去头全身正面 / 去头全身背面。
           </div>
           <div className="row">
             <button className="btn ghost sm" onClick={() => setShowSheet((v) => !v)}>

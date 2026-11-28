@@ -79,7 +79,13 @@ app.post("/api/projects", wrap(async (req, res) => {
 }));
 
 app.get("/api/projects/:id", wrap(async (req, res) => {
-  res.json({ ok: true, project: await store.loadProject(req.params.id) });
+  const project = await store.loadProject(req.params.id);
+  // 文件被手动删掉的旧记录顺手丢掉，否则界面会漏掉/空白那些版本
+  let changed = await store.pruneMissingMedia(project).catch(() => false);
+  // 反过来：磁盘上有视频、记录里没有的，补一条，保证「生成过的片子都能看到」
+  if (await adoptOrphanVideos(project).catch(() => false)) changed = true;
+  if (changed) await store.saveProject(project);
+  res.json({ ok: true, project });
 }));
 
 app.patch("/api/projects/:id", wrap(async (req, res) => {
@@ -441,7 +447,6 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
     || portrait.buildSheetState({
       views: wantedViews,
       name: asset.name,
-      desc: asset.desc || asset.anchor || "",
       style: req.body?.style,
     });
   for (const [nodeId, node] of Object.entries(api)) {
@@ -496,7 +501,6 @@ app.get("/api/projects/:id/assets/:aid/sheet", wrap(async (req, res) => {
   const stateJson = portrait.buildSheetState({
     views,
     name: asset.name,
-    desc: asset.desc || asset.anchor || "",
   });
   const state = JSON.parse(stateJson);
   res.json({
@@ -504,7 +508,6 @@ app.get("/api/projects/:id/assets/:aid/sheet", wrap(async (req, res) => {
     views: state.views,
     prompt: state.view_prompts[state.views[0]] || "",
     stateJson,
-    descUsed: Boolean(String(asset.desc || asset.anchor || "").trim()),
   });
 }));
 
@@ -763,6 +766,62 @@ export function expandPrompt(project, text) {
 /* 音色相关的拼装逻辑在 server/voice.mjs */
 
 /** 本镜提示词里点名的参考图 → 资产图片（ref2va 那些槽要的东西），同时把图号重排成 1..K */
+/**
+ * 磁盘上有视频、但记录里没有的，补成一条记录（旧版本 / 手动塞进去的片子 / 记录丢过的情况）。
+ * 否则分镜台只显示「记录里有的那几版」，用户会觉得「生成过的视频没全显示出来」。
+ */
+async function adoptOrphanVideos(project) {
+  const fsp = await import("node:fs/promises");
+  const path = await import("node:path");
+  let changed = false;
+  for (const chapter of project.chapters || []) {
+    for (const shot of chapter.shots || []) {
+      const dir = store.shotDir(project.id, shot.id);
+      const files = (await fsp.readdir(dir).catch(() => [])).filter((f) => f.toLowerCase().endsWith(".mp4"));
+      if (!files.length) continue;
+      const known = new Set();
+      const remember = (rel) => rel && known.add(path.basename(rel));
+      remember(shot.preview?.rel);
+      remember(shot.final?.rel);
+      remember(shot.upscale?.rel);
+      remember(shot.edit?.result?.rel);
+      for (const ref of shot.previews || []) remember(ref.rel);
+      for (const seg of shot.segments || []) remember(seg.media?.rel);
+
+      for (const file of files.sort()) {
+        if (known.has(file)) continue;
+        const abs = path.join(dir, file);
+        const stat = await fsp.stat(abs).catch(() => null);
+        if (!stat) continue;
+        const rel = path.relative(store.projectDir(project.id), abs).split(path.sep).join("/");
+        const record = {
+          jobId: `adopt-${file.replace(/\.mp4$/i, "")}`,
+          rel,
+          file,
+          workflowKey: "adopted-from-disk",
+          at: stat.mtime.toISOString(),
+          bytes: stat.size,
+          length: Math.round((await probeDuration(abs).catch(() => 0)) * 24) || 0
+        };
+        if (/^upscale\.mp4$/i.test(file)) {
+          shot.upscale = shot.upscale || record;
+        } else if (/^final\.mp4$/i.test(file)) {
+          shot.final = shot.final || record;
+        } else if (/^seg-.*\.mp4$/i.test(file)) {
+          const segId = file.replace(/^seg-/, "").replace(/\.mp4$/i, "");
+          const seg = (shot.segments || []).find((s) => s.id === segId);
+          if (seg && !seg.media) seg.media = record;
+          else if (!seg) shot.previews = [...(shot.previews || []), record];
+        } else {
+          shot.previews = [...(shot.previews || []), record];
+        }
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 async function prepareRefs(project, promptText) {
   try {
     return await pictures.picturePlan(project, promptText);

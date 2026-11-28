@@ -116,6 +116,61 @@ export async function loadProject(id) {
   return project;
 }
 
+/**
+ * 丢掉「记录还在、文件已经没了」的媒体引用。
+ * 文件被手动删掉 / 被清理脚本带走时，界面会渲染出空播放器或漏掉整版，所以读项目时顺手自愈。
+ * 返回是否改动过（改动过就落盘）。
+ */
+export async function pruneMissingMedia(project) {
+  const exists = async (abs) => Boolean(abs) && (await fsp.access(abs).then(() => true).catch(() => false));
+  const root = projectDir(project.id);
+  const absOf = (rel) => (rel ? path.join(root, rel) : "");
+  let changed = false;
+
+  const keep = async (ref) => {
+    if (!ref || !ref.rel) return ref || null;
+    return (await exists(absOf(ref.rel))) ? ref : null;
+  };
+
+  for (const chapter of project.chapters || []) {
+    for (const shot of chapter.shots || []) {
+      for (const key of ["preview", "final", "upscale", "tail", "background"]) {
+        if (!shot[key]?.rel) continue;
+        const kept = await keep(shot[key]);
+        if (!kept) {
+          shot[key] = null;
+          changed = true;
+        }
+      }
+      if (Array.isArray(shot.previews) && shot.previews.length) {
+        const kept = [];
+        for (const ref of shot.previews) {
+          if (await keep(ref)) kept.push(ref);
+          else changed = true;
+        }
+        shot.previews = kept;
+        if (shot.previews.length && !shot.previews.some((ref) => ref.rel === shot.preview?.rel)) {
+          shot.preview = shot.previews[0];
+          changed = true;
+        }
+      }
+      if (Array.isArray(shot.segments)) {
+        for (const seg of shot.segments) {
+          if (seg.media?.rel && !(await exists(absOf(seg.media.rel)))) {
+            seg.media = null;
+            changed = true;
+          }
+        }
+      }
+      if (shot.edit?.result?.rel && !(await exists(absOf(shot.edit.result.rel)))) {
+        shot.edit.result = null;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 export async function saveProject(project) {
   project.updatedAt = new Date().toISOString();
   // 同一个项目的写盘串行化：并行请求（比如镜头 + 项目同时改）不会互相覆盖

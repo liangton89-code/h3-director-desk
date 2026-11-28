@@ -44,3 +44,9 @@ scripts/split-*.mjs
 scripts/fix-ch1-*.mjs
 scripts/update-*.mjs
 .tmpframes/
+# 一次性数据处理脚本不入库：只保留通用工具
+scripts/*
+!scripts/build-3d.mjs
+!scripts/convert-ui-workflow.mjs
+!scripts/dev-probe.mjs
+!scripts/fix-double-encoding.mjs
