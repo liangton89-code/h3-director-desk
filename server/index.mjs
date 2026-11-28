@@ -1669,7 +1669,10 @@ app.get("/media/:pid/*", wrap(async (req, res) => {
   res.sendFile(abs, { headers: { "Cache-Control": "no-cache" } });
 }));
 
-app.use("/api", (_req, res) => res.status(404).json({ ok: false, error: "接口不存在" }));
+app.use("/api", (req, res) => {
+  console.warn(`[404] ${req.method} ${req.originalUrl}`);
+  res.status(404).json({ ok: false, error: `接口不存在：${req.method} ${req.path}` });
+});
 
 function explicitJson(limitMb) {
   return express.json({ limit: `${limitMb}mb` });
