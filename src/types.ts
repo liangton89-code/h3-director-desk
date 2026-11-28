@@ -130,6 +130,8 @@ export interface Shot {
   /** 出片时用英文版 */
   useEnglish?: boolean;
   final: MediaRef | null;
+  /** 超分 / 修复产物（RelayVSR 2×） */
+  upscale?: MediaRef | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -149,7 +151,7 @@ export interface Project {
   aspect: Aspect;
   createdAt: string;
   updatedAt: string;
-  workflows: { preview: string; production: string; portrait?: string; voice?: string };
+  workflows: { preview: string; production: string; portrait?: string; voice?: string; upscale?: string };
   chapters: Chapter[];
   assets: Asset[];
 }
@@ -169,7 +171,7 @@ export interface ProjectSummary {
 
 export interface Job {
   id: string;
-  kind: "preview" | "final" | "asset" | "sound" | string;
+  kind: "preview" | "final" | "asset" | "sound" | "upscale" | string;
   status: "queued" | "running" | "done" | "error" | "canceled";
   projectId: string;
   projectTitle: string;

@@ -151,9 +151,9 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
   );
 
   const assign = useCallback(
-    async (slot: "preview" | "production", key: string) => {
+    async (slot: "preview" | "production" | "upscale", key: string) => {
       await patchProject({ workflows: { ...project.workflows, [slot]: key } });
-      toast(slot === "preview" ? "已设为预览工作流" : "已设为生产工作流");
+      toast(slot === "preview" ? "已设为预览工作流" : slot === "production" ? "已设为生产工作流" : "已设为超分工作流");
     },
     [patchProject, project.workflows]
   );
@@ -265,6 +265,7 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
           {workflows.map((wf) => {
             const isPreview = project.workflows.preview === wf.key;
             const isProduction = project.workflows.production === wf.key;
+            const isUpscale = project.workflows.upscale === wf.key;
             return (
               <div className="wf-item" key={wf.key}>
                 <div className="nm">
@@ -287,6 +288,9 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                   </button>
                   <button className={`btn sm${isProduction ? "" : " ghost"}`} onClick={() => void assign("production", wf.key)}>
                     {isProduction ? "● 生产槽" : "设为生产"}
+                  </button>
+                  <button className={`btn sm${isUpscale ? "" : " ghost"}`} onClick={() => void assign("upscale", wf.key)}>
+                    {isUpscale ? "● 超分槽" : "设为超分"}
                   </button>
                   <button
                     className="btn ghost sm"

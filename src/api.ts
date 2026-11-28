@@ -120,8 +120,11 @@ export const api = {
   clearTail: (pid: string, sid: string) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/tail`, { method: "DELETE" }),
 
-  listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
+  /** 超分 / 修复：把这条片子的视频拉去 RelayVSR 放大（默认 2×） */
+  upscaleShot: (pid: string, sid: string, body: { source?: "preview" | "final"; detail?: number; workflowKey?: string } = {}) =>
+    request<{ job: Job; source: string }>(`/api/projects/${pid}/shots/${sid}/upscale`, json(body)),
 
+  listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
   /** 取消还在排队、没开跑的任务 */
   cancelJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`, { method: "DELETE" }),
 

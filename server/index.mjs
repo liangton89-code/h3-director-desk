@@ -980,6 +980,42 @@ app.delete("/api/projects/:id/shots/:sid/tail", wrap(async (req, res) => {
   res.json({ ok: true, shot: found.shot });
 }));
 
+/* ---------------- 超分 / 修复（RelayVSR） ---------------- */
+
+app.post("/api/projects/:id/shots/:sid/upscale", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  const wantFinal = req.body?.source === "final" || (!shot.preview?.rel && shot.final?.rel);
+  const src = wantFinal ? shot.final?.rel : shot.preview?.rel;
+  if (!src) throw store.httpError(400, "这个镜头还没有视频，先生成预览或成品");
+  const srcAbs = store.mediaAbsPath(project.id, src);
+  if (!fs.existsSync(srcAbs)) throw store.httpError(404, "视频文件不在了");
+
+  const workflowKey = req.body?.workflowKey || project.workflows?.upscale || "relayvsr-upscale";
+  const stamp = Date.now().toString(36);
+  const videoFile = await comfy.uploadImage(
+    await fsp.readFile(srcAbs),
+    `h3desk_up_${project.id.slice(-6)}_${shot.id.slice(-6)}_${stamp}.mp4`,
+    "视频"
+  );
+  const job = await jobs.enqueue({
+    project,
+    chapter: found.chapter,
+    shot,
+    kind: "upscale",
+    workflowKey,
+    label: `${shot.title} · 超分`,
+    params: {
+      videoFile,
+      detail: req.body?.detail === undefined ? 0.5 : Number(req.body.detail),
+      prefix: `h3desk/${project.id}/${shot.id}/upscale`
+    }
+  });
+  res.json({ ok: true, job, source: wantFinal ? "final" : "preview" });
+}));
+
 /* ---------------- 预览版本 ---------------- */
 
 // 老数据没有版本列表时（只有一个 preview.mp4），删「当前预览」

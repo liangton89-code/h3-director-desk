@@ -5,7 +5,7 @@ import * as comfy from "./comfy.mjs";
 import { applyParams, keepRefSlots, loadWorkflow, refImageNodes, seedInputs } from "./workflows.mjs";
 import { buildShotWorkflow } from "./sequence.mjs";
 import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
-import { extractTail } from "./ffmpeg.mjs";
+import { extractTail, probeSize } from "./ffmpeg.mjs";
 
 const jobs = new Map();
 const queue = [];
@@ -150,6 +150,21 @@ function isSequenceWorkflow(api) {
   return Object.values(api || {}).some((node) => node?.class_type === "AICG3D_H3SequenceSegment");
 }
 
+function isUpscaleWorkflow(api) {
+  return Object.values(api || {}).some((node) => node?.class_type === "RelayVSRConditioning");
+}
+
+/** 超分/修复工作流：只要把源视频、细节保留度、输出前缀三处填上。 */
+function buildUpscalePrompt(api, params) {
+  const out = JSON.parse(JSON.stringify(api));
+  for (const node of Object.values(out)) {
+    if (node.class_type === "LoadVideo") node.inputs.file = String(params.videoFile || "");
+    if (node.class_type === "VSRDecode" && params.detail !== undefined) node.inputs.detail = Number(params.detail);
+    if (node.class_type === "SaveVideo" && params.prefix) node.inputs.filename_prefix = String(params.prefix);
+  }
+  return { api: out };
+}
+
 /** 序列型工作流（界面版序列节点插件）：整段参数由 buildShotWorkflow 重新拼，不走 applyParams。 */
 async function buildSequencePrompt(job, api, params) {
   const images = [];
@@ -216,7 +231,9 @@ async function run(job) {
 
   const built = isSequenceWorkflow(api)
     ? await buildSequencePrompt(job, api, params)
-    : applyParams(api, map, params);
+    : isUpscaleWorkflow(api)
+      ? buildUpscalePrompt(api, params)
+      : applyParams(api, map, params);
   const promptApi = built.api;
   const promptId = await comfy.submitPrompt(promptApi);
   job.promptId = promptId;
@@ -318,6 +335,8 @@ async function run(job) {
   const found = findShot(project, job.shotId);
   if (found) {
     const rel = path.relative(projectDir(project.id), abs).split(path.sep).join("/");
+    // 序列工作流与超分工作流不经过 width/height 参数，真实尺寸直接探测片子
+    const probed = await probeSize(abs).catch(() => ({ width: 0, height: 0 }));
     const record = {
       jobId: job.id,
       rel,
@@ -326,8 +345,8 @@ async function run(job) {
       at: new Date().toISOString(),
       bytes: info.bytes,
       length: Number(job.params?.length) || 0,
-      width: Number(job.params?.width) || 0,
-      height: Number(job.params?.height) || 0
+      width: Number(job.params?.width) || probed.width || 0,
+      height: Number(job.params?.height) || probed.height || 0
     };
     found.shot[job.kind] = record;
     found.shot.updatedAt = new Date().toISOString();
@@ -343,7 +362,7 @@ async function run(job) {
     }
 
     // 勾了「抽尾帧给下一镜」的，出完自动抽一张尾帧（失败不影响任务本身）
-    if (found.shot.exportTail) {
+    if (found.shot.exportTail && job.kind !== "upscale") {
       const tailAbs = path.join(dir, "tail.jpg");
       try {
         await extractTail(abs, tailAbs);

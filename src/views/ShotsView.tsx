@@ -436,6 +436,7 @@ function Stage({
   const [lengthText, setLengthText] = useState(String(shot.length || 124));
   const [busy, setBusy] = useState(false);
   const [bgBusy, setBgBusy] = useState(false);
+  const [upBusy, setUpBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   /** 帧数用防抖落盘（不再靠 onBlur，焦点没丢也能存下来） */
   const lengthTimer = useRef<number>(0);
@@ -452,6 +453,24 @@ function Stage({
   const finalJob = jobs.find(
     (j) => j.shotId === shot.id && j.kind === "final" && (j.status === "running" || j.status === "queued")
   );
+  const upscaleJob = jobs.find(
+    (j) => j.shotId === shot.id && j.kind === "upscale" && (j.status === "running" || j.status === "queued")
+  );
+
+  const runUpscale = async () => {
+    if (!videoSrc) return;
+    setUpBusy(true);
+    try {
+      const source = shot.preview?.rel ? "preview" : "final";
+      await api.upscaleShot(project.id, shot.id, { source });
+      toast("已排上超分（RelayVSR 2×），出好会填进这一镜");
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setUpBusy(false);
+    }
+  };
 
   const patch = async (body: Partial<Shot>) => {
     try {
@@ -728,10 +747,29 @@ function Stage({
         <button className="btn" onClick={onGoStudio}>
           去生产台
         </button>
+        <button
+          className="btn"
+          onClick={() => void runUpscale()}
+          disabled={!videoSrc || upBusy || !!upscaleJob}
+          title="把这条片子拉到 RelayVSR 做成 2 倍分辨率（检查完再交付）"
+        >
+          <IconSpark size={13} /> {upscaleJob ? "超分中…" : "2× 超分"}
+        </button>
         <div className="spacer" />
         {shot.background && <span className="meta-chip mono">背景板 {shot.background.at.toFixed(1)}s</span>}
         <span className="meta-chip mono">{shot.preview?.at ? `预览 ${new Date(shot.preview.at).toLocaleTimeString("zh-CN")}` : "无预览"}</span>
         <span className="meta-chip mono">{shot.final?.at ? "已有成品" : "无成品"}</span>
+        {shot.upscale?.rel ? (
+          <a
+            className="meta-chip mono"
+            href={mediaUrl(project.id, shot.upscale.rel)}
+            target="_blank"
+            rel="noreferrer"
+            title="打开超分后的片子（新窗口）"
+          >
+            超分 {shot.upscale.width || "?"}×{shot.upscale.height || "?"}
+          </a>
+        ) : null}
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}
         {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给 ComfyUI 的是英文版">用英文版</span> : null}
       </div>

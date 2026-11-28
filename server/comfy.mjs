@@ -92,12 +92,15 @@ export async function downloadOutput(outputs, dest, opts = {}) {
       for (const item of nodeOut?.[key] || []) items.push({ ...item, bucket: key });
     }
   }
+  // LoadVideo / LoadImage 这类输入节点也会出现在 outputs 里（type=input），要排除掉，别把源文件当产物
+  const produced = items.filter((i) => (i.type || "output") !== "input");
+  const pool = produced.length ? produced : items;
   const prefer = opts.prefer || "";
   let picked;
   if (prefer === "audio") {
-    picked = items.find((i) => isAudioFile(i.filename)) || items.find((i) => i.bucket === "audio");
+    picked = pool.find((i) => isAudioFile(i.filename)) || pool.find((i) => i.bucket === "audio");
   } else {
-    picked = items.find((i) => isVideoFile(i.filename)) || items[0];
+    picked = pool.find((i) => isVideoFile(i.filename)) || pool[0];
   }
   if (!picked) {
     throw new Error(prefer === "audio" ? "工作流跑完了，但输出里没有音频" : "工作流跑完了，但输出里没有视频/图片");

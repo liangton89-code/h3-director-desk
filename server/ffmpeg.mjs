@@ -1,7 +1,9 @@
-// ffmpeg 相关的公共动作：抽单帧、抽尾帧、拼接。index.mjs 与 jobs.mjs 共用。
+// ffmpeg 相关的公共动作：抽单帧、抽尾帧、拼接、探测尺寸。index.mjs 与 jobs.mjs 共用。
 import { spawn } from "node:child_process";
+import path from "node:path";
 
 export const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+export const FFPROBE = process.env.FFPROBE_PATH || path.join(path.dirname(FFMPEG), process.platform === "win32" ? "ffprobe.exe" : "ffprobe");
 
 export function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
@@ -25,4 +27,22 @@ export function extractFrame(videoAbs, outAbs, at) {
 /** 从视频末尾抽一帧（尾帧承接用） */
 export function extractTail(videoAbs, outAbs) {
   return runFfmpeg(["-y", "-sseof", "-0.35", "-i", videoAbs, "-update", "1", "-frames:v", "1", "-q:v", "2", outAbs]);
+}
+
+/** 读视频的分辨率（超分前后对比、卡片上显示用）；读不到就返回 0 */
+export function probeSize(videoAbs) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      FFPROBE,
+      ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", videoAbs],
+      { windowsHide: true }
+    );
+    let out = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.on("error", () => resolve({ width: 0, height: 0 }));
+    child.on("close", () => {
+      const [w, h] = String(out).trim().split(",").map((n) => Number(n) || 0);
+      resolve({ width: w, height: h });
+    });
+  });
 }

@@ -15,3 +15,6 @@ Thumbs.db
 
 # 联调/调试临时产物
 .smoke*/
+.tmpbuild/
+.refcheck/
+.tmp-*
