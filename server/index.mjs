@@ -10,6 +10,7 @@ import * as store from "./store.mjs";
 import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
+import * as pictures from "./pictures.mjs";
 import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, voiceStateExtra } from "./voice.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
@@ -644,6 +645,15 @@ export function expandPrompt(project, text) {
 
 /* 音色相关的拼装逻辑在 server/voice.mjs */
 
+/** 本镜提示词里点名的参考图 → 资产图片（ref2va 那些槽要的东西），同时把图号重排成 1..K */
+async function prepareRefs(project, promptText) {
+  try {
+    return await pictures.picturePlan(project, promptText);
+  } catch {
+    return { images: [], mapping: new Map(), text: promptText };
+  }
+}
+
 async function firstFrameBuffer(project, shot) {
   const ref = shot.firstFrame;
   if (!ref) return null;
@@ -710,6 +720,9 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const frame = tail || (await firstFrameBuffer(project, found.shot));
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
+  const refs = await prepareRefs(project, promptText);
+  const refImages = refs.images;
+  const promptWithRefs = refs.text;
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -717,7 +730,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
     kind: "preview",
     workflowKey,
     params: {
-      prompt: promptText,
+      prompt: promptWithRefs,
       width: dims.width,
       height: dims.height,
       length: Number(found.shot.length) || 124,
@@ -726,9 +739,11 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
       ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
     },
     firstFrameBuffer: frame?.buffer,
-    firstFrameName: frame?.name
+    firstFrameName: frame?.name,
+    refImages,
+    seed: req.body?.seed
   });
-  res.json({ ok: true, job, usedTail: Boolean(tail) });
+  res.json({ ok: true, job, usedTail: Boolean(tail), refCount: refImages.length });
 }));
 
 app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
@@ -744,6 +759,9 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const frame = tail || frame2;
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
+  const refs = await prepareRefs(project, promptText);
+  const refImages = refs.images;
+  const promptWithRefs = refs.text;
   const job = await jobs.enqueue({
     project,
     chapter: found.chapter,
@@ -751,7 +769,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
     kind: "final",
     workflowKey,
     params: {
-      prompt: promptText,
+      prompt: promptWithRefs,
       width: dims.width,
       height: dims.height,
       length: Number(found.shot.length) || 124,
@@ -760,9 +778,11 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
       ...(req.body?.params || {})
     },
     firstFrameBuffer: frame?.buffer,
-    firstFrameName: frame?.name
+    firstFrameName: frame?.name,
+    refImages,
+    seed: req.body?.seed
   });
-  res.json({ ok: true, job, usedTail: Boolean(tail) });
+  res.json({ ok: true, job, usedTail: Boolean(tail), refCount: refImages.length });
 }));
 
 app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
@@ -779,6 +799,9 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
     const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
+    const refs = await prepareRefs(project, promptText);
+  const refImages = refs.images;
+  const promptWithRefs = refs.text;
     queued.push(await jobs.enqueue({
       project,
       chapter,
@@ -786,14 +809,15 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
       kind: "preview",
       workflowKey,
       params: {
-        prompt: promptText,
+        prompt: promptWithRefs,
         width: dims.width,
         height: dims.height,
         length: Number(shot.length) || 124,
         prefix: `h3desk/${project.id}/${shot.id}/preview`
       },
       firstFrameBuffer: frame?.buffer,
-      firstFrameName: frame?.name
+      firstFrameName: frame?.name,
+      refImages
     }));
   }
   res.json({ ok: true, jobs: queued, skipped: chapter.shots.length - queued.length });
@@ -814,6 +838,9 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
     const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
+    const refs = await prepareRefs(project, promptText);
+  const refImages = refs.images;
+  const promptWithRefs = refs.text;
     queued.push(await jobs.enqueue({
       project,
       chapter,
@@ -821,7 +848,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
       kind: "final",
       workflowKey,
       params: {
-        prompt: promptText,
+        prompt: promptWithRefs,
         width: dims.width,
         height: dims.height,
         length: Number(shot.length) || 124,
@@ -829,7 +856,8 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
         ...(Object.keys(voiceExtra).length ? { extra: voiceExtra } : {})
       },
       firstFrameBuffer: frame?.buffer,
-      firstFrameName: frame?.name
+      firstFrameName: frame?.name,
+      refImages
     }));
   }
   res.json({ ok: true, jobs: queued });

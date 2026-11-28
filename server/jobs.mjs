@@ -2,7 +2,7 @@
 import path from "node:path";
 import fsp from "node:fs/promises";
 import * as comfy from "./comfy.mjs";
-import { applyParams, loadWorkflow } from "./workflows.mjs";
+import { applyParams, keepRefSlots, loadWorkflow, noiseNodes, refImageNodes } from "./workflows.mjs";
 import { assetPath, findShot, loadProject, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
 import { extractTail } from "./ffmpeg.mjs";
 
@@ -110,6 +110,8 @@ export async function enqueue(input) {
     workflowKey: input.workflowKey,
     params: input.params,
     firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
+    refImages: Array.isArray(input.refImages) ? input.refImages.map((item) => ({ buffer: item.buffer, name: item.name })) : [],
+    seed: input.seed === undefined || input.seed === null ? null : Number(input.seed),
     soundLabel: input.soundLabel || "",
     soundText: input.soundText || "",
     soundSeed: Number(input.soundSeed) || 0,
@@ -136,6 +138,7 @@ async function pump() {
   } finally {
     job.finishedAt = new Date().toISOString();
     job.firstFrame = null;
+    job.refImages = [];
     broadcast(job);
     activeId = null;
     setTimeout(() => void pump(), 250);
@@ -152,6 +155,32 @@ async function run(job) {
 
   if (job.firstFrame?.buffer) {
     params.image = await comfy.uploadImage(job.firstFrame.buffer, job.firstFrame.name || "first-frame.png");
+  }
+
+  // 参考图（ref2va）：按槽位顺序上传，逐槽塞进对应的 LoadImage 节点；用不到的槽删掉
+  if (job.refImages?.length) {
+    const slots = refImageNodes(api);
+    keepRefSlots(api, Math.min(job.refImages.length, slots.length));
+    const extra = { ...(params.extra || {}) };
+    for (let i = 0; i < job.refImages.length && i < slots.length; i++) {
+      const item = job.refImages[i];
+      if (!item?.buffer) continue;
+      const uploaded = await comfy.uploadImage(item.buffer, item.name || `ref-${i}.png`, "参考图");
+      extra[slots[i]] = { ...(extra[slots[i]] || {}), image: uploaded };
+    }
+    params.extra = extra;
+    job.refSlots = slots.length;
+    job.refUsed = Math.min(job.refImages.length, slots.length);
+  }
+
+  // 每次生成换种子：同一条提示词连跑几次也能看出差别（工作流里的 seed 是写死的）
+  const noises = noiseNodes(api);
+  if (noises.length) {
+    const seed = Number.isInteger(job.seed) && job.seed >= 0 ? job.seed : Math.floor(Math.random() * 2 ** 31);
+    const extra = { ...(params.extra || {}) };
+    for (const id of noises) extra[id] = { ...(extra[id] || {}), noise_seed: seed };
+    params.extra = extra;
+    job.seedUsed = seed;
   }
 
   const { api: promptApi } = applyParams(api, map, params);

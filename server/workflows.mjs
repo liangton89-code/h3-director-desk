@@ -231,6 +231,45 @@ export function applyParams(api, map, params) {
   return { api: clone, applied };
 }
 
+/**
+ * 找参考图槽：ref2va 这类节点用 `ref_images.ref_image_0/1/2` 接收多张图，
+ * 每个槽接一个 LoadImage 节点。返回按槽号排好序的节点 id 列表。
+ */
+export function refImageNodes(api) {
+  const slots = [];
+  for (const [nodeId, node] of Object.entries(api || {})) {
+    for (const [key, value] of Object.entries(node?.inputs || {})) {
+      const hit = /^ref_images\.ref_image_(\d+)$/.exec(key);
+      if (hit && Array.isArray(value)) slots.push({ index: Number(hit[1]), node: value[0] });
+    }
+  }
+  return slots.sort((a, b) => a.index - b.index).map((slot) => slot.node);
+}
+
+/** 只保留前 keep 个参考图槽，剩下的从工作流里删掉（否则模板里自带的旧图会被一起送进去）。 */
+export function keepRefSlots(api, keep) {
+  let removed = 0;
+  for (const node of Object.values(api || {})) {
+    const inputs = node?.inputs;
+    if (!inputs) continue;
+    for (const key of Object.keys(inputs)) {
+      const hit = /^ref_images\.ref_image_(\d+)$/.exec(key);
+      if (hit && Number(hit[1]) >= keep) {
+        delete inputs[key];
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
+/** RandomNoise 节点 id（用来给每次生成换种子，避免连跑几次结果一模一样）。 */
+export function noiseNodes(api) {
+  return Object.entries(api || {})
+    .filter(([, node]) => /RandomNoise/i.test(node?.class_type || ""))
+    .map(([id]) => id);
+}
+
 export function describeWorkflow(key, meta, map) {
   return { key, name: meta?.name || key, map, note: meta?.note || "" };
 }
