@@ -156,7 +156,7 @@ export const api = {
     request<{ url: string; at: number }>(`/api/projects/${pid}/shots/${sid}/thumb`, json(body)),
   /** 剪辑台：保存片段列表（裁切区间 + 顺序） */
   saveEdit: (pid: string, sid: string, body: { clips: ShotEditClip[]; fade?: number }) =>
-    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/edit`, { method: "PUT", ...json(body) }),
+    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/edit`, { ...json(body), method: "PUT" }),
   /** 剪辑台：渲染成一条新片子 */
   renderEdit: (pid: string, sid: string, body: { fade?: number } = {}) =>
     request<{ shot: Shot; preview: MediaRef; url: string; info: { seconds: number; fade: number; clips: number; width: number; height: number } }>(

@@ -1338,6 +1338,24 @@ function ClipTimeline({
         <div className="tl-controls">
           <button
             className="btn ghost sm"
+            title="把播放头所在的那一段从中间切开，切成两块"
+            onClick={() => {
+              const hit = clipAt(playhead);
+              if (!hit) return;
+              const cut = hit.clip.from + (playhead - hit.start);
+              if (cut <= hit.clip.from + 0.2 || cut >= hit.clip.to - 0.2) {
+                toast("播放头太靠边了，往里拖一点再切");
+                return;
+              }
+              const next = [...clips];
+              next.splice(hit.index, 1, { ...hit.clip, to: Math.round(cut * 100) / 100 }, { ...hit.clip, from: Math.round(cut * 100) / 100 });
+              void save(next).then(() => toast(`已在 ${playhead.toFixed(1)}s 处切开`));
+            }}
+          >
+            切开
+          </button>
+          <button
+            className="btn ghost sm"
             title={playing ? "暂停" : "从播放头开始播拼出来的序列"}
             onClick={() => {
               if (playing) {
@@ -1393,7 +1411,7 @@ function ClipTimeline({
               key={`${clip.src}-${index}`}
               className={`tl-clip${order === index ? " drop" : ""}${drag?.index === index ? " active" : ""}`}
               style={{ flexGrow: dur, flexBasis: 0 }}
-              title={`${clip.src.split("/").pop()} · ${clip.from.toFixed(1)}–${clip.to.toFixed(1)}s`}
+              title={`${clip.src.split("/").pop()} · 取 ${clip.from.toFixed(1)}–${clip.to.toFixed(1)}s（源共 ${sourceSeconds(clip.src).toFixed(1)}s）`}
               onPointerDown={(event) => {
                 onSeek(clip.src, clip.from);
                 setDrag({ index, edge: null, startX: event.clientX, from: clip.from, to: clip.to, moved: false });
@@ -1403,7 +1421,9 @@ function ClipTimeline({
               <span className="tl-n">{index + 1}</span>
               <span className="tl-dur mono">{dur.toFixed(1)}s</span>
               {sourceSeconds(clip.src) > 0 ? (
-                <span className="tl-src mono">源 {sourceSeconds(clip.src).toFixed(1)}s · {clip.from.toFixed(1)}→</span>
+                <span className="tl-src mono">
+                  {clip.from.toFixed(1)} → {clip.to.toFixed(1)}s
+                </span>
               ) : null}
               <div
                 className="tl-handle left"
@@ -1425,7 +1445,7 @@ function ClipTimeline({
           );
         })}
       </div>
-      <div className="tl-hint">拖块换顺序 · 拖左右边缘裁切 · 点一下把这个版本定位到该秒</div>
+      <div className="tl-hint">定位条拖到不要的地方 → 「切开」→ 选中那块按 × 删掉；剩下的自动接上 · 拖边缘也可直接裁切</div>
     </div>
   );
 }
