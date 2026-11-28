@@ -485,6 +485,8 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
       variantLabel: req.body?.label || "造型室出图",
       prompt: req.body?.stateJson ? "" : String(req.body?.prompt || ""),
       extra,
+      // 同一个角色固定种子：不换脸，重跑只换细节
+      seed: Number.isInteger(req.body?.seed) ? req.body.seed : portrait.stableSeed(asset.id),
       views: wantedViews
     },
     label: `${asset.name} · 造型室`

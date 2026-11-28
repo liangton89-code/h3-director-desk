@@ -188,7 +188,9 @@ async function buildSequencePrompt(job, api, params) {
     resolution: params.resolution,
     steps: params.steps,
     seed: Number.isInteger(params.seed) ? params.seed : job.seed,
-    mediaState: images.length ? { images, audios: [], videos: [] } : undefined,
+    // 即使一张参考图都没有也要写：模板自带的 media_state 指向模板作者那边的图，
+    // 本机没有这些文件，ComfyUI 会直接校验失败（Media Loader cannot find input file）
+    mediaState: { images, audios: [], videos: [] },
     voiceState: params.voiceState,
     guideImage,
     prefix: params.prefix
@@ -225,10 +227,11 @@ async function run(job) {
     job.refUsed = Math.min(job.refImages.length, slots.length);
   }
 
-  // 每次生成换种子：同一条提示词连跑几次也能看出差别（工作流里的 seed 是写死的）
+  // 种子：调用方指定了（比如造型室按角色固定）就用指定的，否则每次随机换一张脸
   const seeds = seedInputs(api);
   if (seeds.length) {
-    const base = Number.isInteger(job.seed) && job.seed >= 0 ? job.seed : Math.floor(Math.random() * 2 ** 31);
+    const fixed = Number.isInteger(params.seed) ? params.seed : job.seed;
+    const base = Number.isInteger(fixed) && fixed >= 0 ? fixed : Math.floor(Math.random() * 2 ** 31);
     const extra = { ...(params.extra || {}) };
     seeds.forEach((hit, index) => {
       extra[hit.node] = { ...(extra[hit.node] || {}), [hit.field]: base + index };

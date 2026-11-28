@@ -23,13 +23,13 @@ const VIEW_TEXT = {
  */
 const HEAD_VIEW_TEXT = {
   face_front:
-    "One clean front-facing head portrait: only the complete head from the crown to the base of the neck, filling the panel. No shoulders, no chest, no hands, no legs. Both eyes visible, sharp focus on the face.",
+    "Photorealistic studio headshot of the same person as <Picture 1>: only the head, from the crown to the base of the neck, filling the panel; both eyes visible, sharp focus, natural expression; real human skin texture; plain light-gray background.",
   face_back:
-    "One clean direct rear head portrait: only the complete back of the head and hair from the crown to the base of the neck, filling the panel. No shoulders, no chest, no back. No face, no eyes, no ear; do not turn the head.",
+    "Photorealistic studio photo of the back of the same head as <Picture 1>: only the back of the head and hair, crown to the base of the neck; no face, no ear, no shoulders; plain light-gray background.",
   body_front:
-    "One headless full-body front view in a neutral standing pose: the panel begins below the chin at the collarbone and ends at both feet or footwear. No head, no face, no hair anywhere in the panel.",
+    "Photorealistic full-body studio photo cropped at the neck, same person as <Picture 1>: the frame starts below the chin at the collarbone and ends at both feet in shoes; the head is completely outside the frame, no head, no face, no hair; neutral standing pose, arms relaxed at the sides; plain light-gray background.",
   body_back:
-    "One headless full-body rear view in a neutral standing pose: the panel begins below the chin at the nape and ends at both feet or footwear. No head, no face, no hair anywhere in the panel; do not turn the torso.",
+    "Photorealistic full-body studio photo seen from behind, cropped at the neck, same person as <Picture 1>: the frame starts at the base of the neck and ends at both feet in shoes; the head is completely outside the frame, no head, no face, no hair; standing straight, arms relaxed; plain light-gray background.",
 };
 
 /** 常用的三种取景组合 */
@@ -64,7 +64,11 @@ export function buildSheetState(options = {}) {
   const viewPrompts = {};
   for (const view of views) {
     const frame = texts[view] || "";
-    viewPrompts[view] = `${ANCHOR} ${identity} ${frame} ${SHEET_RULES}`.replace(/\s+/g, " ").trim();
+    // 大头四视图只放取景词：实测把 ANCHOR / 身份句重复四遍会把模型带偏
+    // （多出格子、全身格照样画头），取景词单独用反而听话。
+    viewPrompts[view] = headless
+      ? frame.trim()
+      : `${ANCHOR} ${identity} ${frame} ${SHEET_RULES}`.replace(/\s+/g, " ").trim();
   }
 
   return JSON.stringify({
@@ -86,6 +90,19 @@ export function previewSheetPrompt(options = {}) {
   const state = JSON.parse(buildSheetState(options));
   const first = state.views[0];
   return { views: state.views, prompt: state.view_prompts[first] || "" };
+}
+
+/**
+ * 固定的出图种子：同一个角色每次重跑都用同一个，避免「人像每次都不一样」。
+ * 不同角色之间种子不同，长得相似的脸也不会撞在一起。
+ */
+export function stableSeed(assetId) {
+  let hash = 2166136261;
+  for (const ch of String(assetId || "")) {
+    hash ^= ch.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash) % 2 ** 31;
 }
 
 /* ---------------- 角色卡（CharacterCardStudio / Qwen-Image 2.1） ---------------- */
