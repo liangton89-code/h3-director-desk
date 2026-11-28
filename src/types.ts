@@ -240,6 +240,8 @@ export interface WorkflowInfo {
   nodeCount?: number;
   map?: Record<string, { node: string; field: string }>;
   note?: string;
+  /** 角色卡类工作流：靠 card_state 吃角色信息，造型室要按这种模式填 */
+  card?: boolean;
 }
 
 export interface ComfyStatus {

@@ -1,0 +1,160 @@
+{
+  "1": {
+    "class_type": "AICG3D_CharacterCardStudio",
+    "inputs": {
+      "card_state": "{\"version\":2,\"templateId\":\"dualfour_ref\",\"title\":\"青年李白\",\"subtitle\":\"双视 · 头肩以上 + 八头身\",\"identity\":\"青年李白，五官清俊，剑眉星目，气质豪迈洒脱、带三分醉意。\",\"appearance\":\"黑发半束，玉簪固定，其余散发自然披肩；身形清瘦挺拔，八头身比例，肩宽约两头宽，腿长约占全身一半，脖颈修长。\",\"outfit\":\"月白与浅青相间的唐代宽袖长袍，交领右衽，衣袖宽大层叠；腰系革带，腰间只挂一只青铜酒壶。\",\"palette\":\"月白、浅青、玄黑、青铜暖金\",\"style\":\"国风电影感，写实质感，浅灰无缝背景，柔和棚拍主光加右后侧边缘光，冷暖对比，发丝、皮肤毛孔、衣料织纹与刺绣细节清晰锐利，高分辨率精细质感\",\"negativePrompt\":\"现代建筑，西装，领带，眼镜，长发披肩女子，女性面容，胖脸，夸张胡子，盔甲，官服，拥挤人群，水印，文字，模糊，变形，低画质，脖颈残段，悬空头颅，多余头颅，头部缩在肩线里，头肩格出现胸口，头肩格出现腰带，头部过小，两个身体，两个人，重复人物，并排站立，双人，第二个身体，镜像人物，残缺衣摆，重复酒壶，多余器皿，画格数量错误，多出画格，九宫格误生成，脚部裁切，鞋履裁切，断脚，半身替代全身，身体比例失调，头大身小，腿短\",\"background\":\"#d9d9d9\",\"accent\":\"#6b8dd8\",\"showLabels\":false,\"width\":2048,\"height\":2880,\"slots\":[{\"id\":\"slot_1\",\"cellId\":\"head_front\",\"label\":\"正面头部\",\"role\":\"portrait\",\"prompt\":\"正面头肩特写，肩线以上构图：从发顶到肩线，画格下边缘正好切在肩头，不出现胸口、手臂与腰带；头顶留少量空白，五官、睫毛、皮肤毛孔、发丝、玉簪与衣领细节清晰，平视看镜头，右后侧边缘光。\",\"image\":\"\",\"subfolder\":\"\",\"fit\":\"cover\",\"zoom\":1,\"offsetX\":0,\"offsetY\":0,\"lockIdentity\":true,\"enabled\":true},{\"id\":\"slot_2\",\"cellId\":\"head_side\",\"label\":\"侧面头部\",\"role\":\"portrait\",\"prompt\":\"严格90度侧面头肩特写，肩线以上构图：从发顶到肩线，画格下边缘切在肩头，不出现胸口与手臂；只露左半边脸、左耳、鼻梁与下颌线，鬓发走向与皮肤细节清晰，与正面头肩角度明显不同。\",\"image\":\"\",\"subfolder\":\"\",\"fit\":\"cover\",\"zoom\":1,\"offsetX\":0,\"offsetY\":0,\"lockIdentity\":true,\"enabled\":true},{\"id\":\"slot_3\",\"cellId\":\"body_front\",\"label\":\"正面身体\",\"role\":\"turnaround\",\"prompt\":\"正面去头身体，一个完整人物居中：人物宽度约占画格宽度一半，左右两侧各留等宽干净浅灰空白；八头身比例，肩线到鞋底约七个头长，头部位置留空，肩线以上直接接干净空白；衣领线与肩线以下入镜；不出现头部、颅骨、面部、眼睛、鼻子、嘴、耳朵、胡须、下巴、下颌、脖颈、喉咙、头发、发髻，也不出现头巾或冠帽；从肩膀到鞋底完整不裁切，双臂自然下垂，画格里只有这一个身体。\",\"image\":\"\",\"subfolder\":\"\",\"fit\":\"contain\",\"zoom\":1,\"offsetX\":0,\"offsetY\":0,\"lockIdentity\":true,\"enabled\":true},{\"id\":\"slot_4\",\"cellId\":\"body_side\",\"label\":\"侧面身体\",\"role\":\"turnaround\",\"prompt\":\"严格90度左侧面去头身体，一个完整人物居中：人物宽度约占画格宽度一半，左右两侧各留等宽干净浅灰空白；整个人物朝画面右侧，只能看到侧身轮廓与半边肩背；八头身比例，肩线到鞋底约七个头长，肩线以上直接接干净空白；衣领线与肩线以下入镜，不出现头部、面部、脖颈、喉咙、头发与发髻；画格里只有这一个身体，从肩膀到鞋底完整不裁切，腰线、腰带与衣摆层次清晰。\",\"image\":\"\",\"subfolder\":\"\",\"fit\":\"contain\",\"zoom\":1,\"offsetX\":0,\"offsetY\":0,\"lockIdentity\":true,\"enabled\":true}],\"library\":[]}",
+      "width": 2048,
+      "height": 2880
+    },
+    "_meta": {
+      "title": "AICG3D_CharacterCardStudio"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen\\qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "UNETLoader"
+    }
+  },
+  "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "CLIPLoader"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    "_meta": {
+      "title": "VAELoader"
+    }
+  },
+  "5": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "clip": [
+        "3",
+        0
+      ],
+      "prompt": [
+        "1",
+        0
+      ],
+      "negative_prompt": [
+        "1",
+        1
+      ],
+      "resolution": 1024,
+      "images.image_1": [
+        "1",
+        2
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "TextEncodeQwenImage21"
+    }
+  },
+  "6": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "1",
+        5
+      ],
+      "height": [
+        "1",
+        6
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "EmptyLatentImage"
+    }
+  },
+  "7": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "seed": 42,
+      "steps": 25,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": [
+        "5",
+        0
+      ],
+      "negative": [
+        "5",
+        1
+      ],
+      "latent_image": [
+        "6",
+        0
+      ],
+      "denoise": 1
+    },
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "7",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAEDecode"
+    }
+  },
+  "9": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "PreviewImage"
+    }
+  },
+  "10": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "8",
+        0
+      ],
+      "filename_prefix": "角色卡_Qwen21_四格双帧_李白_大画布v3"
+    },
+    "_meta": {
+      "title": "SaveImage"
+    }
+  }
+}

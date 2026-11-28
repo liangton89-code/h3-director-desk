@@ -82,3 +82,47 @@ export function previewSheetPrompt(options = {}) {
   const first = state.views[0];
   return { views: state.views, prompt: state.view_prompts[first] || "" };
 }
+
+/* ---------------- 角色卡（CharacterCardStudio / Qwen-Image 2.1） ---------------- */
+
+/** 画格提示词里提到具体配饰的，换成本角色时不适用，统一抹掉 */
+const SLOT_STRIP = /\s*、?玉簪与衣领/;
+
+/** 把角色的介绍拆成「外貌锁定 / 服装锁定」两段（拆不出来就整段塞外貌） */
+function splitLooks(desc) {
+  const text = String(desc || "")
+    .replace(/音色\s*[：:][^。]*。?/g, "")
+    .replace(/性格\s*[：:][^。]*。?/g, "")
+    .replace(/【[^】]*】[^【]*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return { appearance: "", outfit: "" };
+  const parts = text.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+  const outfit = parts.filter((s) => /衣|裤|裙|外套|风衣|靴|鞋|帽|手套|围巾|针织|衬衫|制服|道具/.test(s)).join("；");
+  const appearance = parts.filter((s) => !outfit.includes(s)).join("；");
+  return { appearance: appearance || text, outfit };
+}
+
+/**
+ * 按基础角色卡（工作流里自带的那张）生成本角色要用的 card_state。
+ * 只换「这是谁」的部分：标题 / 外貌锁定 / 服装锁定；画格（去头身体那套拍法）沿用模板。
+ */
+export function buildCardState(baseCard, options = {}) {
+  const card = JSON.parse(JSON.stringify(baseCard || {}));
+  const looks = splitLooks(options.desc);
+  card.version = card.version || 2;
+  card.templateId = card.templateId || "dualfour_ref";
+  card.title = String(options.name || card.title || "角色");
+  card.identity = "";
+  card.appearance = looks.appearance;
+  card.outfit = looks.outfit;
+  card.palette = "";
+  // 出图尺寸以卡面为准（节点的 width/height 输出会跟着卡走）
+  if (Number(options.width)) card.width = Number(options.width);
+  if (Number(options.height)) card.height = Number(options.height);
+  card.slots = (card.slots || []).map((slot) => ({
+    ...slot,
+    prompt: String(slot.prompt || "").replace(SLOT_STRIP, "与衣领"),
+  }));
+  return card;
+}

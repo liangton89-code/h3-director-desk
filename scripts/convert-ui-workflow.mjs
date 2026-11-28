@@ -110,7 +110,11 @@ async function objectInfo(base) {
 function isWidgetType(spec) {
   if (!Array.isArray(spec) || spec.length === 0) return false;
   const type = spec[0];
-  if (typeof type === "string") return !WIDGET_SKIP.has(type);
+  if (typeof type === "string") {
+    // autogrow 这类「可增长槽」的输入本身没有控件值，值是靠 base.child 的连线给的
+    if (/AUTOGROW/i.test(type)) return false;
+    return !WIDGET_SKIP.has(type);
+  }
   return Array.isArray(type); // 下拉框
 }
 
@@ -168,13 +172,40 @@ export async function convertUiWorkflow(uiJson, info, baseUrl = "http://127.0.0.
     const uiInputs = new Map((node.inputs || []).map((slot) => [slot.name, slot]));
     const inputs = {};
     const missing = [];
-    const widgetSpecs = order.filter((o) => isWidgetType(o.spec) && !(uiInputs.get(o.name)?.link != null) && canAssign(o.name, o.spec));
+    // 连线目标可能是 autogrow 子槽（如 `images.image_1`、`ref_images.ref_image_0`），
+    // 这些在 object_info 里只表现为一个父输入，所以要把子槽的连线也照搬。
+    const childOf = new Map();
+    for (const [name, slot] of uiInputs) {
+      const dot = name.indexOf(".");
+      if (dot < 0) continue;
+      const base = name.slice(0, dot);
+      if (!childOf.has(base)) childOf.set(base, []);
+      childOf.get(base).push([name, slot]);
+    }
+    // 被连线占掉的控件也要吃掉一个界面值（界面版里它的值仍在 widgets_values 里），
+    // 否则后续控件会整体错位（EmptyLatentImage 的 batch_size 被当成 2048 就是这个 bug）。
+    const widgetSpecs = order.filter((o) => isWidgetType(o.spec) && canAssign(o.name, o.spec));
     const widgets = Array.isArray(node.widgets_values) ? node.widgets_values : [];
     const aligned = alignWidgets(widgetSpecs, widgets);
     const valueOf = new Map();
     widgetSpecs.forEach((o, index) => { if (aligned.has(index)) valueOf.set(o.name, aligned.get(index)); });
 
     for (const { name, spec, group } of order) {
+      // autogrow 子槽：父输入本身不赋值，只把子槽的连线搬过来
+      const children = childOf.get(name);
+      if (children && children.length) {
+        for (const [childName, childSlot] of children) {
+          if (childSlot?.link == null) continue;
+          const src = linkMap.get(childSlot.link);
+          if (!src) {
+            missing.push(`${childName}(连线丢了)`);
+            continue;
+          }
+          const [srcNode, srcSlot] = resolveSource(src.node, src.slot);
+          inputs[childName] = [String(srcNode), srcSlot];
+        }
+        continue;
+      }
       const slot = uiInputs.get(name);
       if (slot && slot.link != null) {
         const src = linkMap.get(slot.link);

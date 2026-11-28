@@ -450,6 +450,20 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
     if (node.inputs?.state_json !== undefined) {
       extra[nodeId] = { ...(extra[nodeId] || {}), state_json: stateJson };
     }
+    // 角色卡工作流（CharacterCardStudio）：把「这是谁」换成当前角色，画格拍法沿用模板
+    if (node.inputs?.card_state !== undefined) {
+      let base = {};
+      try { base = JSON.parse(node.inputs.card_state); } catch { base = {}; }
+      const w = Number(req.body?.cardWidth) || 0;
+      const h = Number(req.body?.cardHeight) || 0;
+      const card = portrait.buildCardState(base, { name: asset.name, desc: asset.desc || "", width: w, height: h });
+      extra[nodeId] = {
+        ...(extra[nodeId] || {}),
+        card_state: JSON.stringify(card),
+        width: card.width || 2048,
+        height: card.height || 2880,
+      };
+    }
     if (req.body?.style && node.inputs?.style !== undefined) {
       extra[nodeId] = { ...(extra[nodeId] || {}), style: String(req.body.style) };
     }

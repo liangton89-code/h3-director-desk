@@ -364,6 +364,7 @@ function AssetInspector({
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
   const [stateJson, setStateJson] = useState("");
   const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
+  const [cardSize, setCardSize] = useState({ width: 2048, height: 2880 });
   const [sheet, setSheet] = useState<{ views: string[]; prompt: string; descUsed: boolean } | null>(null);
   const [showSheet, setShowSheet] = useState(false);
   const [label, setLabel] = useState("造型室出图");
@@ -414,6 +415,9 @@ function AssetInspector({
     }
   };
 
+  const wfInfo = workflows.find((w) => w.key === wfKey);
+  const isCard = Boolean(wfInfo?.card);
+
   const generate = async () => {
     setGenBusy(true);
     try {
@@ -422,6 +426,10 @@ function AssetInspector({
       form.append("label", label);
       if (stateJson.trim()) form.append("stateJson", stateJson);
       if (!stateJson.trim()) form.append("views", sheetViews);
+      if (isCard) {
+        form.append("cardWidth", String(cardSize.width));
+        form.append("cardHeight", String(cardSize.height));
+      }
       if (activeVariant) form.append("imageVariantId", activeVariant);
       await api.generatePortrait(project.id, asset.id, form);
       toast("已排进队列，出图后自动出现在变体里");
@@ -775,6 +783,8 @@ function AssetInspector({
             </span>
           </div>
         </div>
+        {!isCard && (
+          <>
         <div className="field">
           <label>出图张数</label>
           <div className="row">
@@ -821,6 +831,43 @@ function AssetInspector({
             onChange={(e) => setStateJson(e.target.value)}
           />
         </div>
+          </>
+        )}
+        {isCard && (
+          <>
+            <div className="field">
+              <label>角色卡（Qwen-Image 2.1 · 四格双帧 · 去头身体）</label>
+              <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
+                标题 = {asset.name}；外貌锁定 / 服装锁定 = 这个角色的一致性描述；四格拍法（正面头肩 / 90° 侧头肩 / 正面去头身体 / 90° 侧去头身体）沿用模板。
+                <br />
+                这张不读参考图，所以描述要写全：年龄、发型、脸型、身材、服装、配饰。
+              </div>
+            </div>
+            <div className="field">
+              <label>卡面尺寸</label>
+              <div className="row">
+                <input
+                  className="input mono"
+                  style={{ width: 96 }}
+                  value={cardSize.width}
+                  onChange={(e) => setCardSize((s) => ({ ...s, width: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
+                />
+                <span style={{ color: "var(--faint)" }}>×</span>
+                <input
+                  className="input mono"
+                  style={{ width: 96 }}
+                  value={cardSize.height}
+                  onChange={(e) => setCardSize((s) => ({ ...s, height: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
+                />
+                {([[2048, 2880], [1536, 2160], [1024, 1440]] as const).map(([w, h]) => (
+                  <button key={w} className="btn ghost sm" onClick={() => setCardSize({ width: w, height: h })}>
+                    {w}×{h}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
         <div className="row">
           <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
           <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>

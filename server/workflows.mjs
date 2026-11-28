@@ -115,7 +115,8 @@ const BUILTIN_NAMES = {
   "spark-tts": "SparkTTS 试音",
   "h3-ref2va-hyperflow": "H3 参考生视频（HyperFlow 6 步，吃参考图）",
   "h3-sequence-api": "AICG3D 无限分段（序列 Pika 加速版）",
-  "relayvsr-upscale": "视频超分修复（RelayVSR 2×）"
+  "relayvsr-upscale": "视频超分修复（RelayVSR 2×）",
+  "charcard-qwen-api": "角色卡（Qwen-Image 2.1 四格双帧·去头身体）"
 };
 
 export async function listWorkflows() {
@@ -134,13 +135,18 @@ export async function listWorkflows() {
       // 内置工作流没有 meta：就地解析一次拿节点数与参数映射（4 个文件，代价可忽略）
       let map = meta.map;
       let nodeCount = meta.nodeCount;
-      if (!map || !nodeCount) {
+      let card = meta.card;
+      if (!map || !nodeCount || card === undefined) {
         const raw = await readJson(file);
         if (raw) {
           try {
             const api = normalizeApiWorkflow(raw);
             map = map || detectMap(api);
             nodeCount = nodeCount || Object.keys(api).length;
+            // 角色卡类工作流靠 card_state 吃参数，造型室要按这种模式填
+            if (card === undefined) {
+              card = Object.values(api).some((n) => n?.inputs && n.inputs.card_state !== undefined);
+            }
           } catch {
             /* 坏文件在列表里显示为 0 节点，点开时再报错 */
           }
@@ -155,7 +161,8 @@ export async function listWorkflows() {
         file: entry.name,
         map: map || {},
         note: meta.note || "",
-        nodeCount: nodeCount || 0
+        nodeCount: nodeCount || 0,
+        card: Boolean(card)
       });
     }
   }
