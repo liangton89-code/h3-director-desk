@@ -26,3 +26,7 @@ Thumbs.db
 
 # 临时对比目录
 .cmp/
+
+# 一次性迁移脚本（指向本机私人素材目录，不入库）
+scripts/import-shangyou*.mjs
+.tmp-import-*.bak
