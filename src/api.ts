@@ -1,4 +1,4 @@
-import type { Aspect, Asset, AssetSound, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, ShotTail, WorkflowInfo } from "./types";
+import type { Aspect, Asset, AssetSound, Chapter, ComfyStatus, Job, MediaRef, Project, ProjectSummary, Shot, ShotSegment, ShotTail, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -124,6 +124,27 @@ export const api = {
     request<{ shot: Shot; tail: ShotTail; url: string }>(`/api/projects/${pid}/shots/${sid}/tail`, json(body)),
   clearTail: (pid: string, sid: string) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/tail`, { method: "DELETE" }),
+
+  /** 分段重抽：一个镜头切成几段，只重跑不满意的那几秒 */
+  addSegment: (pid: string, sid: string, body: { seconds?: number; seed?: number; prompt?: string } = {}) =>
+    request<{ segment: ShotSegment; shot: Shot }>(`/api/projects/${pid}/shots/${sid}/segments`, json(body)),
+  patchSegment: (pid: string, sid: string, segId: string, body: { seconds?: number; seed?: number; prompt?: string }) =>
+    request<{ segment: ShotSegment; shot: Shot }>(`/api/projects/${pid}/shots/${sid}/segments/${segId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body)
+    }),
+  deleteSegment: (pid: string, sid: string, segId: string) =>
+    request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/segments/${segId}`, { method: "DELETE" }),
+  previewSegment: (pid: string, sid: string, segId: string, body: { seed?: number; workflowKey?: string } = {}) =>
+    request<{ job: Job; refCount: number; guided: boolean }>(
+      `/api/projects/${pid}/shots/${sid}/segments/${segId}/preview`,
+      json(body)
+    ),
+  concatSegments: (pid: string, sid: string) =>
+    request<{ shot: Shot; preview: MediaRef; url: string; segments: number }>(
+      `/api/projects/${pid}/shots/${sid}/segments/concat`,
+      json({})
+    ),
 
   /** 超分 / 修复：把这条片子的视频拉去 RelayVSR 放大（默认 2×） */
   upscaleShot: (pid: string, sid: string, body: { source?: "preview" | "final"; detail?: number; workflowKey?: string } = {}) =>

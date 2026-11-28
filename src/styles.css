@@ -1947,3 +1947,40 @@ h4 {
 .mat-card.missing .mat-cap .mono {
   color: #b98a5c;
 }
+
+/* 分镜台：分段重抽 */
+.seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.seg-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #0e1015;
+}
+.seg-row .mono {
+  font-size: 11px;
+  color: var(--faint);
+  width: 18px;
+  flex: none;
+}
+.seg-row .inp.num {
+  width: 58px;
+  flex: none;
+}
+.seg-row .seg-seed {
+  width: 96px;
+  font-size: 11px;
+  flex: none;
+}
+.seg-row .label {
+  flex: none;
+}
+.seg-row .btn.tiny {
+  margin-left: auto;
+}

@@ -107,6 +107,16 @@ export interface ShotTail {
   atAt: string;
 }
 
+export interface ShotSegment {
+  id: string;
+  seconds: number;
+  seed: number;
+  /** 只给这一段写的提示词；空就用整镜的 */
+  prompt?: string;
+  media: MediaRef | null;
+  at: string | null;
+}
+
 export interface Shot {
   id: string;
   no: number;
@@ -136,6 +146,8 @@ export interface Shot {
   final: MediaRef | null;
   /** 超分 / 修复产物（RelayVSR 2×） */
   upscale?: MediaRef | null;
+  /** 分段：只重抽不满意的某几秒，抽完可以拼回整镜 */
+  segments?: ShotSegment[];
   createdAt: string;
   updatedAt: string;
 }
@@ -175,12 +187,14 @@ export interface ProjectSummary {
 
 export interface Job {
   id: string;
-  kind: "preview" | "final" | "asset" | "sound" | "upscale" | string;
+  kind: "preview" | "final" | "asset" | "sound" | "upscale" | "segment" | string;
   status: "queued" | "running" | "done" | "error" | "canceled";
   projectId: string;
   projectTitle: string;
   shotId: string;
   shotLabel: string;
+  /** 分段抽卡时带上段 id */
+  segmentId?: string;
   assetId: string;
   chapterTitle: string;
   workflowKey: string;

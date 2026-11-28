@@ -18,3 +18,8 @@ Thumbs.db
 .tmpbuild/
 .refcheck/
 .tmp-*
+
+# 截图
+*.png
+!public/**/*.png
+!director3d/public/**/*.png

@@ -356,7 +356,7 @@ export function ShotsView({
       {/* ---- 右：提示词 / 资源 ---- */}
       <div className="col">
         {shot && chapter ? (
-          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} flushRef={promptFlush} />
+          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} flushRef={promptFlush} jobs={jobs} />
         ) : (
           <div className="empty">选中镜头后在这里写提示词</div>
         )}
@@ -1006,7 +1006,8 @@ function ShotInspector({  project,
   onGoDirector,
   setSelection,
   chapterId,
-  flushRef
+  flushRef,
+  jobs
 }: {
   project: Project;
   shot: Shot;
@@ -1016,6 +1017,7 @@ function ShotInspector({  project,
   chapterId: string;
   /** 把「现在输入框里的提示词」立即存进后端（预览前会调它，保证用的是最新的） */
   flushRef: { current: () => Promise<void> };
+  jobs: Job[];
 }) {
   const [text, setText] = useState(shot.prompt);
   const [showExpanded, setShowExpanded] = useState(false);
@@ -1037,6 +1039,9 @@ function ShotInspector({  project,
   }, [shot.id, shot.prompt, shot.promptEn]);
 
   const source = text;
+
+  const segments = shot.segments || [];
+  const segTotal = segments.reduce((sum, seg) => sum + (Number(seg.seconds) || 0), 0);
 
   /** 停手 600ms 才落盘 */
   const later = (fn: () => Promise<unknown>) => {
@@ -1545,6 +1550,121 @@ function ShotInspector({  project,
 
         {shot.useTail && prevTail ? (
           <p className="hint ok">预览/生产时会自动把上一镜尾帧当首帧，并在提示词末尾追加一行：「{tailLineText}」</p>
+        ) : null}
+      </div>
+
+      <div className="insp-section">
+        <div className="row">
+          <span className="label">分段重抽</span>
+          <div className="spacer" />
+          <span className="label">{segments.length} 段 · 共 {segTotal.toFixed(1)}s</span>
+          <button
+            className="btn tiny ghost"
+            disabled={segments.length >= 12}
+            onClick={async () => {
+              try {
+                await api.addSegment(project.id, shot.id, { seconds: 5 });
+                await onRefresh();
+              } catch (error) {
+                toastError(error);
+              }
+            }}
+          >
+            + 加一段
+          </button>
+        </div>
+        {segments.length === 0 ? (
+          <p className="hint">把不满意的那几秒单独切一段出来抽：抽的时候会拿上一段的末帧当本段第一帧，接得上。</p>
+        ) : (
+          <div className="seg-list">
+            {segments.map((seg, index) => {
+              const busy = jobs.some((j) => j.status === "running" && j.segmentId === seg.id) ||
+                jobs.some((j) => j.status === "queued" && j.segmentId === seg.id);
+              return (
+                <div className="seg-row" key={seg.id}>
+                  <span className="mono">{String(index + 1).padStart(2, "0")}</span>
+                  <input
+                    className="inp num"
+                    type="number"
+                    min={0.5}
+                    max={30}
+                    step={0.5}
+                    value={seg.seconds}
+                    onChange={(e) => {
+                      const next = Math.min(30, Math.max(0.5, Number(e.target.value) || 0.5));
+                      void api.patchSegment(project.id, shot.id, seg.id, { seconds: next }).then(onRefresh).catch(toastError);
+                    }}
+                  />
+                  <span className="label">s</span>
+                  <input
+                    className="inp mono seg-seed"
+                    value={seg.seed}
+                    onChange={(e) => {
+                      const next = Number(e.target.value.replace(/[^0-9]/g, "")) || 0;
+                      void api.patchSegment(project.id, shot.id, seg.id, { seed: next }).then(onRefresh).catch(toastError);
+                    }}
+                    title="这一段的种子，换一个就是重抽"
+                  />
+                  {seg.media?.rel ? (
+                    <a className="tag ok" href={mediaUrl(project.id, seg.media.rel)} target="_blank" rel="noreferrer">
+                      {seg.media.width}×{seg.media.height}
+                    </a>
+                  ) : (
+                    <span className="tag">未抽</span>
+                  )}
+                  <button
+                    className="btn tiny"
+                    disabled={busy}
+                    onClick={async () => {
+                      try {
+                        await api.previewSegment(project.id, shot.id, seg.id, { seed: seg.seed + 1 });
+                        toast(`第 ${index + 1} 段已排队`);
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  >
+                    {busy ? "抽卡中…" : seg.media?.rel ? "重抽" : "抽这段"}
+                  </button>
+                  <button
+                    className="btn tiny ghost"
+                    onClick={async () => {
+                      try {
+                        await api.deleteSegment(project.id, shot.id, seg.id);
+                        await onRefresh();
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {segments.length > 0 ? (
+          <div className="row">
+            <button
+              className="btn tiny"
+              disabled={segments.some((seg) => !seg.media?.rel)}
+              onClick={async () => {
+                try {
+                  await api.concatSegments(project.id, shot.id);
+                  toast("拼好了，已作为新一版预览");
+                  await onRefresh();
+                } catch (error) {
+                  toastError(error);
+                }
+              }}
+            >
+              拼成整镜
+            </button>
+            <span className="label">
+              {segments.some((seg) => !seg.media?.rel) ? "还有段没抽" : "按顺序拼接，结果进版本列表"}
+            </span>
+          </div>
         ) : null}
       </div>
 

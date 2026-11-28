@@ -69,6 +69,13 @@ export function buildShotWorkflow(template, opts = {}) {
   seg.inputs.seconds = Math.min(30, Math.max(0.2, Number(opts.seconds) || 5));
   seg.inputs.seed = Number(opts.seed) || 0;
 
+  // 分段重抽时用上一段的末帧当本段第一帧的锚点，画面才接得上
+  if (opts.guideImage) {
+    api.__guide = { class_type: "LoadImage", inputs: { image: String(opts.guideImage) } };
+    seg.inputs.guide_image = ["__guide", 0];
+    seg.inputs.guide_frame_idx = 0;
+  }
+
   const globalId = nodesOfType(api, "AICG3D_H3SequenceGlobal")[0];
   if (globalId) {
     const g = api[globalId].inputs;

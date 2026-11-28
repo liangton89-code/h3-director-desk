@@ -106,11 +106,13 @@ export async function enqueue(input) {
     chapterTitle: input.chapter?.title || "",
     shotId: input.shot?.id || "",
     shotLabel: input.shot?.title || "",
+    segmentId: input.segmentId || "",
     assetId: input.asset?.id || "",
     label: input.label || input.shot?.title || input.asset?.name || input.kind,
     workflowKey: input.workflowKey,
     params: input.params,
     firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
+    guideFrame: input.guideFrame?.buffer ? { buffer: input.guideFrame.buffer, name: input.guideFrame.name } : null,
     refImages: Array.isArray(input.refImages) ? input.refImages.map((item) => ({ buffer: item.buffer, name: item.name })) : [],
     seed: input.seed === undefined || input.seed === null ? null : Number(input.seed),
     soundLabel: input.soundLabel || "",
@@ -174,6 +176,11 @@ async function buildSequencePrompt(job, api, params) {
     images.push({ filename: uploaded });
   }
   job.refUsed = images.length;
+  let guideImage = "";
+  if (job.guideFrame?.buffer) {
+    guideImage = await comfy.uploadImage(job.guideFrame.buffer, job.guideFrame.name || "guide.png", "首帧参考");
+    job.guideUsed = guideImage;
+  }
   const built = buildShotWorkflow(api, {
     prompt: String(params.prompt || ""),
     seconds: Number(params.seconds) || 5,
@@ -183,6 +190,7 @@ async function buildSequencePrompt(job, api, params) {
     seed: Number.isInteger(params.seed) ? params.seed : job.seed,
     mediaState: images.length ? { images, audios: [], videos: [] } : undefined,
     voiceState: params.voiceState,
+    guideImage,
     prefix: params.prefix
   });
   for (const warning of built.warnings || []) console.warn(`[${job.id}] ${warning}`);
@@ -330,8 +338,14 @@ async function run(job) {
 
   const dir = shotDir(project.id, job.shotId);
   await fsp.mkdir(dir, { recursive: true });
-  // 预览每次另存一份，旧的不覆盖，方便前后版本对比
-  const abs = path.join(dir, job.kind === "preview" ? `preview-${job.id}.mp4` : `${job.kind}.mp4`);
+  // 预览每次另存一份，旧的不覆盖，方便前后版本对比；分段抽卡按段号存
+  const fileName =
+    job.kind === "preview"
+      ? `preview-${job.id}.mp4`
+      : job.kind === "segment"
+        ? `seg-${job.segmentId}.mp4`
+        : `${job.kind}.mp4`;
+  const abs = path.join(dir, fileName);
   const info = await comfy.downloadOutput(entry.outputs, abs);
   const found = findShot(project, job.shotId);
   if (found) {
@@ -349,7 +363,15 @@ async function run(job) {
       width: Number(job.params?.width) || probed.width || 0,
       height: Number(job.params?.height) || probed.height || 0
     };
-    found.shot[job.kind] = record;
+    if (job.kind === "segment") {
+      const seg = (found.shot.segments || []).find((item) => item.id === job.segmentId);
+      if (seg) {
+        seg.media = record;
+        seg.at = record.at;
+      }
+    } else {
+      found.shot[job.kind] = record;
+    }
     found.shot.updatedAt = new Date().toISOString();
 
     if (job.kind === "preview") {
@@ -363,7 +385,7 @@ async function run(job) {
     }
 
     // 勾了「抽尾帧给下一镜」的，出完自动抽一张尾帧（失败不影响任务本身）
-    if (found.shot.exportTail && job.kind !== "upscale") {
+    if (found.shot.exportTail && job.kind !== "upscale" && job.kind !== "segment") {
       const tailAbs = path.join(dir, "tail.jpg");
       try {
         await extractTail(abs, tailAbs);
