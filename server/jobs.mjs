@@ -279,6 +279,7 @@ async function run(job) {
       id: soundId,
       label: job.soundLabel || "试音",
       text: job.soundText || "",
+      source: "comfy",
       file: path.basename(absPath),
       url: toMediaUrl(project.id, absPath),
       voice: job.voiceUsed || {},

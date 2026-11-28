@@ -23,6 +23,8 @@ export interface AssetVoice {
   /** 被选为参考音色的那段样音（出片时写进 H3 voice_state.reference） */
   referenceSoundId?: string;
   referenceFile?: string;
+  referenceStart?: number;
+  referenceDuration?: number;
 }
 
 export interface AssetSound {
@@ -32,6 +34,8 @@ export interface AssetSound {
   file?: string;
   url?: string;
   bytes?: number;
+  seconds?: number;
+  source?: "comfy" | "upload";
   workflowKey?: string;
   seed?: number;
   createdAt: string;

@@ -1,4 +1,4 @@
-import type { Aspect, Asset, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, ShotTail, WorkflowInfo } from "./types";
+import type { Aspect, Asset, AssetSound, Chapter, ComfyStatus, Job, Project, ProjectSummary, Shot, ShotTail, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -71,6 +71,11 @@ export const api = {
     }),
   deleteSound: (pid: string, aid: string, sid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}`, { method: "DELETE" }),
+  uploadVoice: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset; sound: AssetSound; seconds: number }>(`/api/projects/${pid}/assets/${aid}/voice`, {
+      method: "POST",
+      body: form
+    }),
   setVoiceReference: (pid: string, aid: string, sid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}/reference`, { method: "POST" }),
   clearVoiceReference: (pid: string, aid: string, sid: string) =>

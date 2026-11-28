@@ -46,3 +46,18 @@ export function probeSize(videoAbs) {
     });
   });
 }
+
+/** 读音频/视频的时长（秒）；读不到返回 0 */
+export function probeDuration(absPath) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      FFPROBE,
+      ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", absPath],
+      { windowsHide: true }
+    );
+    let out = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.on("error", () => resolve(0));
+    child.on("close", () => resolve(Number(String(out).trim()) || 0));
+  });
+}

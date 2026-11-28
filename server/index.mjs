@@ -11,7 +11,7 @@ import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
-import { FFMPEG, extractFrame, extractTail, runFfmpeg } from "./ffmpeg.mjs";
+import { FFMPEG, extractFrame, extractTail, probeDuration, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
@@ -20,6 +20,7 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 const PROD = process.argv.includes("--prod") || process.env.NODE_ENV === "production";
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 64 * 1024 * 1024 } });
+const AUDIO_EXT = new Set([".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus"]);
 
 store.ensureDirs();
 
@@ -498,6 +499,56 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
   }
 
   res.json({ ok: true, job: created[0], jobs: created, count });
+}));
+
+/* 上传自己的声音当参考音色：存进资产，同时上传进 ComfyUI input，出片时直接做音色克隆 */
+app.post("/api/projects/:id/assets/:aid/voice", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  if (!req.file) throw store.httpError(400, "没收到音频文件");
+
+  const original = String(req.file.originalname || "voice");
+  const ext = (original.match(/\.[a-z0-9]+$/i) || [""])[0].toLowerCase();
+  if (!AUDIO_EXT.has(ext)) {
+    throw store.httpError(400, `只支持 ${[...AUDIO_EXT].join(" / ")} 这些音频格式`);
+  }
+
+  const soundId = store.newId("snd");
+  const fileName = `${soundId}${ext}`;
+  const abs = store.assetPath(project.id, asset.id, fileName);
+  await fsp.mkdir(path.dirname(abs), { recursive: true });
+  await fsp.writeFile(abs, req.file.buffer);
+
+  const uploaded = await comfy.uploadImage(req.file.buffer, `h3desk_voice_${asset.id}_${soundId}${ext}`, "参考音");
+  const seconds = await probeDuration(abs);
+  const label = original.replace(/\.[a-z0-9]+$/i, "").slice(0, 40) || "上传的声音";
+
+  asset.voice = {
+    ...(asset.voice || {}),
+    referenceSoundId: soundId,
+    referenceFile: uploaded,
+    referenceDuration: seconds ? Math.min(30, Math.max(1, Math.round(seconds * 10) / 10)) : 8,
+    referenceStart: 0
+  };
+  asset.sounds = [
+    {
+      id: soundId,
+      label,
+      text: "",
+      source: "upload",
+      file: fileName,
+      url: store.toMediaUrl(project.id, abs),
+      bytes: req.file.size,
+      seconds: seconds || 0,
+      workflowKey: "",
+      seed: 0,
+      createdAt: new Date().toISOString()
+    },
+    ...(asset.sounds || [])
+  ];
+  await store.saveProject(project);
+  res.json({ ok: true, asset, sound: asset.sounds[0], seconds });
 }));
 
 /* 把某段样音设为这个角色的参考音色：上传进 ComfyUI input，出片时写进 H3 的 voice_state.reference */

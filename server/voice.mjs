@@ -41,8 +41,8 @@ export function buildVoiceState(project) {
       seat: roles.length + 1,
       mode: reference ? "reference" : "described",
       reference,
-      reference_start: 0,
-      reference_duration: 8,
+      reference_start: Number(voice.referenceStart) || 0,
+      reference_duration: Number(voice.referenceDuration) || 8,
       rights_confirmed: Boolean(reference),
       picture_index: 0
     });
@@ -127,8 +127,8 @@ export function buildVoiceStateForPrompt(project, promptText) {
       seat: no,
       mode: reference ? "reference" : "described",
       reference,
-      reference_start: 0,
-      reference_duration: 8,
+      reference_start: Number(voice.referenceStart) || 0,
+      reference_duration: Number(voice.referenceDuration) || 8,
       rights_confirmed: Boolean(reference),
       picture_index: pictureByName.get(name) || 0
     });

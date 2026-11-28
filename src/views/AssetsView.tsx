@@ -356,6 +356,8 @@ function AssetInspector({
   const [voice, setVoice] = useState<AssetVoice>(asset.voice || {});
   const [sampleText, setSampleText] = useState("");
   const [soundBusy, setSoundBusy] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const voiceInput = useRef<HTMLInputElement | null>(null);
   const [soundCount, setSoundCount] = useState(3);
 
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
@@ -475,6 +477,24 @@ function AssetInspector({
       toast("已取消参考音色，回到只用文字描述");
     } catch (error) {
       toastError(error);
+    }
+  };
+
+  /* 上传一段自己的录音当参考音色：存进资产、同时传进 ComfyUI，出片时直接克隆 */
+  const uploadVoice = async (file: File) => {
+    if (!file) return;
+    setVoiceBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const out = await api.uploadVoice(project.id, asset.id, form);
+      await onRefresh();
+      const seconds = out.seconds ? `${out.seconds.toFixed(1)} 秒` : "";
+      toast(seconds ? `已上传（${seconds}），已经设为参考音色` : "已上传，已经设为参考音色");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setVoiceBusy(false);
     }
   };
 
@@ -651,12 +671,33 @@ function AssetInspector({
             走 SparkTTS，按上面四个档位合成；一次可出 1–4 段（每段换种子），听完挑一段点「设为参考音」，之后出片 H3
             就照那段克隆音色。
           </div>
+          <div className="row">
+            <button className="btn ghost sm" disabled={voiceBusy} onClick={() => voiceInput.current?.click()}>
+              <IconUpload size={12} /> {voiceBusy ? "上传中…" : "上传声音"}
+            </button>
+            <span style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.5 }}>
+              自己的录音（mp3 / wav / flac / m4a，3–30 秒最稳），传完直接当参考音色
+            </span>
+            <input
+              ref={voiceInput}
+              type="file"
+              accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void uploadVoice(file);
+              }}
+            />
+          </div>
           {sounds.map((s) => (
             <div key={s.id} className="sound-row">
               <div className="sound-meta">
                 <span className="nm" title={s.text || s.label}>
                   {s.label || "试音"}
                 </span>
+                {s.source === "upload" && <span className="tag">上传</span>}
+                {s.seconds ? <span className="tag">{s.seconds.toFixed(1)}s</span> : null}
                 <span className="mono">
                   {new Date(s.createdAt).toLocaleString("zh-CN", { hour12: false })}
                 </span>
