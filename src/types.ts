@@ -253,3 +253,210 @@ export interface ComfyStatus {
   queuePending?: number;
   error?: string;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface FvClipSource {
+  kind: string;
+  id: string;
+  [key: string]: unknown;
+}
+
+
+
+
+
+
+
+
+
+
+
+/* ---------------- 工作台自己的出图 / 剪辑（/api/gen、/api/edits） ---------------- */
+
+/** 本机 ComfyUI 的状态（/api/gen/status 里的 comfy 字段） */
+export interface GenStatus {
+  ok: boolean;
+  base?: string;
+  error?: string;
+  gpu?: string;
+  vramTotalGb?: number;
+  vramFreeGb?: number;
+  queueRunning?: number;
+  queuePending?: number;
+}
+
+/** 一张原生出的图（POST /api/gen/image 的返回） */
+export interface GenImage {
+  file: string;
+  abs?: string;
+  url: string;
+  width: number;
+  height: number;
+  seconds: number;
+}
+
+/** 出图历史里的一条（GET /api/gen/library） */
+export interface GenLibraryItem {
+  file: string;
+  url: string;
+  bytes?: number;
+  mtime?: string;
+}
+
+/** 时间线上的一个片段：source 是素材文件名，不是对象 */
+export interface OwnClip {
+  id: string;
+  start: number;
+  frames: number;
+  source: string;
+  note?: string;
+}
+
+export interface OwnTrack {
+  id: string;
+  kind: string;
+  clips: OwnClip[];
+}
+
+/** 工作台自己的剪辑时间线 */
+export interface OwnEdit {
+  id: string;
+  name: string;
+  fps: number;
+  width: number;
+  height: number;
+  revision: number;
+  updated_at: string;
+  tracks: OwnTrack[];
+}
+
+/** 时间线引用的素材：图片走 /api/gen/file，导入素材走 /api/media */
+export interface OwnSource {
+  file?: string;
+  url: string;
+  image: boolean;
+  bytes?: number;
+}
+
+/** GET /api/edits/:id 的返回：时间线 + 它用到的素材 */
+export interface OwnEditDoc {
+  edit: OwnEdit;
+  sources: Record<string, OwnSource>;
+}
+
+/** 时间线列表里的一条（GET /api/edits） */
+export interface OwnEditItem {
+  id: string;
+  name: string;
+  fps: number;
+  width: number;
+  height: number;
+  frames: number;
+  clips: number;
+  updated_at: string;
+}
+
+/** 导出成的 MP4 */
+export interface OwnExport {
+  file: string;
+  url: string;
+  bytes: number;
+}
+
+
+
+/* ---------------- 工作流栏目（自己的 workflows/*.json） ---------------- */
+
+export interface FlowParam {
+  path: string;
+  node: string;
+  key: string;
+  label: string;
+  kind: "text" | "number" | "seed" | "string";
+  value: string | number;
+  class: string;
+}
+
+export interface FlowItem {
+  file: string;
+  name: string;
+  nodes: number;
+  params: FlowParam[];
+  outputs: string[];
+}
+
+export interface FlowRunFile {
+  file: string;
+  url: string;
+  kind: string;
+  bytes: number;
+}
+
+export interface FlowRun {
+  promptId: string;
+  files: FlowRunFile[];
+  seconds: number;
+}
+/* ---------------- 引擎托管（工作台顺手拉起 ComfyUI） ---------------- */
+
+export interface EngineStatus {
+  ok: boolean;
+  managed: boolean;
+  owner: "self" | "external" | null;
+  pid: number | null;
+  starting: boolean;
+  disabled: boolean;
+  dir: string;
+  python: string;
+  port: number;
+  log: string;
+  gpu: string;
+  vramTotalGb: number;
+  vramFreeGb: number;
+  error: string;
+}/* ---------------- 接入任意 agent ---------------- */
+
+export interface AgentInfo {
+  name: string;
+  version: string;
+  transport: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  workbench: string;
+  doc: string;
+  tools: { name: string; description: string }[];
+}
+
+/** 外部 agent 的接入状态：未配置 / 断开 / 正常 */
+export type AgentLinkState = "unconfigured" | "offline" | "online";
+
+export interface AgentLinkClient {
+  pid: number;
+  name: string;
+  tools: number;
+  lastSeen: number;
+  ageSec: number;
+  online: boolean;
+}
+
+export interface AgentLinkStatus {
+  state: AgentLinkState;
+  online: number;
+  clients: AgentLinkClient[];
+  lastSeen: number;
+  offlineMs: number;
+}

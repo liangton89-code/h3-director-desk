@@ -1,4 +1,4 @@
-import type { Aspect, Asset, AssetSound, Chapter, ComfyStatus, Job, MediaRef, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, WorkflowInfo } from "./types";
+import type { AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -203,7 +203,94 @@ export const api = {
   translate: (text: string) => request<{ en: string }>("/api/translate", json({ text }))
 };
 
+/* ---------------- 工作台自己的出图（/api/gen，本机 ComfyUI 原生工作流） ---------------- */
+
+export const gen = {
+  /** ComfyUI 是否可达；comfy.ok=false 时 comfy.error 里写着原因 */
+  status: () => request<{ ok: boolean; comfy: GenStatus }>("/api/gen/status"),
+  /** 出一张图：同步等落盘，约 30 秒后直接拿结果，没有任务 id 要轮询 */
+  image: (body: { prompt: string; aspect?: string; negative?: string; seed?: number; steps?: number }) =>
+    request<{ ok: boolean; image: GenImage }>("/api/gen/image", json(body)),
+  /** 出图历史：data/out 目录里的图，按修改时间倒序 */
+  library: () => request<{ ok: boolean; items: GenLibraryItem[] }>("/api/gen/library")
+};
+
+/* ---------------- 工作台自己的剪辑时间线（/api/edits，本机 ffmpeg 导出） ---------------- */
+
+export const edits = {
+  list: () => request<{ ok: boolean; items: OwnEditItem[] }>("/api/edits"),
+  create: (body: { name: string; width?: number; height?: number }) =>
+    request<{ ok: boolean; edit: OwnEdit }>("/api/edits", json(body)),
+  get: (id: string) =>
+    request<{ ok: boolean; edit: OwnEdit; sources: Record<string, OwnSource> }>(`/api/edits/${encodeURIComponent(id)}`),
+  /**
+   * 改时间线。revision 对不上时服务端返回 409（ok:false + current_revision + 最新的 edit），
+   * 这里不抛错，交给页面决定「重新读一遍」，避免把 409 当成网络故障。
+   */
+  operations: async (id: string, revision: number, operations: Record<string, unknown>[]) => {
+    const res = await fetch(`/api/edits/${encodeURIComponent(id)}/operations`, json({ revision, operations }));
+    const data = await res.json().catch(() => ({}) as Record<string, unknown>);
+    return data as {
+      ok?: boolean;
+      edit?: OwnEdit;
+      results?: unknown[];
+      error?: { message?: string } | string;
+      current_revision?: number;
+    };
+  },
+  /** 同步导出：几秒后直接拿到 mp4 地址，不用轮询任务 */
+  exportMp4: (id: string) => request<{ ok: boolean; video: OwnExport }>(`/api/edits/${encodeURIComponent(id)}/export`, json({})),
+  /** 上传素材（multipart，字段名 file），进 data/media */
+  upload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ ok: boolean; media: { file: string; url: string } }>("/api/edits/media", { method: "POST", body: form });
+  }
+};
+
+/* ---------------- 工作流栏目（/api/flows，自己列 workflows、自己跑） ---------------- */
+
+export const flow = {
+  list: () => request<{ ok: boolean; items: FlowItem[] }>("/api/flows"),
+  one: (file: string) => request<{ ok: boolean; item: FlowItem }>("/api/flows/one?file=" + encodeURIComponent(file)),
+  run: (file: string, values: Record<string, string | number>) =>
+    request<{ ok: boolean; run: FlowRun }>("/api/flows/run", json({ file, values })),
+  status: () => request<{ ok: boolean; comfy: GenStatus }>("/api/gen/status")
+};
+
+/* ---------------- 引擎托管（/api/engine） ---------------- */
+
+export const engine = {
+  status: () => request<EngineStatus>("/api/engine"),
+  start: () => request<EngineStatus>("/api/engine/start", { method: "POST" }),
+  stop: () => request<EngineStatus>("/api/engine/stop", { method: "POST" })
+};
+
+
+/* ---------------- 从照片出四视图（/api/photoviews，本机 Qwen-Image 2.1 图生图） ---------------- */
+
+export const photoviews = {
+  /** 出一张视图；photo 必带，front 还要 face，side/back 还要 face + front */
+  view: (form: FormData) =>
+    request<{ image: { view: string; file: string; url: string; width: number; height: number; seconds: number; prompt: string } }>(
+      "/api/photoviews/view",
+      { method: "POST", body: form }
+    ),
+  /** 四张存成新角色资产：四视图各一张变体 + 原照片，封面用正面 */
+  create: (pid: string, form: FormData) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/from-photo`, { method: "POST", body: form })
+};
+
 export const mediaUrl = (projectId: string, rel: string) =>
   `/media/${projectId}/${String(rel).split("\\").join("/")}`;
 
-export const exportUrl = (pid: string) => `/api/projects/${pid}/export`;
+export const exportUrl = (pid: string) => `/api/projects/${pid}/export`;/* ---------------- 接入任意 agent（/api/agent） ---------------- */
+
+export const agent = {
+  info: () => request<{ ok: boolean; agent: AgentInfo }>("/api/agent"),
+  doc: () => fetch("/api/agent/connect").then((res) => {
+    if (!res.ok) throw new Error("读不到接入说明（" + res.status + "）");
+    return res.text();
+  }),
+  status: () => request<{ ok: boolean; status: AgentLinkStatus }>("/api/agent/status")
+};

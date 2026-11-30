@@ -1,61 +1,122 @@
-﻿@echo off
+@echo off
+rem ==========================================================================
+rem  一键启动：ComfyUI + H3 导演工作台
+rem  这个脚本可以放在任何位置（跟着仓库走），路径全部相对自己算，不写死盘符。
+rem  可选环境变量：
+rem    COMFY_DIR   ComfyUI 目录（默认自动找：D:\ComfyUI / ..\ComfyUI / %USERPROFILE%\ComfyUI）
+rem    PORT        工作台端口（默认 8787）
+rem    HOST        监听地址（默认 127.0.0.1）
+rem    COMFY_URL   ComfyUI 地址（默认 http://127.0.0.1:8188）
+rem    H3DESK_NO_BROWSER=1  启动后不自动开浏览器（服务器/自检时用）
+rem ==========================================================================
 chcp 65001 >nul
-setlocal
+setlocal enabledelayedexpansion
 title 一键启动 ComfyUI + H3 导演工作台
-set "COMFY_ROOT=D:\ComfyUI"
-set "COMFY_URL=http://127.0.0.1:8188"
-set "DESK_ROOT=D:\director"
-set "DESK_URL=http://127.0.0.1:8787"
-set "NODE=C:\PROGRA~1\nodejs\node.exe"
+
+set "APP=%~dp0"
+if "%APP:~-1%"=="\" set "APP=%APP:~0,-1%"
 set "SYS=%SystemRoot%\System32"
+set "SPAWN=start "" /min /d "%APP%" cmd /c"
+
+if not defined PORT set "PORT=8787"
+if not defined HOST set "HOST=127.0.0.1"
+if not defined COMFY_URL set "COMFY_URL=http://127.0.0.1:8188"
+set "DESK_URL=http://%HOST%:%PORT%"
 
 echo ==========================================
 echo   ComfyUI  +  H3 导演工作台   一键启动
 echo ==========================================
+echo   工作台目录 : %APP%
+echo   工作台地址 : %DESK_URL%
+echo   ComfyUI    : %COMFY_URL%
 echo.
 
-rem ---------- 1. ComfyUI ----------
+rem ---------- 0. 找 node ----------
+set "NODE="
+for /f "delims=" %%i in ('"%SYS%\where.exe" node.exe 2^>nul') do (
+  if not defined NODE set "NODE=%%i"
+)
+if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
+if not defined NODE if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "NODE=%LOCALAPPDATA%\Programs\nodejs\node.exe"
+if not defined NODE (
+  echo [!] 没找到 node.exe。请先安装 Node.js 20 或更高版本，并确保它在 PATH 里。
+  echo     https://nodejs.org/
+  echo.
+  pause
+  exit /b 1
+)
+echo node : %NODE%
+
+rem ---------- 1. 找并启动 ComfyUI ----------
+set "COMFY_ROOT="
+if defined COMFY_DIR if exist "%COMFY_DIR%\main.py" set "COMFY_ROOT=%COMFY_DIR%"
+if not defined COMFY_ROOT if exist "D:\ComfyUI\main.py" set "COMFY_ROOT=D:\ComfyUI"
+if not defined COMFY_ROOT if exist "%APP%\..\ComfyUI\main.py" set "COMFY_ROOT=%APP%\..\ComfyUI"
+if not defined COMFY_ROOT if exist "%USERPROFILE%\ComfyUI\main.py" set "COMFY_ROOT=%USERPROFILE%\ComfyUI"
+
 "%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" ":8188" | "%SYS%\findstr.exe" "LISTENING" >nul 2>&1
 if not errorlevel 1 (
-  echo [1/2] ComfyUI 已在运行，跳过。
+  echo [1/3] ComfyUI 已在运行，直接用它。
 ) else (
-  if not exist "%COMFY_ROOT%\venv\Scripts\python.exe" (
-    echo [!] 缺少 %COMFY_ROOT%\venv\Scripts\python.exe ，跳过 ComfyUI。
+  if not defined COMFY_ROOT (
+    echo [1/3] 没找到 ComfyUI 目录，跳过。工作台照样能开，只是出片/出图这类功能不可用。
+    echo       有 ComfyUI 的话，用环境变量 COMFY_DIR 指过去，或把仓库放到 ComfyUI 旁边。
   ) else (
-    echo [1/2] 启动 ComfyUI，首次加载模型约 1-2 分钟 ...
-    start "ComfyUI 8188" /min /d "%COMFY_ROOT%" cmd /c "set PYTORCH_ALLOC_CONF=expandable_segments:True&& venv\Scripts\python.exe -s main.py --fast-disk --reserve-vram 1 --port 8188"
+    if not exist "%COMFY_ROOT%\venv\Scripts\python.exe" (
+      echo [1/3] %COMFY_ROOT% 里没有 venv\Scripts\python.exe，跳过 ComfyUI。
+    ) else (
+      echo [1/3] 启动 ComfyUI（%COMFY_ROOT%），首次加载模型约 1-2 分钟 ...
+      start "ComfyUI 8188" /min /d "%COMFY_ROOT%" cmd /c "set PYTORCH_ALLOC_CONF=expandable_segments:True&& venv\Scripts\python.exe -s main.py --fast-disk --reserve-vram 1 --port 8188"
+    )
   )
 )
 
-rem ---------- 2. 导演工作台 ----------
-"%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" ":8787" | "%SYS%\findstr.exe" "LISTENING" >nul 2>&1
+rem ---------- 2. 工作台 ----------
+"%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" ":%PORT%" | "%SYS%\findstr.exe" "LISTENING" >nul 2>&1
 if not errorlevel 1 (
-  echo [2/2] 导演工作台已在运行，跳过。
+  echo [2/3] 工作台已在 %PORT% 上运行，跳过。
 ) else (
-  if not exist "%NODE%" (
-    echo [!] 缺少 %NODE% ，跳过导演工作台。
-  ) else (
-    echo [2/2] 启动导演工作台 ...
-    start "H3 导演工作台 8787" /min /d "%DESK_ROOT%" cmd /c "%NODE% server/index.mjs --prod >> .run.log 2>&1"
+  set "MODE=--prod"
+  if not exist "%APP%\dist\index.html" (
+    echo [2/3] 还没构建过前端，先构建一次（几十秒）...
+    pushd "%APP%"
+    "%NODE%" scripts\build-3d.mjs
+    if errorlevel 1 (
+      echo [!] 3D 子应用构建失败，先以开发模式启动。
+      set "MODE="
+    ) else (
+      "%NODE%" node_modules\vite\bin\vite.js build
+      if errorlevel 1 (
+        echo [!] 前端构建失败，先以开发模式启动。
+        set "MODE="
+      )
+    )
+    popd
   )
+  echo [2/3] 启动工作台（!MODE:--prod=生产模式!）...
+  start "H3 导演工作台 %PORT%" /min /d "%APP%" cmd /c "set PORT=%PORT%&& set HOST=%HOST%&& set COMFY_URL=%COMFY_URL%&& "%NODE%" server\index.mjs !MODE! >> .run.log 2>&1"
 )
 
-rem ---------- 3. 等工作台就绪再开浏览器 ----------
-echo 等待工作台就绪，最多 40 秒 ...
-powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest '%DESK_URL%' -UseBasicParsing -TimeoutSec 2;if($r.StatusCode -eq 200){exit 0}}catch{};Start-Sleep -Milliseconds 1000};exit 1"
+rem ---------- 3. 等就绪，再开浏览器 ----------
+echo [3/3] 等工作台就绪，最多 60 秒 ...
+powershell -NoProfile -Command "for($i=0;$i -lt 60;$i++){try{$r=Invoke-WebRequest '%DESK_URL%' -UseBasicParsing -TimeoutSec 2;if($r.StatusCode -eq 200){exit 0}}catch{};Start-Sleep -Milliseconds 1000};exit 1"
 if errorlevel 1 (
-  echo [!] 40 秒内没起来，请看 D:\director\.run.log 里的报错。
+  echo [!] 60 秒内没起来。看这个日志：%APP%\.run.log
   echo.
   pause
   exit /b 1
 )
 
-echo 已就绪，打开浏览器。
-start "" "%DESK_URL%"
+if defined H3DESK_NO_BROWSER (
+  echo 已就绪（按 H3DESK_NO_BROWSER=1 跳过开浏览器）。
+) else (
+  echo 已就绪，打开浏览器。
+  start "" "%DESK_URL%"
+)
+
 echo.
 echo 两个服务各在自己的最小化窗口里跑，关掉对应窗口即停止。
-echo   ComfyUI    : %COMFY_URL%
-echo   导演工作台 : %DESK_URL%
-echo.
-timeout /t 5 >nul
+echo   工作台 : %DESK_URL%
+echo   ComfyUI: %COMFY_URL%
+%SYS%\ping.exe -n 6 127.0.0.1 >nul
 exit /b 0

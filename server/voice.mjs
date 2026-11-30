@@ -102,11 +102,11 @@ export function buildVoiceStateForPrompt(project, promptText) {
     if (tail && !/<Subject|<Picture/.test(tail)) descByNo.set(Number(hit[1]), tail);
   }
 
-  // <Picture M>=文件名 → 角色名 → 图号
+  // <Picture M>=文件名 / 中文「图M=文件名」→ 角色名 → 图号
   const pictureByName = new Map();
-  for (const hit of text.matchAll(/<Picture\s*(\d+)>\s*=\s*([^\s；;，,、。<]+)/g)) {
-    const no = Number(hit[1]);
-    const file = hit[2];
+  for (const hit of text.matchAll(/(?:<Picture\s*(\d+)>|图\s*(\d+))\s*=\s*([^\s；;，,、。<]+)/g)) {
+    const no = Number(hit[1] || hit[2]);
+    const file = hit[3];
     let best = null;
     let bestScore = 0;
     for (const asset of assets) {

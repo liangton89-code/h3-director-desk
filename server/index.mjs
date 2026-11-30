@@ -2,6 +2,7 @@
 import express from "express";
 import multer from "multer";
 import path from "node:path";
+import os from "node:os";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
@@ -12,13 +13,21 @@ import * as comfy from "./comfy.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
+import * as gen from "./gen.mjs";
+import * as edits from "./edits.mjs";
+import * as copilot from "./copilot.mjs";
+import * as agentdoc from "./agentdoc.mjs";
+import * as flows from "./flows.mjs";
+import * as engine from "./engine.mjs";
 import * as portrait from "./portrait.mjs";
+import * as photoviews from "./photoviews.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
 import { renderEdit } from "./edit.mjs";
 import { publicSettings, saveSettings } from "./settings.mjs";
 import { translateText } from "./translate.mjs";
+import { stripCaptionMeta, withNoSubtitleGuard } from "./caption.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -374,6 +383,58 @@ app.post("/api/projects/:id/assets", upload.single("file"), wrap(async (req, res
     asset.cover = variant.id;
   }
   asset.variants.push(variant);
+  project.assets.push(asset);
+  await store.saveProject(project);
+  res.json({ ok: true, asset });
+}));
+
+/* 从照片建角色：前端逐张出完四视图（photo→face→front→side/back），这里一次性落成角色资产 */
+app.post("/api/projects/:id/assets/from-photo", upload.fields([{ name: "photo", maxCount: 1 }]), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  let items = [];
+  try {
+    items = JSON.parse(req.body?.files || "[]");
+  } catch {
+    items = [];
+  }
+  if (!Array.isArray(items) || !items.length) throw store.httpError(400, "没有收到生成好的视图");
+
+  const asset = makeAsset({
+    type: "character",
+    name: String(req.body?.name || "").trim() || "新角色",
+    desc: String(req.body?.desc || "")
+  });
+
+  const photo = req.files?.photo?.[0];
+  if (photo) {
+    const variant = { id: store.newId("var"), label: "原照片", note: "", source: "upload", createdAt: new Date().toISOString() };
+    const saved = await saveVariantFile(project.id, asset.id, variant.id, photo.buffer, fixUploadName(photo.originalname));
+    Object.assign(variant, { file: saved.fileName, url: saved.url });
+    asset.variants.push(variant);
+  }
+
+  let coverVariant = "";
+  for (const item of items) {
+    const abs = gen.resolve(item?.file);
+    if (!fs.existsSync(abs)) throw store.httpError(400, `生成的图不在了：${item?.file}`);
+    const buffer = await fsp.readFile(abs);
+    const label = photoviews.VIEW_TITLES[item?.view] || "视图";
+    const variant = {
+      id: store.newId("var"),
+      label,
+      note: "",
+      source: "comfy",
+      workflowKey: "photoviews",
+      prompt: String(item?.prompt || ""),
+      createdAt: new Date().toISOString()
+    };
+    const saved = await saveVariantFile(project.id, asset.id, variant.id, buffer, `${variant.id}.png`);
+    Object.assign(variant, { file: saved.fileName, url: saved.url });
+    asset.variants.push(variant);
+    if (item?.view === "front") coverVariant = variant.id;
+  }
+  asset.cover = coverVariant || (asset.variants.find((v) => v.label !== "原照片")?.id || asset.variants[0]?.id || "");
+
   project.assets.push(asset);
   await store.saveProject(project);
   res.json({ ok: true, asset });
@@ -872,21 +933,10 @@ function usesEnglish(shot) {
   return Boolean(shot.useEnglish && String(shot.promptEn || "").trim());
 }
 
-/* 画面禁止出现文字的硬约束：序列管线配中文提示词时，模型会把台词、行头当字幕烧进画面 */
-const NO_TEXT_ZH =
-  "画面严禁出现任何字幕、文字、水印、标题条或界面浮层；台词只作为对白发声，不得以文字形式出现在画面上。";
-const NO_TEXT_EN =
-  "Absolutely no subtitles, captions, on-screen text or watermarks anywhere in the frame: dialogue is spoken only and must never be rendered as written text.";
-
-function withNoTextClause(text, english = false) {
-  const body = String(text || "").trim();
-  if (!body || body.includes(NO_TEXT_ZH) || body.includes(NO_TEXT_EN)) return text;
-  return `${body}\n\n${english ? NO_TEXT_EN : NO_TEXT_ZH}`;
-}
-
+/* 字幕清洗逻辑已抽到 ./caption.mjs（用户提示词与工作流内置文本共用同一套规则）。 */
 function shotPromptText(project, shot) {
   const english = usesEnglish(shot);
-  return withNoTextClause(expandPrompt(project, english ? shot.promptEn : shot.prompt), english);
+  return withNoSubtitleGuard(stripCaptionMeta(expandPrompt(project, english ? shot.promptEn : shot.prompt)));
 }
 
 /** 本镜勾了「采用尾帧」且上一镜真有尾帧文件时才返回图片 */
@@ -1251,7 +1301,8 @@ app.post("/api/projects/:id/shots/:sid/segments/split", wrap(async (req, res) =>
   if (existing.length && req.body?.force !== true) {
     throw store.httpError(409, "这个镜头已经有分段了，要按提示词重切就先删掉现有的（或带上 force）");
   }
-  const plan = splitByShots(shot.prompt || shot.promptEn || "");
+  // 切段前先洗掉「字幕/caption」元词：切出来的段提示词若带这类词，分段出片时模型会把字画到画面底部
+  const plan = splitByShots(stripCaptionMeta(shot.prompt || shot.promptEn || ""));
   if (!plan.segments.length) throw store.httpError(400, plan.reason || "切不出分段");
   shot.segments = plan.segments.map((item) => ({
     id: store.newId("seg"),
@@ -1352,10 +1403,9 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/preview", wrap(async (req
     if (frame?.buffer) guideFrame = { buffer: frame.buffer, name: frame.name || "guide.png" };
   }
 
-  const segPrompt = withNoTextClause(
-    String(segment.prompt || "").trim() || shotPromptText(project, found.shot),
-    usesEnglish(found.shot)
-  );
+  // 分段提示词可能来自旧数据（未经清洗），这里再兜底洗一次，确保不会把「字幕/caption」画到画面上
+  const segRaw = stripCaptionMeta(String(segment.prompt || "").trim());
+  const segPrompt = segRaw ? withNoSubtitleGuard(segRaw) : shotPromptText(project, found.shot);
   const refs = await prepareRefs(project, segPrompt);
   const voiceCast = buildVoiceStateForPrompt(project, refs.text);
   const job = await jobs.enqueue({
@@ -1819,6 +1869,181 @@ app.get("/media/:pid/*", wrap(async (req, res) => {
   res.sendFile(abs, { headers: { "Cache-Control": "no-cache" } });
 }));
 
+// 全局右侧 AI 副驾：把对话交给模型，模型自己调工具干真活，事件用 NDJSON 流回前端
+app.post("/api/copilot/chat", wrap(async (req, res) => {
+  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const trimmed = messages
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .slice(-20)
+    .map((m) => ({ role: m.role, content: String(m.content).slice(0, 4000) }));
+  if (!trimmed.length || trimmed[trimmed.length - 1].role !== "user") {
+    throw store.httpError(400, "没有要发给 AI 的话");
+  }
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  const emit = (event) => res.write(`${JSON.stringify(event)}\n`);
+  // 用户 @ 到的对象：只认这几种，其它一律丢掉（不让前端随便塞东西进来）
+  const projectId = String(req.body?.projectId || "");
+  const refs = (Array.isArray(req.body?.refs) ? req.body.refs : [])
+    .slice(0, 24)
+    .filter((ref) => ref && ["shot", "asset", "video", "chapter"].includes(ref.kind) && ref.id)
+    .map((ref) => ({ kind: ref.kind, id: String(ref.id), view: ref.view === "final" ? "final" : ref.view === "preview" ? "preview" : undefined }));
+  try {
+    await copilot.runCopilot({ messages: trimmed, projectId, refs, emit });
+  } catch (error) {
+    emit({ type: "error", message: error.message || String(error) });
+    emit({ type: "done" });
+  } finally {
+    res.end();
+  }
+}));
+
+/* ---------------- 接入任意 agent（本机 MCP + 接入说明） ---------------- */
+app.get("/api/agent", wrap(async (_req, res) => res.json({ ok: true, agent: agentdoc.meta() })));
+
+app.get("/api/agent/connect", wrap(async (req, res) => {
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.send(agentdoc.connect(String(req.query.lang || "zh")));
+}));
+
+// 外部 agent 的 MCP 进程（server/mcp.mjs）打点：未配置 / 断开 / 正常 三态就靠它
+app.post("/api/agent/beat", wrap(async (req, res) => {
+  res.json({ ok: true, status: await agentdoc.beat(req.body || {}) });
+}));
+
+app.get("/api/agent/status", wrap(async (_req, res) => {
+  res.json({ ok: true, status: await agentdoc.status() });
+}));
+
+/* ---------------- 自己出图（直连 ComfyUI 原生工作流，不经过任何外部软件的接口） ---------------- */
+app.post("/api/gen/image", wrap(async (req, res) => {
+  const result = await gen.image({
+    prompt: req.body?.prompt,
+    aspect: req.body?.aspect,
+    negative: req.body?.negative,
+    seed: req.body?.seed,
+    steps: req.body?.steps
+  });
+  res.json({ ok: true, image: result });
+}));
+
+app.get("/api/gen/file/:file", wrap(async (req, res) => {
+  const abs = gen.resolve(req.params.file);
+  if (!fs.existsSync(abs)) throw store.httpError(404, "图片不在了");
+  res.sendFile(abs);
+}));
+
+/* 从照片出一张视图：前端按 photo→face→front→side/back 的顺序一张张调这里 */
+app.post("/api/photoviews/view", upload.fields([
+  { name: "photo", maxCount: 1 },
+  { name: "face", maxCount: 1 },
+  { name: "front", maxCount: 1 }
+]), wrap(async (req, res) => {
+  const received = req.files || {};
+  const files = {};
+  for (const role of ["photo", "face", "front"]) {
+    const item = received[role]?.[0];
+    if (item) files[role] = { buffer: item.buffer, name: fixUploadName(item.originalname) };
+  }
+  const image = await photoviews.run({
+    view: String(req.body?.view || ""),
+    files,
+    seed: Number(req.body?.seed) || undefined,
+    steps: Number(req.body?.steps) || undefined
+  });
+  res.json({
+    ok: true,
+    image: { view: image.view, file: image.file, url: image.url, width: image.width, height: image.height, seconds: image.seconds, prompt: image.prompt }
+  });
+}));
+
+/* 出图引擎状态：只回答「本机 ComfyUI 通不通」，不碰任何外部软件的接口 */
+app.get("/api/gen/status", wrap(async (_req, res) => {
+  res.json({ ok: true, comfy: await comfy.status() });
+}));
+
+/* 工作台自己的出图历史：直接读 data/out 目录，按修改时间倒序，最多 120 条 */
+app.get("/api/gen/library", wrap(async (_req, res) => {
+  const names = await fsp.readdir(gen.OUT_DIR).catch(() => []);
+  const items = [];
+  for (const name of names) {
+    if (!/\.(png|jpe?g|webp)$/i.test(name)) continue;
+    const abs = path.join(gen.OUT_DIR, name);
+    const stat = await fsp.stat(abs).catch(() => null);
+    if (!stat) continue;
+    items.push({
+      file: name,
+      url: `/api/gen/file/${encodeURIComponent(name)}`,
+      bytes: stat.size,
+      mtime: stat.mtime.toISOString()
+    });
+  }
+  items.sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
+  res.json({ ok: true, items: items.slice(0, 120) });
+}));
+
+/* ---------------- 引擎托管（工作台起来顺手拉起 ComfyUI） ---------------- */
+app.get("/api/engine", wrap(async (_req, res) => res.json(await engine.status())));
+
+app.post("/api/engine/start", wrap(async (_req, res) => {
+  console.log("[engine] 收到启动请求");
+  const info = await engine.ensure();
+  console.log(`[engine] 启动结果 ok=${info.ok} owner=${info.owner} error=${info.error || "-"}`);
+  res.json(info);
+}));
+
+app.post("/api/engine/stop", wrap(async (_req, res) => {
+  console.log("[engine] 收到停止请求");
+  const info = await engine.stop();
+  console.log(`[engine] 停止结果 ok=${info.ok}`);
+  res.json(info);
+}));
+
+/* ---------------- 工作流栏目（自己列 workflows、自己跑、产物进 data/out） ---------------- */
+app.get("/api/flows", wrap(async (_req, res) => res.json(await flows.list())));
+
+app.get("/api/flows/one", wrap(async (req, res) => res.json(await flows.get(String(req.query.file || "")))));
+
+app.post("/api/flows/run", wrap(async (req, res) => {
+  res.json(await flows.run({ file: req.body?.file, values: req.body?.values || {} }));
+}));
+
+/* ---------------- 自己的剪辑时间线（data/edits + 本机 ffmpeg） ---------------- */
+const edUpload = multer({ dest: path.join(os.tmpdir(), "h3desk-media"), limits: { fileSize: 2 * 1024 * 1024 * 1024 } });
+
+app.get("/api/edits", wrap(async (_req, res) => res.json({ ok: true, items: await edits.list() })));
+
+app.post("/api/edits", wrap(async (req, res) => {
+  const doc = await edits.create({ name: req.body?.name, width: req.body?.width, height: req.body?.height });
+  res.json({ ok: true, edit: doc });
+}));
+
+app.get("/api/edits/:id", wrap(async (req, res) => res.json({ ok: true, ...(await edits.get(req.params.id)) })));
+
+app.post("/api/edits/:id/operations", wrap(async (req, res) => {
+  const result = await edits.operate(req.params.id, {
+    revision: req.body?.revision,
+    operations: req.body?.operations
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.post("/api/edits/:id/export", wrap(async (req, res) => {
+  const video = await edits.exportMp4(req.params.id);
+  res.json({ ok: true, video });
+}));
+
+app.post("/api/edits/media", edUpload.single("file"), wrap(async (req, res) => {
+  if (!req.file) throw store.httpError(400, "没有收到文件");
+  const saved = await edits.saveMedia(req.file.path, req.file.originalname || "");
+  res.json({ ok: true, media: saved });
+}));
+
+app.get("/api/media/:file", wrap(async (req, res) => {
+  res.sendFile(edits.resolveMedia(req.params.file));
+}));
+
 app.use("/api", (req, res) => {
   console.warn(`[404] ${req.method} ${req.originalUrl}`);
   res.status(404).json({ ok: false, error: `接口不存在：${req.method} ${req.path}` });
@@ -1845,7 +2070,9 @@ if (PROD) {
   const { createServer } = await import("vite");
   const vite = await createServer({
     root: store.ROOT,
-    server: { middlewareMode: true, hmr: { port: PORT + 1 } },
+    // Express 不接管 WebSocket 升级，HMR 通道起不来；显式关掉，免得控制台一直报
+    // 「WebSocket connection failed」。改完前端刷新页面即可，服务端改动重启进程。
+    server: { middlewareMode: true, hmr: false },
     appType: "spa"
   });
   app.use(vite.middlewares);
@@ -1862,4 +2089,24 @@ app.listen(PORT, HOST, () => {
   console.log(`  模式：${PROD ? "生产构建" : "开发（Vite middleware）"}`);
   console.log(`  ComfyUI：${comfy.COMFY_BASE}`);
   console.log(`  数据目录：${store.DATA_DIR}\n`);
+  if (process.argv.includes("--no-engine") || process.env.DIRECTOR_NO_ENGINE === "1") {
+    console.log("  引擎托管：已关闭（--no-engine）\n");
+    return;
+  }
+  console.log("  引擎托管：正在检查本机 ComfyUI…");
+  engine
+    .ensure()
+    .then((info) => {
+      if (info.ok) console.log(`  引擎就绪（${info.owner === "self" ? "本次拉起" : "本来就在跑"}）→ ${comfy.COMFY_BASE}\n`);
+      else console.log(`  引擎没起来：${info.error || "未知原因"}（日志 ${info.log}）\n`);
+    })
+    .catch((error) => console.error("  引擎托管出错：", error));
 });
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    engine.shutdown();
+    process.exit(0);
+  });
+}
+process.on("exit", () => engine.shutdown());

@@ -110,3 +110,27 @@ export const IconRefresh = ({ size }: P) => (
     <path d="M20 4.5V9h-4.5" />
   </svg>
 );
+
+export const IconImage = ({ size }: P) => (
+  <svg {...base(size)}>
+    <rect x="3" y="4.5" width="18" height="15" rx="2" />
+    <circle cx="8.6" cy="9.6" r="1.6" />
+    <path d="M4 17.2l4.8-4.3 3.4 3 2.6-2.4 5.2 4.6" />
+  </svg>
+);
+
+export const IconWand = ({ size }: P) => (
+  <svg {...base(size)}>
+    <path d="M4 20 14.5 9.5" />
+    <path d="M13 8.5l2.5 2.5" />
+    <path d="M17.5 3.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
+    <path d="M7 4l.6 1.6L9.2 6l-1.6.6L7 8.2l-.6-1.6L4.8 6l1.6-.4z" />
+  </svg>
+);
+
+export const IconClock = ({ size }: P) => (
+  <svg {...base(size)}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+  </svg>
+);

@@ -20,3 +20,5 @@ detailed_description:
 
 overall_soundscape: <1-4句环境音+动作音+非语言人声，不含台词与配乐>。
 non_diegetic_music: <1-3句观众可闻、剧中人不可闻的配乐；无则 N/A>。
+
+Constraints: Do not add subtitles, captions, or any burned-in text for the spoken lines. Do not transcribe the dialogue on screen. Do not render spoken content as written words. No watermark, no title card, no logo, no UI overlay.

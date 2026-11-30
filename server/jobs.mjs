@@ -252,11 +252,27 @@ async function run(job) {
 
   const started = Date.now();
   let entry = null;
+  // 掉队检测：引擎重启过 / 队列被清掉时，这条 prompt 在 ComfyUI 那边已经不存在了，
+  // 老代码会一直等到 30 分钟超时，界面就卡在「运行中」。连续怀疑 40 次（约 60 秒）就判死。
+  let missing = 0;
   while (Date.now() - started < 30 * 60 * 1000) {
     await sleep(1500);
     const hist = await comfy.history(promptId).catch(() => null);
     const record = hist?.[promptId];
-    if (!record) continue;
+    if (!record) {
+      const ids = await comfy.queueIds().catch(() => null);
+      if (ids && !ids.has(promptId)) {
+        if (++missing >= 40) {
+          throw new Error(
+            "这条任务在 ComfyUI 那边已经不见了（引擎大概重启过，或者队列被清空），请重新提交。"
+          );
+        }
+      } else if (ids) {
+        missing = 0;
+      }
+      continue;
+    }
+    missing = 0;
     if (record.status?.status_str === "error") {
       const messages = (record.status?.messages || []).map((m) => JSON.stringify(m)).join(" ");
       throw new Error(`ComfyUI 执行报错：${messages.slice(0, 500)}`);

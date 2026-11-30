@@ -1,19 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, agent as agentApi, engine as engineApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
-import type { ComfyStatus, Job, Project, ProjectSummary } from "./types";
+import type { AgentLinkStatus, ComfyStatus, EngineStatus, Job, Project, ProjectSummary } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
 import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
 import { StudioView } from "./views/StudioView";
-import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload } from "./icons";
+import { ImageView } from "./views/ImageView";
+import TimelineView from "./views/TimelineView";
+import WorkflowsView from "./views/WorkflowsView";
+import CopilotDock from "./views/CopilotDock";
+import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload, IconImage, IconClock, IconSpark, IconWand } from "./icons";
 
-export type Tab = "projects" | "assets" | "shots" | "director" | "studio";
+export type Tab = "projects" | "assets" | "images" | "timeline" | "flows" | "shots" | "director" | "studio";
+
+/** 不依赖当前项目的栏目：项目管理、图像视图、剪辑时间线、工作流都能单独用 */
+const STANDALONE: Tab[] = ["projects", "images", "timeline", "flows"];
 
 const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Element }[] = [
   { key: "projects", label: "项目管理", icon: IconFolder },
   { key: "assets", label: "资产库", icon: IconLayers },
+  { key: "images", label: "图像视图", icon: IconImage },
+  { key: "timeline", label: "剪辑时间线", icon: IconClock },
+  { key: "flows", label: "工作流", icon: IconWand },
   { key: "shots", label: "分镜编辑台", icon: IconFilm },
   { key: "director", label: "3D 导演台", icon: IconCube },
   { key: "studio", label: "生产台", icon: IconFactory }
@@ -22,6 +32,9 @@ const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Eleme
 const TAB_TITLE: Record<Tab, string> = {
   projects: "项目管理",
   assets: "资产库",
+  images: "图像视图（出图与修图）",
+  timeline: "剪辑时间线",
+  flows: "工作流（自己跑 ComfyUI 工作流）",
   shots: "分镜编辑台与预览",
   director: "3D 导演台",
   studio: "生产台"
@@ -123,6 +136,109 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** 把工作台接入任意 agent：展示 /api/agent/connect 的说明，可一键复制 */
+const agoText = (sec: number) =>
+  sec < 60 ? `${sec} 秒前` : sec < 3600 ? `${Math.round(sec / 60)} 分钟前` : `${Math.round(sec / 3600)} 小时前`;
+
+const linkText = (link: AgentLinkStatus | null) => {
+  if (!link) return "接入状态 · 读取中";
+  if (link.state === "online") return `接入正常 · ${link.online} 个 agent 在连`;
+  if (link.state === "offline") {
+    const last = link.clients[0];
+    return `已断开 · 上次心跳 ${last ? agoText(last.ageSec) : "未知"}`;
+  }
+  return "未配置 · 还没有 agent 连过";
+};
+
+const linkDetail = (link: AgentLinkStatus | null) => {
+  if (!link || !link.clients.length) return "把下面的说明给一个支持 MCP 的 agent，它启动后这里会变绿";
+  return link.clients
+    .map((row) => `${row.name || "未报名 agent"} · pid ${row.pid} · ${row.online ? "在线" : `${agoText(row.ageSec)}断开`} · ${row.tools} 个工具`)
+    .join("\n");
+};
+
+function AgentDialog({ onClose }: { onClose: () => void }) {
+  const [doc, setDoc] = useState("");
+  const [tools, setTools] = useState<string[]>([]);
+  const [link, setLink] = useState<AgentLinkStatus | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [text, info] = await Promise.all([agentApi.doc(), agentApi.info()]);
+        setDoc(text);
+        setTools(info.agent.tools.map((tool) => tool.name));
+      } catch (error) {
+        toastError(error);
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }, []);
+
+  // 接入状态：弹窗开着时每 10 秒问一次，agent 连上或退出会自己变
+  useEffect(() => {
+    let alive = true;
+    const read = () =>
+      agentApi
+        .status()
+        .then((res) => {
+          if (alive) setLink(res.status);
+        })
+        .catch(() => {});
+    void read();
+    const timer = window.setInterval(read, 10000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(doc);
+      toast("接入说明已复制，粘给任意 agent 就行");
+    } catch {
+      toast("复制失败，手动选中下面的文字复制");
+    }
+  };
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>接入任意 agent</h3>
+          <button className="btn ghost sm" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+        <div className="modal-body">
+          <p className="hint" style={{ marginTop: 0 }}>
+            这段话复制给 Claude Code / Codex / 任何支持 MCP 的 agent，它就能直接操作这个工作台：
+            {tools.length ? `共 ${tools.length} 个工具（${tools.join("、")}）` : "正在读取工具清单…"}
+          </p>
+          <div className="agent-state-row">
+            <span className={`agent-state ${link?.state || ""}`} title={linkDetail(link)}>
+              <i className="engine-dot" />
+              {linkText(link)}
+            </span>
+          </div>
+          <pre className="agent-doc">{busy ? "读取中…" : doc}</pre>
+        </div>
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose}>
+            知道了
+          </button>
+          <button className="btn primary" onClick={() => void copy()} disabled={busy || !doc}>
+            复制说明
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("projects");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -133,6 +249,10 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showAgent, setShowAgent] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(() => localStorage.getItem("h3desk:copilot:open") !== "0");
+  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const [engineBusy, setEngineBusy] = useState(false);
   const [tick, setTick] = useState(0);
   const lastProject = useRef<string>("");
 
@@ -219,10 +339,64 @@ export default function App() {
     };
   }, []);
 
+  // 引擎托管状态（工作台会自己拉起 ComfyUI）
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const info = await engineApi.status();
+        if (alive) setEngine(info);
+      } catch {
+        /* 后台重启时会短暂失败，下一轮就好 */
+      }
+    };
+    void tick();
+    const timer = window.setInterval(tick, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const toggleEngine = useCallback(async () => {
+    if (engineBusy) {
+      toast("上一次操作还在跑，稍等一下");
+      return;
+    }
+    const wasOk = Boolean(engine?.ok);
+    setEngineBusy(true);
+    toast(wasOk ? "正在关掉工作台起的引擎…" : "正在拉起引擎，ComfyUI 大概要 10~30 秒");
+    try {
+      // 拉起最长等 3 分钟（引擎首次加载模型会慢），这里给一个上限，不至于永远转
+      const task = wasOk ? engineApi.stop() : engineApi.start();
+      const info = await Promise.race([
+        task,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("等太久了，请刷新页面看引擎状态（后端可能还在起）")), 200000))
+      ]);
+      setEngine(info);
+      if (info.ok) toast(info.owner === "self" ? "引擎已由工作台拉起" : "引擎本来就在跑");
+      else if (wasOk) toast("已关掉工作台起的引擎");
+      else toast(info.error || "引擎没起来，看一眼 data/logs/comfyui.log");
+    } catch (error) {
+      toastError(error);
+      void engineApi.status().then(setEngine).catch(() => {});
+    } finally {
+      setEngineBusy(false);
+    }
+  }, [engine, engineBusy]);
+
   // 任务队列走 SSE
   useEffect(() => {
-    void api.listJobs().then((d) => setJobs(Array.isArray(d.jobs) ? d.jobs : [])).catch(() => {});
+    const refresh = () => {
+      void api.listJobs()
+        .then((d) => setJobs(Array.isArray(d.jobs) ? d.jobs : []))
+        .catch(() => {});
+    };
+    refresh();
     const es = new EventSource("/api/events");
+    // 断线重连（比如服务端重启过）时对一次账：本地还挂着「运行中」但服务端已经没有的，直接丢掉，
+    // 否则一个死掉的任务会让顶栏永远显示「运行中 · …」而实际什么都没在跑。
+    es.addEventListener("open", refresh);
     es.addEventListener("job", (event) => {
       try {
         const job = JSON.parse((event as MessageEvent).data) as Job;
@@ -292,7 +466,7 @@ export default function App() {
   const comfyOn = !!comfy && !comfy.error;
 
   return (
-    <div className="shell">
+    <div className={`shell${copilotOpen ? " docked" : ""}`}>
       <nav className="rail">
         <div className="rail-brand" title="MiniMax H3 导演工作台">H3</div>
         {TABS.map(({ key, label, icon: Icon }) => (
@@ -300,7 +474,7 @@ export default function App() {
             key={key}
             className={`rail-btn${tab === key ? " active" : ""}`}
             onClick={() => setTab(key)}
-            disabled={!project && key !== "projects"}
+            disabled={!project && !STANDALONE.includes(key)}
           >
             <Icon size={19} />
             <span className="tip">{label}</span>
@@ -366,6 +540,33 @@ export default function App() {
                 <IconDownload size={14} /> 导出 zip
               </a>
             )}
+            <button
+              className={`engine-pill${engine?.ok ? " on" : ""}${engine?.starting || engineBusy ? " wait" : ""}`}
+              title={
+                engine?.ok
+                  ? `引擎在跑（${engine.owner === "self" ? "工作台自己起的" : "外部已有实例"}）${engine.pid ? ` pid ${engine.pid}` : ""}\n点一下关掉`
+                  : `引擎没起来${engine?.error ? `：${engine.error}` : ""}\n点一下拉起`
+              }
+              onClick={() => void toggleEngine()}
+            >
+              <span className="engine-dot" />
+              {engineBusy ? "引擎 · 处理中" : engine?.starting ? "引擎启动中" : engine?.ok ? (engine.owner === "self" ? "引擎 · 自起" : "引擎 · 外部") : "引擎 · 离线"}
+            </button>
+            <button
+              className={`btn ghost sm${copilotOpen ? " on" : ""}`}
+              title="AI 副驾（在任何栏目都能让它直接干活）"
+              onClick={() => {
+                setCopilotOpen((open) => {
+                  localStorage.setItem("h3desk:copilot:open", open ? "0" : "1");
+                  return !open;
+                });
+              }}
+            >
+              <IconSpark size={14} /> AI 副驾
+            </button>
+            <button className="btn ghost sm" title="把工作台接入任意 agent（MCP 接入说明）" onClick={() => setShowAgent(true)}>
+              接入
+            </button>
             <button className="btn ghost sm" title="设置（翻译接口）" onClick={() => setShowSettings(true)}>
               设置
             </button>
@@ -382,7 +583,14 @@ export default function App() {
             />
           )}
 
-          {tab !== "projects" && !project && <div className="empty">还没有选项目</div>}
+          {tab === "images" && <ImageView />}
+
+          {tab === "timeline" && <TimelineView />}
+              {tab === "flows" && <WorkflowsView />}
+
+          {tab !== "projects" && tab !== "images" && tab !== "timeline" && !project && (
+            <div className="empty">还没有选项目</div>
+          )}
 
           {project && tab === "assets" && (
             <AssetsView project={project} setProject={setProject} jobs={jobs} />
@@ -417,7 +625,20 @@ export default function App() {
         </div>
       </div>
 
+      <CopilotDock
+        open={copilotOpen}
+        onClose={() => {
+          setCopilotOpen(false);
+          localStorage.setItem("h3desk:copilot:open", "0");
+        }}
+        project={project}
+        onApplied={() => {
+          if (project) void reloadProject(project.id);
+        }}
+      />
+
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
+      {showAgent && <AgentDialog onClose={() => setShowAgent(false)} />}
 
       {toastMsg && <div className={`toast${toastMsg.error ? " err" : ""}`}>{toastMsg.text}</div>}
     </div>

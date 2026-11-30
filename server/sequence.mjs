@@ -7,6 +7,7 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
+import { stripCaptionInWorkflow } from "./caption.mjs";
 
 /** 本机实际装了的权重，覆盖模板里指向缺失文件的那几项 */
 export const LOCAL_SLOTS = {
@@ -63,6 +64,12 @@ export function buildShotWorkflow(template, opts = {}) {
   const api = JSON.parse(JSON.stringify(template));
   const segId = keepOnlyFirstSegment(api, warnings);
   if (!segId) return { api, warnings };
+
+  // 兜底：工作流模板内置的示例提示词（如 AICG3D_H3PromptSegmentSplit 节点）里
+  // 带着「画面无字幕」这类否定指令——实测否定式同样会让 H3 把字画到画面底部。
+  // 用户提示词在 index.mjs 已清洗，这里把整张图剩下的文本输入再洗一遍。
+  const cleared = stripCaptionInWorkflow(api);
+  if (cleared) warnings.push(`已清除工作流内置字幕指令 ${cleared} 处`);
 
   const seg = api[segId];
   seg.inputs.prompt = String(opts.prompt || "");

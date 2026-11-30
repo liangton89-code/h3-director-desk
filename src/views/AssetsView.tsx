@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { CastPhotoDialog } from "./CastPhotoDialog";
 import { toast, toastError } from "../toast";
 import type { Asset, AssetSound, AssetVoice, Job, Project, Variant, WorkflowInfo } from "../types";
 import { IconPlus, IconSpark, IconTrash, IconUpload, IconRefresh } from "../icons";
@@ -88,6 +89,7 @@ export function AssetsView({
   const [activeId, setActiveId] = useState<string>(project.assets[0]?.id || "");
   const [activeVariant, setActiveVariant] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [castOpen, setCastOpen] = useState(false);
   const newFileRef = useRef<HTMLInputElement>(null);
   const variantFileRef = useRef<HTMLInputElement>(null);
 
@@ -202,6 +204,9 @@ export function AssetsView({
               e.target.value = "";
             }}
           />
+          <button className="btn" style={{ width: "100%", marginTop: 8 }} disabled={busy} onClick={() => setCastOpen(true)}>
+            <IconSpark size={14} /> 从照片建角色
+          </button>
         </div>
       </div>
 
@@ -332,6 +337,17 @@ export function AssetsView({
           </div>
         )}
       </div>
+
+      {castOpen && (
+        <CastPhotoDialog
+          projectId={project.id}
+          onClose={() => setCastOpen(false)}
+          onSaved={(assetId) => {
+            setActiveId(assetId);
+            void refresh();
+          }}
+        />
+      )}
     </div>
   );
 }

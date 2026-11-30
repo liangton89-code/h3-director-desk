@@ -63,6 +63,19 @@ export async function history(promptId) {
   return jsonFetch(`${COMFY_BASE}/history/${encodeURIComponent(promptId)}`, {}, 8000);
 }
 
+/** ComfyUI 当前队列里的 prompt_id 集合（用来判断任务是不是已经不在引擎那边了） */
+export async function queueIds() {
+  const data = await jsonFetch(`${COMFY_BASE}/queue`, {}, 5000);
+  const ids = new Set();
+  for (const bucket of [data?.queue_running || [], data?.queue_pending || []]) {
+    for (const item of bucket) {
+      // 队列项形如 [number, prompt_id, prompt, extra_data, outputs_to_execute]
+      if (typeof item?.[1] === "string") ids.add(item[1]);
+    }
+  }
+  return ids;
+}
+
 export async function interrupt() {
   return jsonFetch(`${COMFY_BASE}/interrupt`, { method: "POST", body: "{}" }, 5000).catch(() => null);
 }

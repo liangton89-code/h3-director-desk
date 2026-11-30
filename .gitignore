@@ -2,8 +2,9 @@
 node_modules/
 dist/
 public/3d/
+.tmpbuild/
 
-# é¡¹ç›®æ•°æ®ï¼ˆä½œå“ã€ç´ æã€ç”Ÿæˆçš„è§†é¢‘éƒ½åœ¨è¿™é‡Œï¼Œä¸è¿›ä»“åº“ï¼‰
+# è¿è¡Œæ—¶æ•°æ®ï¼ˆä½œå“ã€ç´ æã€ç”Ÿæˆçš„è§†é¢‘ã€è®¾ç½®é‡Œçš„ API key éƒ½åœ¨è¿™é‡Œï¼Œç»ä¸å…¥åº“ï¼‰
 data/
 
 # æœ¬åœ°æ‚é¡¹
@@ -12,41 +13,24 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+.workbuddy/
+_tmp/
+tmp_*.json
 
-# è”è°ƒ/è°ƒè¯•ä¸´æ—¶äº§ç‰©
+# è”è°ƒ / è°ƒè¯•ä¸´æ—¶äº§ç‰©
 .smoke*/
-.tmpbuild/
 .refcheck/
+.cmp/
+.tmpframes/
 .tmp-*
-
-# æˆªå›¾
 *.png
 !public/**/*.png
 !director3d/public/**/*.png
 
-# ÁÙÊ±¶Ô±ÈÄ¿Â¼
-.cmp/
-
-# Ò»´ÎĞÔÇ¨ÒÆ½Å±¾£¨Ö¸Ïò±¾»úË½ÈËËØ²ÄÄ¿Â¼£¬²»Èë¿â£©
-scripts/import-shangyou*.mjs
-.tmp-import-*.bak
-
-# Ò»´ÎĞÔÊı¾İÕûÀí½Å±¾Óë³éÖ¡ÁÙÊ±Í¼£¨Ö¸Ïò±¾»úË½ÈËËØ²Ä/³ÉÆ¬£©
-scripts/*shangyou*.mjs
-scripts/diag-*.mjs
-scripts/adapt-*.mjs
-scripts/extend-*.mjs
-scripts/merge-*.mjs
-scripts/regroup-*.mjs
-scripts/restructure-*.mjs
-scripts/rollback-*.mjs
-scripts/split-*.mjs
-scripts/fix-ch1-*.mjs
-scripts/update-*.mjs
-.tmpframes/
-# Ò»´ÎĞÔÊı¾İ´¦Àí½Å±¾²»Èë¿â£ºÖ»±£ÁôÍ¨ÓÃ¹¤¾ß
+# scripts/ åªä¿ç•™é€šç”¨å·¥å…·ï¼Œå…¶ä½™ä¸€æ¬¡æ€§æ•°æ®æ•´ç†è„šæœ¬ä¸å…¥åº“
 scripts/*
 !scripts/build-3d.mjs
 !scripts/convert-ui-workflow.mjs
 !scripts/dev-probe.mjs
 !scripts/fix-double-encoding.mjs
+!scripts/smoke.mjs
