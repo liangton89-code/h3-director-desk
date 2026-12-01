@@ -382,7 +382,7 @@ function AssetInspector({
   const [viewsStep, setViewsStep] = useState("");
 
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
-  const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
+  const [wfKey, setWfKey] = useState(project.workflows.portrait || "charcard-fourref");
   const [stateJson, setStateJson] = useState("");
   const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
   const [cardSize, setCardSize] = useState({ width: 2048, height: 2880 });
@@ -438,6 +438,10 @@ function AssetInspector({
 
   const wfInfo = workflows.find((w) => w.key === wfKey);
   const isCard = Boolean(wfInfo?.card);
+  // 四视图角色卡走自己的接口（/fourview），不跑通用「生成」
+  const fourOnly = wfKey === "charcard-fourref";
+  // 造型室只列造型类工作流，别把分段/超分/试音那些一堆都塞进下拉
+  const portraitWorkflows = workflows.filter((w) => w.key === "charcard-fourref" || /charcard|sixview|photoviews/.test(w.key));
 
   const fourViews = async () => {
     setViewsBusy(true);
@@ -804,13 +808,13 @@ function AssetInspector({
         <div className="field">
           <label>工作流</label>
           <select className="select" value={wfKey} onChange={(e) => setWfKey(e.target.value)}>
-            {workflows.map((w) => (
+            {portraitWorkflows.map((w) => (
               <option key={w.key} value={w.key}>
                 {w.name}
                 {w.builtin ? "（内置）" : ""}
               </option>
             ))}
-            {!workflows.length && <option value="h3-sixview-16step">h3-sixview-16step</option>}
+            {!portraitWorkflows.length && <option value="charcard-fourref">四视图角色卡（一张图四格）</option>}
           </select>
         </div>
         <div className="field">
@@ -825,7 +829,7 @@ function AssetInspector({
             </span>
           </div>
         </div>
-        {!isCard && (
+        {!isCard && !fourOnly && (
           <>
         <div className="field">
           <label>出图张数</label>
@@ -923,13 +927,17 @@ function AssetInspector({
           </div>
         </div>
         <div className="row">
-          <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
-          <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>
-            {genBusy ? "提交中…" : "生成"}
-          </button>
+          {!fourOnly && (
+            <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
+          )}
+          {!fourOnly && (
+            <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>
+              {genBusy ? "提交中…" : "生成"}
+            </button>
+          )}
         </div>
         <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
-          造型室跑的是 ComfyUI 上已装好的 H3 图工作流；出图会存成这个资产的新变体，不会覆盖母版。
+          出图会存成这个资产的新变体，不会覆盖母版。
         </div>
       </div>
 
