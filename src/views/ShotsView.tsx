@@ -1235,6 +1235,59 @@ function appendToSection(text: string, key: string, line: string): string {
   return `${t.slice(0, start)}${body}\n${line}\n\n${t.slice(end).replace(/^\n+/, "")}`;
 }
 
+/** 本子里是否已经给这个角色写过 <Audio N> 声明 */
+function audioDeclaredFor(text: string, name: string): boolean {
+  const esc = String(name || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!esc) return false;
+  return new RegExp(`<Audio\\s*\\d+>[^\\n]{0,60}${esc}`).test(String(text || ""));
+}
+
+/** 名字归一化：去掉 R01_ / C03- 这类编号前缀和括号、下划线、空格 */
+function normVoiceName(value: string): string {
+  return String(value || "")
+    .replace(/\.[a-z0-9]{2,4}$/i, "")
+    .replace(/^[A-Za-z]{1,3}\d{1,3}[彟_-]?/, "")
+    .replace(/[（()）\-_—·、,，。\/\s]/g, "")
+    .toLowerCase();
+}
+
+/** 图号 → 资产：从「参考图清单：图1=XXX.png；…」那行建表 */
+function pictureAssetMap(text: string, assets: Asset[]): Map<number, Asset> {
+  const out = new Map<number, Asset>();
+  for (const hit of String(text || "").matchAll(/图\s*(\d+)\s*[=＝:：]\s*([^\s；;，,、。]+)/g)) {
+    const no = Number(hit[1]);
+    const file = normVoiceName(hit[2]);
+    const asset = assets.find((a) => {
+      const key = normVoiceName(a.name);
+      return key && key.length >= 2 && (file.includes(key) || key.includes(file));
+    });
+    if (asset && !out.has(no)) out.set(no, asset);
+  }
+  return out;
+}
+
+/** <Subject N> → 资产：靠「<Subject N> 是 <Picture M> 中的…」把主体接到图上 */
+function subjectAssetMap(text: string, pictures: Map<number, Asset>): Map<number, Asset> {
+  const out = new Map<number, Asset>();
+  const src = String(text || "");
+  for (const hit of src.matchAll(/<Subject\s*(\d+)>[^\n]{0,40}?<Picture\s*(\d+)>/g)) {
+    const subject = Number(hit[1]);
+    const pic = Number(hit[2]);
+    const asset = pictures.get(pic);
+    if (asset && !out.has(subject)) out.set(subject, asset);
+  }
+  return out;
+}
+function assetOfAudioLine(line: string, assets: Asset[]): Asset | null {
+  const norm = normVoiceName(line);
+  const sorted = assets.filter((a) => a.type === "character").sort((a, b) => b.name.length - a.name.length);
+  for (const asset of sorted) {
+    const key = normVoiceName(asset.name);
+    if (key && key.length >= 2 && norm.includes(key)) return asset;
+  }
+  return null;
+}
+
 type AudioSlot = {
   seat: number;
   name: string;
@@ -1244,27 +1297,46 @@ type AudioSlot = {
   seconds?: number;
 };
 
-/** 按提示词里的 <Audio N>=角色名 列出这镜会加载哪些声音，以及是不是真克隆 */
+/**
+ * 按提示词里的 <Audio N> 行列出这镜会加载哪些声音，以及是不是真克隆。
+ * 不依赖固定写法：`<Audio 1>=林澈`、`<Audio 1> 是 林澈 的音色参考`、`<Audio 1>: reference - …`
+ * 都能认；认不出人名时就在这一行里找资产名，再找不到就空着。
+ */
 function audioSlotsOf(text: string, assets: Asset[]): AudioSlot[] {
-  const nameBySeat = new Map<number, string>();
-  for (const hit of String(text || "").matchAll(/<Audio\s*(\d+)>\s*(?:=|＝|是|:)\s*([^\s，,。；;、<>]{1,20})/g)) {
-    const seat = Number(hit[1]);
-    if (seat && !nameBySeat.has(seat)) nameBySeat.set(seat, hit[2]);
+  // 同一个 <Audio N> 可能出现在多行（参考图清单的「音频参考=<Audio 1>」、subject_definitions 里的声明、
+  // retention_analysis 里的「<Audio 1>: reference - …」），优先取真能对上角色的那行
+  const pictures = pictureAssetMap(text, assets);
+  const subjects = subjectAssetMap(text, pictures);
+  const seatLine = new Map<number, { line: string; score: number; asset: Asset | null }>();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const isPreamble = /参考图清单|音频参考\s*=/.test(line);
+    for (const hit of line.matchAll(/<Audio\s*(\d+)>/g)) {
+      const seat = Number(hit[1]);
+      if (!seat) continue;
+      const subjectNo = Number((line.match(/<Subject\s*(\d+)>/) || [])[1] || 0);
+      const subjectAsset = subjectNo ? subjects.get(subjectNo) || null : null;
+      const asset = assetOfAudioLine(line, assets) || subjectAsset;
+      const declares = /<Audio\s*\d+>\s*(?:=|＝|是|:|：|is\b)/i.test(line);
+      const score = (asset ? 3 : 0) + (declares ? 1 : 0) - (isPreamble ? 6 : 0);
+      const prev = seatLine.get(seat);
+      if (!prev || score > prev.score) seatLine.set(seat, { line, score, asset });
+    }
   }
   const out: AudioSlot[] = [];
-  for (const seat of [...nameBySeat.keys()].sort((a, b) => a - b)) {
-    const wanted = nameBySeat.get(seat) as string;
-    const asset =
-      assets.find((a) => a.name === wanted) ||
-      assets.find((a) => a.name.includes(wanted) || wanted.includes(a.name)) ||
-      null;
+  for (const seat of [...seatLine.keys()].sort((a, b) => a - b)) {
+    const picked = seatLine.get(seat) as { line: string; asset: Asset | null };
+    const line = picked.line;
+    const after = line.slice(line.search(new RegExp(`<Audio\\s*${seat}\\s*>`)) + String(seat).length + 8);
+    const guessedRaw = (after.match(/(?:=|＝|是|:|：)\s*([^\s，,。；;、<>《》“”"']{1,24})/) || [])[1] || "";
+    const guessed = /^(reference|is|the|voice|timbre|clone)$/i.test(guessedRaw) ? "" : guessedRaw;
+    const asset = picked.asset || assets.find((a) => a.name === guessed) || null;
     const voice = asset?.voice || {};
     const sounds = asset?.sounds || [];
     const reference = String(voice.referenceFile || "");
     const sound = sounds.find((s) => s.id === voice.referenceSoundId) || null;
     out.push({
       seat,
-      name: asset?.name || wanted,
+      name: asset?.name || guessed || `第 ${seat} 路`,
       asset,
       mode: reference ? "reference" : "described",
       url: sound?.url,
@@ -1635,6 +1707,9 @@ function ShotInspector({  project,
   const pictureMap = pictureIndex.map;
   const missingPictures = pictureIndex.missing;
   const audioSlots = audioSlotsOf(text, assets);
+  // 已经绑了参考音、但这镜还没写的角色：下面直接列出来一键加
+  const usedVoiceIds = new Set(audioSlots.map((s) => s.asset?.id).filter(Boolean));
+  const voiceReady = assets.filter((a) => a.type === "character" && a.voice?.referenceFile && !usedVoiceIds.has(a.id));
   // H3 靠提示词里的 (S1)/(S2) 说话人标记或 @角色 来锁定音色；都没有就不生效
   const hasSpeakerLabel = /\(\s*S\d+\s*\)/i.test(text);
   const pictureNo = (asset: Asset) => {
@@ -1806,9 +1881,18 @@ function ShotInspector({  project,
     const token = `<Picture ${no}>`;
     const bare = text.slice(0, mention.start) + token + text.slice(caret);
     // 清单里没有的素材，顺便补进参考图清单，编号才站得住
-    const next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
+    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
+    // @ 一个有音色的角色：顺手把 <Audio N> 声明补进去，不写就只能出静音
+    if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(next, asset.name)) {
+      next = appendToSection(next, "subject_definitions", audioLineZh(nextAudioSeat(next), asset));
+    }
     setText(next);
     syncEnAddPicture(asset);
+    if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(enText, asset.name) && shot.promptEn) {
+      const enNext = appendToSection(enText, "subject_definitions", audioLineEn(nextAudioSeat(enText), asset));
+      setEnText(enNext);
+      later(() => api.patchShot(project.id, shot.id, { promptEn: enNext }));
+    }
     setMention(null);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     requestAnimationFrame(() => {
@@ -1876,7 +1960,7 @@ function ShotInspector({  project,
     });
     return (
       <div className="mention-pop">
-        <div className="mp-head">插入参考图（↑↓ 选择，Enter 插入 &lt;Picture N&gt;）</div>
+        <div className="mp-head">插入参考（↑↓ 选择，Enter 插入；有音色的角色会连带写好 &lt;Audio N&gt;）</div>
         {numbered.map(({ asset: a, no }, i) => {
           const cover = a.variants.find((v) => v.id === a.cover) || a.variants[0];
           return (
@@ -1894,6 +1978,7 @@ function ShotInspector({  project,
                 <span className="nm">{a.name}</span>
                 <span className="px">{`<Picture ${no}>`}</span>
                 <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
+                {a.type === "character" && a.voice?.referenceFile ? <span className="ty">+音色</span> : null}
                 {isUsed(a) ? null : <span className="ty new">新</span>}
               </div>
             </div>
@@ -2454,6 +2539,22 @@ function ShotInspector({  project,
               ))}
           </select>
         </div>
+        {voiceReady.length > 0 && (
+          <div className="row" style={{ marginTop: 6, flexWrap: "wrap", gap: 6 }}>
+            <span style={{ fontSize: 11, color: "var(--faint)" }}>已绑参考音、这镜还没用：</span>
+            {voiceReady.map((a) => (
+              <button key={`vr-${a.id}`} className="btn ghost sm" onClick={() => addVoiceRef(a)} title="把这个角色的音色参考补进本镜">
+                + {a.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {audioSlots.length === 0 && (
+          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6, lineHeight: 1.55 }}>
+            这一镜的提示词里还没有 &lt;Audio N&gt; 配音声明，H3 会自己现编声音。
+            从上面的下拉选一个角色，或者点下面带「已绑参考音」的按钮加进来。
+          </div>
+        )}
         {audioSlots.length > 0 ? (
           <>
             {audioSlots.map((slot) => (              <div key={`audio-${slot.seat}`} className="sound-row" style={{ marginTop: 6 }}>
