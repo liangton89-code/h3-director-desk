@@ -440,6 +440,69 @@ app.post("/api/projects/:id/assets/from-photo", upload.fields([{ name: "photo", 
   res.json({ ok: true, asset });
 }));
 
+/*
+ * 造型室：拿这张原图出四视图（Qwen-Image 2.1 图生图）。
+ * 与 /generate（H3 设定图）的区别：身份只认 <Picture 1> 这张原照片，不靠文字描述，
+ * 所以长得更像本人；四张分别是脸部特写 / 正面 / 侧面 / 背面，按顺序互为参考图。
+ */
+app.post("/api/projects/:id/assets/:aid/views", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+
+  // 原图：本次上传 > 指定变体 > 封面
+  let buffer = req.file?.buffer || null;
+  let fileName = fixUploadName(req.file?.originalname || "photo.png");
+  if (!buffer) {
+    const variantId = req.body?.variantId || asset.cover;
+    const variant = asset.variants.find((v) => v.id === variantId) || asset.variants[0];
+    if (variant?.file) {
+      const abs = store.assetPath(project.id, asset.id, variant.file);
+      if (!fs.existsSync(abs)) throw store.httpError(400, "这个变体的图片文件不在了，换一张原图");
+      buffer = await fsp.readFile(abs);
+      fileName = variant.file;
+    }
+  }
+  if (!buffer) throw store.httpError(400, "这个角色还没有图，先传一张原照片");
+
+  const seed = Number(req.body?.seed) || portrait.stableSeed(asset.id);
+  const steps = Number(req.body?.steps) || undefined;
+  const photo = { buffer, name: fileName };
+
+  // 特写只用原图；正面用「原图 + 特写」；侧面/背面再各加一张正面
+  const face = await photoviews.run({ view: "face", files: { photo }, seed, steps });
+  const faceFile = { buffer: await fsp.readFile(face.abs), name: "face.png" };
+  const front = await photoviews.run({ view: "front", files: { photo, face: faceFile }, seed, steps });
+  const frontFile = { buffer: await fsp.readFile(front.abs), name: "front.png" };
+  const rest = await Promise.all(
+    ["side", "back"].map((view) => photoviews.run({ view, files: { photo, face: faceFile, front: frontFile }, seed, steps }))
+  );
+  const results = [face, front, ...rest];
+
+  const LABELS = { face: "四视图·脸部特写", front: "四视图·正面", side: "四视图·侧面", back: "四视图·背面" };
+  const made = [];
+  for (const item of results) {
+    const variant = {
+      id: store.newId("var"),
+      label: LABELS[item.view] || `四视图·${item.view}`,
+      note: "",
+      source: "qwen",
+      workflowKey: "photoviews",
+      prompt: String(item.prompt || ""),
+      createdAt: new Date().toISOString()
+    };
+    const bytes = await fsp.readFile(item.abs);
+    const saved = await saveVariantFile(project.id, asset.id, variant.id, bytes, `${variant.id}.png`);
+    Object.assign(variant, { file: saved.fileName, url: saved.url });
+    asset.variants.push(variant);
+    made.push(variant);
+  }
+  const frontVariant = made.find((v) => v.label === LABELS.front);
+  if (frontVariant) asset.cover = frontVariant.id;
+  await store.saveProject(project);
+  res.json({ ok: true, asset, variants: made, seconds: Math.round(results.reduce((sum, r) => sum + (r.seconds || 0), 0)) });
+}));
+
 app.post("/api/projects/:id/assets/:aid/variants", upload.single("file"), wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);

@@ -34,3 +34,6 @@ scripts/*
 !scripts/dev-probe.mjs
 !scripts/fix-double-encoding.mjs
 !scripts/smoke.mjs
+
+# 本机私人剧本 / 提示词文档，不进仓库
+妈妈再爱我一次-*.md

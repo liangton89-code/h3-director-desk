@@ -1133,11 +1133,11 @@ function ensurePictureInPreamble(preamble: string, no: number, name: string): st
   return text ? `${text}\n参考图清单：${line}。` : `参考图清单：${line}。`;
 }
 
-/** 自由文本里同样补清单（找「参考图清单」那一行，没有就插在段头行之后） */
+/** 自由文本里同样补清单（找「参考图清单」那一行，没有就插在段头行之后）；英文清单沿用 <Picture N>= 写法 */
 function ensurePictureInText(text: string, no: number, name: string): string {
-  const line = `图${no}=${name}.png`;
   const lines = (text || "").split("\n");
   const idx = lines.findIndex((l) => l.includes("参考图清单"));
+  const line = idx >= 0 && /<Picture\s*\d+>/.test(lines[idx]) ? `<Picture ${no}>=${name}.png` : `图${no}=${name}.png`;
   if (idx >= 0) {
     const l = lines[idx].replace(/[。.]\s*$/, "");
     lines[idx] = /[；;]\s*$/.test(l) ? `${l}${line}。` : `${l}；${line}。`;
@@ -1148,11 +1148,37 @@ function ensurePictureInText(text: string, no: number, name: string): string {
   return lines.join("\n");
 }
 
+/** 正文（不含参考图清单那一行）里是否已经引用了这个 <Picture N> */
+function bodyUsesPicture(text: string, no: number): boolean {
+  const token = new RegExp(`<Picture\\s*${no}>\\s*(?![=＝:])`);
+  return (text || "")
+    .split("\n")
+    .filter((l) => !l.includes("参考图清单"))
+    .some((l) => token.test(l));
+}
+
+/** 英文本子里的参考图编号：清单里已经点到这个资产的号，或接在最大号后面 */
+function enPictureNo(enText: string, name: string): number {
+  const items = parsePictureList(enText);
+  let best = 0;
+  let bestScore = 0;
+  for (const item of items) {
+    const score = matchScore(item.file, name);
+    if (score > bestScore) {
+      bestScore = score;
+      best = item.no;
+    }
+  }
+  if (best) return best;
+  return (items.length ? Math.max(...items.map((i) => i.no)) : 0) + 1;
+}
+
 /** 从正文里去掉一个参考图：清单里的「图N=…」条目 + 所有 <Picture N> + @名字 */
 function dropPictureFromText(text: string, no: number, name: string): string {
   let out = text || "";
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   out = out.replace(new RegExp(`[；;]?\\s*图\\s*${no}\\s*[=＝:：][^；;。\\n]*[；;。]?`, "g"), "");
+  out = out.replace(new RegExp(`[；;]?\\s*<Picture\\s*${no}>\\s*[=＝:：][^；;。\\n]*[；;。]?`, "g"), "");
   out = out.replace(new RegExp(`\\s*<Picture\\s*${no}>`, "g"), "");
   out = out.replace(new RegExp(`\\s*@${esc}(?![\\w-])`, "g"), "");
   // 清单分隔符清理：连续分号、行尾悬空分号
@@ -1569,6 +1595,29 @@ function ShotInspector({  project,
     return (used.length ? Math.max(...used) : 0) + 1;
   };
 
+  /** 把资产同步补进英文本子（出片实际用的是它）：清单条目 + 正文 <Picture N> */
+  const syncEnAddPicture = (asset: Asset) => {
+    if (!shot.promptEn) return;
+    const items = parsePictureList(enText);
+    const known = items.find((i) => matchScore(i.file, asset.name) > 0);
+    const no = known ? known.no : enPictureNo(enText, asset.name);
+    let next = known ? enText : ensurePictureInText(enText, no, asset.name);
+    if (!bodyUsesPicture(next, no)) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
+    if (next === enText) return;
+    setEnText(next);
+    later(() => api.patchShot(project.id, shot.id, { promptEn: next }));
+  };
+
+  /** 从英文本子里一起摘掉 */
+  const syncEnDropPicture = (asset: Asset) => {
+    if (!shot.promptEn) return;
+    const hit = parsePictureList(enText).find((i) => matchScore(i.file, asset.name) > 0);
+    if (!hit) return;
+    const next = dropPictureFromText(enText, hit.no, asset.name);
+    setEnText(next);
+    later(() => api.patchShot(project.id, shot.id, { promptEn: next }));
+  };
+
   /** 把资产加进本镜：补一条参考图清单，并在正文末尾插 <Picture N> */
   const addMaterial = (asset: Asset) => {
     const no = pictureNo(asset);
@@ -1577,6 +1626,7 @@ function ShotInspector({  project,
     if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     setText(next);
     setDirty(true);
+    syncEnAddPicture(asset);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     toast(`已把「${asset.name}」加进本镜（<Picture ${no}>）`);
   };
@@ -1592,6 +1642,7 @@ function ShotInspector({  project,
     const next = dropPictureFromText(text, no || 0, asset.name);
     setText(next);
     setDirty(true);
+    syncEnDropPicture(asset);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     // 首帧用的就是它，一起清掉，免得还挂着已删的素材
     if (shot.firstFrame?.type === "asset" && shot.firstFrame.assetId === asset.id) {
@@ -1692,6 +1743,7 @@ function ShotInspector({  project,
     // 清单里没有的素材，顺便补进参考图清单，编号才站得住
     const next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
     setText(next);
+    syncEnAddPicture(asset);
     setMention(null);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     requestAnimationFrame(() => {

@@ -200,7 +200,13 @@ export const api = {
       { ...json(body), method: "PATCH" }
     ),
   /** 把分镜提示词翻成英文 */
-  translate: (text: string) => request<{ en: string }>("/api/translate", json({ text }))
+  translate: (text: string) => request<{ en: string }>("/api/translate", json({ text })),
+  /** 造型室：拿这张资产的原图出四视图（Qwen 图生图） */
+  viewsFromPhoto: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset; variants: { id: string; label: string; url: string; file: string }[]; seconds: number }>(
+      `/api/projects/${pid}/assets/${aid}/views`,
+      { method: "POST", body: form }
+    )
 };
 
 /* ---------------- 工作台自己的出图（/api/gen，本机 ComfyUI 原生工作流） ---------------- */
@@ -280,6 +286,8 @@ export const photoviews = {
   create: (pid: string, form: FormData) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/from-photo`, { method: "POST", body: form })
 };
+
+
 
 export const mediaUrl = (projectId: string, rel: string) =>
   `/media/${projectId}/${String(rel).split("\\").join("/")}`;

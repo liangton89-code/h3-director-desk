@@ -38,8 +38,11 @@ const PROMPTS = {
   back: `{WHO} Turn this person into a full-body view from directly behind: the back of the head, the hair, the shoulders, the back, the back of the clothes and the heels face the camera, the head and the body point the same way, the arms relaxed, the whole body from the top of the head to the feet, ${BACKDROP}. The hair colour, hairstyle and hairline are the same as in <Picture 2>. {BACKBODY} {CLOTHES} ${PHOTO_END}`
 };
 
-/** 保留照片里的服装（FreeVideo 的默认档），所以 CLOTHES 一律留空。 */
-const CLOTHES = "";
+/**
+ * 服装锁定：实测留空时模型会自己改衣服（风衣变西装），所以显式要求照抄 <Picture 1> 的穿着。
+ */
+const CLOTHES =
+  "Wearing exactly the same clothes, shoes and accessories as in <Picture 1>, with the same colours, materials and layering; do not change or restyle the outfit.";
 
 function fill(template, { who = WHO, body = BODY_SAME, backbody = BODY_SAME } = {}) {
   return template

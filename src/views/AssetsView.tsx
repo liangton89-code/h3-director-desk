@@ -378,6 +378,8 @@ function AssetInspector({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceInput = useRef<HTMLInputElement | null>(null);
   const [soundCount, setSoundCount] = useState(3);
+  const [viewsBusy, setViewsBusy] = useState(false);
+  const [viewsStep, setViewsStep] = useState("");
 
   const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "h3-sixview-16step");
@@ -436,6 +438,27 @@ function AssetInspector({
 
   const wfInfo = workflows.find((w) => w.key === wfKey);
   const isCard = Boolean(wfInfo?.card);
+
+  const fourViews = async () => {
+    setViewsBusy(true);
+    setViewsStep("排队…");
+    try {
+      const form = new FormData();
+      if (activeVariant) form.append("variantId", activeVariant);
+      const tick = window.setInterval(() => {
+        setViewsStep((prev) => (prev === "出脸部特写…" ? "出正面…" : prev === "出正面…" ? "出侧面 / 背面…" : "出脸部特写…"));
+      }, 70000);
+      const result = await api.viewsFromPhoto(project.id, asset.id, form);
+      window.clearInterval(tick);
+      toast(`四视图出完了（${result.seconds} 秒），存了 ${result.variants.length} 张变体`);
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setViewsBusy(false);
+      setViewsStep("");
+    }
+  };
 
   const generate = async () => {
     setGenBusy(true);
@@ -886,6 +909,19 @@ function AssetInspector({
             </div>
           </>
         )}
+        <div className="field">
+          <label>用原图出四视图（Qwen 图生图，最像本人）</label>
+          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
+            直接拿左中栏选中的那张图当 &lt;Picture 1&gt;，依次出「脸部特写 → 正面 → 侧面 / 背面」，
+            每张都把前面出好的图再当参考图送进去；四张各存成一个变体，封面换成正视。约 3–5 分钟。
+          </div>
+          <div className="row">
+            <button className="btn" disabled={viewsBusy || !asset.variants.length} onClick={() => void fourViews()}>
+              {viewsBusy ? "出图中…" : "用原图出四视图"}
+            </button>
+            {viewsBusy && <span className="tag accent">{viewsStep}</span>}
+          </div>
+        </div>
         <div className="row">
           <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
           <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>
