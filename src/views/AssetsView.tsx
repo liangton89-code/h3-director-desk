@@ -446,11 +446,11 @@ function AssetInspector({
       const form = new FormData();
       if (activeVariant) form.append("variantId", activeVariant);
       const tick = window.setInterval(() => {
-        setViewsStep((prev) => (prev === "出脸部特写…" ? "出正面…" : prev === "出正面…" ? "出侧面 / 背面…" : "出脸部特写…"));
-      }, 70000);
-      const result = await api.viewsFromPhoto(project.id, asset.id, form);
+        setViewsStep((prev) => (prev === "生成四格…" ? "还在采样…" : "生成四格…"));
+      }, 40000);
+      const result = await api.fourView(project.id, asset.id, form);
       window.clearInterval(tick);
-      toast(`四视图出完了（${result.seconds} 秒），存了 ${result.variants.length} 张变体`);
+      toast(`四视图出完了（${result.seconds} 秒），已存成新变体`);
       await onRefresh();
     } catch (error) {
       toastError(error);
@@ -910,16 +910,16 @@ function AssetInspector({
           </>
         )}
         <div className="field">
-          <label>用原图出四视图（Qwen 图生图，最像本人）</label>
+          <label>用原图出四视图角色卡（一张图四格）</label>
           <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
-            直接拿左中栏选中的那张图当 &lt;Picture 1&gt;，依次出「脸部特写 → 正面 → 侧面 / 背面」，
-            每张都把前面出好的图再当参考图送进去；四张各存成一个变体，封面换成正视。约 3–5 分钟。
+            拿左中栏选中的那张图当 &lt;Picture 1&gt;，直接出一张 2×2 的角色卡：
+            左上正脸头肩、右上后脑头肩、左下无头身体正面、右下无头身体背面（下面两格故意不画头，用来定身长比例）。
+            一张图存成一个变体，约 1–3 分钟。
           </div>
           <div className="row">
             <button className="btn" disabled={viewsBusy || !asset.variants.length} onClick={() => void fourViews()}>
               {viewsBusy ? "出图中…" : "用原图出四视图"}
-            </button>
-            {viewsBusy && <span className="tag accent">{viewsStep}</span>}
+            </button>            {viewsBusy && <span className="tag accent">{viewsStep}</span>}
           </div>
         </div>
         <div className="row">

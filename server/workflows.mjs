@@ -112,6 +112,7 @@ const BUILTIN_NAMES = {
   "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）",
   "spark-tts": "SparkTTS 试音",
   "charcard-qwen-ref": "角色卡（带原图 · Qwen 四格双帧 去头身体）",
+  "charcard-fourref": "四视图角色卡（带原图 · 正脸/后脑/去头正背 一张图）",
   "h3-ref2va-hyperflow": "H3 参考生视频（HyperFlow 6 步，吃参考图）",
   "h3-sequence-api": "AICG3D 无限分段（序列 Pika 加速版）",
   "relayvsr-upscale": "视频超分修复（RelayVSR 2×）",

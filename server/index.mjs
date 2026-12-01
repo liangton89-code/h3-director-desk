@@ -22,6 +22,7 @@ import * as engine from "./engine.mjs";
 import * as precheck from "./precheck.mjs";
 import * as portrait from "./portrait.mjs";
 import * as photoviews from "./photoviews.mjs";
+import * as cardfour from "./cardfour.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
@@ -458,6 +459,57 @@ app.post("/api/projects/:id/assets/from-photo", upload.fields([{ name: "photo", 
  * 与 /generate（H3 设定图）的区别：身份只认 <Picture 1> 这张原照片，不靠文字描述，
  * 所以长得更像本人；四张分别是脸部特写 / 正面 / 侧面 / 背面，按顺序互为参考图。
  */
+app.post("/api/projects/:id/assets/:aid/fourview", upload.single("file"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+
+  // 原图：本次上传 > 指定变体 > 封面
+  let buffer = req.file?.buffer || null;
+  let fileName = fixUploadName(req.file?.originalname || "photo.png");
+  if (!buffer) {
+    const variantId = req.body?.variantId || asset.cover;
+    const variant = asset.variants.find((v) => v.id === variantId) || asset.variants[0];
+    if (variant?.file) {
+      const abs = store.assetPath(project.id, asset.id, variant.file);
+      if (!fs.existsSync(abs)) throw store.httpError(400, "这个变体的图片文件不在了，换一张原图");
+      buffer = await fsp.readFile(abs);
+      fileName = variant.file;
+    }
+  }
+  if (!buffer) throw store.httpError(400, "这个角色还没有图，先传一张原照片");
+
+  const card = portrait.buildFourViewCard({
+    name: asset.name,
+    desc: asset.desc || "",
+    width: Number(req.body?.width) || undefined,
+    height: Number(req.body?.height) || undefined
+  });
+
+  const result = await cardfour.run({
+    photo: { buffer, name: fileName },
+    card,
+    seed: Number(req.body?.seed) || portrait.stableSeed(asset.id),
+    steps: Number(req.body?.steps) || undefined
+  });
+
+  const variant = {
+    id: store.newId("var"),
+    label: "四视图 · 正脸/后脑/去头正背",
+    note: "",
+    source: "qwen",
+    workflowKey: cardfour.WORKFLOW_KEY,
+    prompt: result.prompt,
+    createdAt: new Date().toISOString()
+  };
+  const bytes = await fsp.readFile(result.abs);
+  const saved = await saveVariantFile(project.id, asset.id, variant.id, bytes, `${variant.id}.png`);
+  Object.assign(variant, { file: saved.fileName, url: saved.url });
+  asset.variants.push(variant);
+  await store.saveProject(project);
+  res.json({ ok: true, asset, variant, seconds: result.seconds });
+}));
+
 app.post("/api/projects/:id/assets/:aid/views", upload.single("file"), wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);

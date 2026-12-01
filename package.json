@@ -1,6 +1,6 @@
 {
   "name": "minimax-h3-director-desk",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "type": "module",
   "description": "MiniMax H3 导演工作台：项目管理 / 资产库 / 图像视图 / 剪辑时间线 / 工作流 / 分镜编辑台 / 3D 导演台 / 生产台，单端口本地运行，可被 AI agent 接入。",

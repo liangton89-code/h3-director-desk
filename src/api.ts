@@ -209,7 +209,13 @@ export const api = {
     ),
   /** 把分镜提示词翻成英文 */
   translate: (text: string) => request<{ en: string }>("/api/translate", json({ text })),
-  /** 造型室：拿这张资产的原图出四视图（Qwen 图生图） */
+  /** 造型室：拿这张资产的原图出一张四视图角色卡（一张图四格：正脸/后脑/去头正背） */
+  fourView: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset; variant: { id: string; label: string; url: string; file: string }; seconds: number }>(
+      `/api/projects/${pid}/assets/${aid}/fourview`,
+      { method: "POST", body: form }
+    ),
+  /** 旧的四张分开出图（保留接口，界面已不走） */
   viewsFromPhoto: (pid: string, aid: string, form: FormData) =>
     request<{ asset: Asset; variants: { id: string; label: string; url: string; file: string }[]; seconds: number }>(
       `/api/projects/${pid}/assets/${aid}/views`,
