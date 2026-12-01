@@ -26,7 +26,13 @@ export const api = {
 
   listProjects: () => request<{ projects: ProjectSummary[] }>("/api/projects"),
   getProject: (id: string) => request<{ project: Project }>(`/api/projects/${id}`),
-  createProject: (body: { title: string; intro?: string; aspect?: Aspect }) =>
+  createProject: (body: {
+    title: string;
+    intro?: string;
+    aspect?: Aspect;
+    resolution?: string;
+    workflows?: Partial<Project["workflows"]>;
+  }) =>
     request<{ project: Project }>("/api/projects", json(body)),
   patchProject: (id: string, body: Partial<Pick<Project, "title" | "intro" | "aspect" | "workflows">>) =>
     request<{ project: Project }>(`/api/projects/${id}`, { ...json(body), method: "PATCH" }),

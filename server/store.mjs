@@ -93,7 +93,7 @@ export function summarize(project) {
   };
 }
 
-export function emptyProject({ title, intro, aspect }) {
+export function emptyProject({ title, intro, aspect, resolution, workflows } = {}) {
   const now = new Date().toISOString();
   return {
     version: 1,
@@ -101,9 +101,15 @@ export function emptyProject({ title, intro, aspect }) {
     title: title || "未命名项目",
     intro: intro || "",
     aspect: aspect || "9:16",
+    resolution: resolution || "360P",
     createdAt: now,
     updatedAt: now,
-    workflows: { preview: "h3-sequence-api", production: "" },
+    workflows: {
+      preview: "h3-sequence-api",
+      production: "",
+      upscale: "relayvsr-upscale",
+      ...(workflows && typeof workflows === "object" ? workflows : {})
+    },
     chapters: [],
     assets: [],
   };

@@ -1,5 +1,13 @@
 # 更新记录
 
+## v1.0.4 — 2026-12-01
+
+新建项目当场就能挑工作流。
+
+- 新建项目弹层里加了三个下拉：**预览 / 生产 / 超分**，默认分别对上 `h3-sequence-api`、`aicg3d-dmad-4step`、`relayvsr-upscale`，内置工作流排在前面、导入的标「（导入的）」。建完直接能预览/生产，不用先去生产台改槽。
+- `POST /api/projects` 接收 `workflows`，`store.emptyProject` 支持 `workflows` 与 `resolution`，新项目默认带 `upscale: relayvsr-upscale` 与 `resolution: 360P`。
+- 说明：内置工作流一直都在生产台列表里（不用导入），「导入工作流」只用于你在 ComfyUI 里另外存过的 json。
+
 ## v1.0.3 — 2026-12-01
 
 生产槽被意外改写的问题，以及删掉 pi-H3 两条工作流。
