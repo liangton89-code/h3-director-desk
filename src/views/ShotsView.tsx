@@ -1186,6 +1186,55 @@ function dropPictureFromText(text: string, no: number, name: string): string {
   return out;
 }
 
+/** 这镜下一个可用的音色座位号：已有的 <Audio N> 取最大号 +1 */
+function nextAudioSeat(text: string): number {
+  let max = 0;
+  for (const hit of String(text || "").matchAll(/<Audio\s*(\d+)>/g)) {
+    max = Math.max(max, Number(hit[1]));
+  }
+  return max + 1;
+}
+
+const VOICE_AGE_ZH: Record<string, string> = {
+  child: "儿童",
+  teenager: "少年",
+  young_adult: "青年",
+  adult: "成年",
+  middle_age: "中年",
+  elder: "老年"
+};
+
+/** 用资产里存的音色描述拼一句「<Audio N> 是 XX 的音色参考，…」 */
+function audioLineZh(seat: number, asset: Asset): string {
+  const voice = asset.voice || {};
+  const bits = [
+    voice.gender === "male" ? "男" : voice.gender === "female" ? "女" : "",
+    VOICE_AGE_ZH[voice.age || ""] || ""
+  ].filter(Boolean);
+  const desc = String(voice.desc || "").trim() || bits.join("、") || "音色按参考样音克隆";
+  return `<Audio ${seat}> 是 ${asset.name} 的音色参考，${desc}。`;
+}
+
+function audioLineEn(seat: number, asset: Asset): string {
+  const voice = asset.voice || {};
+  const bits = [voice.gender || "", voice.age || ""].filter(Boolean).join(", ");
+  const desc = String(voice.desc || "").trim() || bits || "clone the timbre from the reference clip";
+  return `<Audio ${seat}> is the voice reference of ${asset.name}: ${desc}; use this timbre only and do not copy the original audio.`;
+}
+
+/** 往指定小节末尾追加一行；小节不存在就补在正文末尾 */
+function appendToSection(text: string, key: string, line: string): string {
+  const t = String(text || "");
+  SECTION_RE.lastIndex = 0;
+  const hits = [...t.matchAll(SECTION_RE)];
+  const i = hits.findIndex((h) => h[2] === key);
+  if (i < 0) return `${t.replace(/\s+$/, "")}\n${line}`;
+  const start = hits[i].index! + hits[i][0].length;
+  const end = i + 1 < hits.length ? hits[i + 1].index! : t.length;
+  const body = t.slice(start, end).replace(/\s+$/, "");
+  return `${t.slice(0, start)}${body}\n${line}\n\n${t.slice(end).replace(/^\n+/, "")}`;
+}
+
 type AudioSlot = {
   seat: number;
   name: string;
@@ -1649,6 +1698,22 @@ function ShotInspector({  project,
       void api.patchShot(project.id, shot.id, { firstFrame: null }).then(onRefresh).catch(toastError);
     }
     toast(`已从本镜摘掉「${asset.name}」`);
+  };
+
+  /** 把某个角色的音色参考加进本镜：subject_definitions 里补一行 <Audio N> 声明 */
+  const addVoiceRef = (asset: Asset) => {
+    const seat = nextAudioSeat(text);
+    const next = appendToSection(text, "subject_definitions", audioLineZh(seat, asset));
+    setText(next);
+    setDirty(true);
+    if (shot.promptEn) {
+      const enSeat = nextAudioSeat(enText);
+      const enNext = appendToSection(enText, "subject_definitions", audioLineEn(enSeat, asset));
+      setEnText(enNext);
+      later(() => api.patchShot(project.id, shot.id, { promptEn: enNext }));
+    }
+    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    toast(`已把「${asset.name}」的音色参考加进本镜（<Audio ${seat}>）`);
   };
 
   /** 从电脑选图直接加进本镜：先建成资产（一张图一个资产），再补进参考图清单 */
@@ -2361,15 +2426,36 @@ function ShotInspector({  project,
           </div>
         )}
 
-        {audioSlots.length > 0 && (
+        <div className="row" style={{ marginTop: 10 }}>
+          <span className="label">本镜的声音</span>
+          <div className="spacer" />
+          <span className="label">
+            {audioSlots.filter((s) => s.mode === "reference").length} 个克隆 / {audioSlots.length} 个
+          </span>
+          <select
+            className="select"
+            style={{ width: 118, height: 26, padding: "0 7px" }}
+            value=""
+            title="把某个角色的音色参考加进这个镜头（在 subject_definitions 补一行 <Audio N>）"
+            onChange={(e) => {
+              const hit = assets.find((a) => a.id === e.target.value);
+              if (hit) addVoiceRef(hit);
+              e.target.value = "";
+            }}
+          >
+            <option value="">+ 加音色参考</option>
+            {assets
+              .filter((a) => a.type === "character")
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                  {a.voice?.referenceFile ? "" : "（没绑参考音）"}
+                </option>
+              ))}
+          </select>
+        </div>
+        {audioSlots.length > 0 ? (
           <>
-            <div className="row" style={{ marginTop: 10 }}>
-              <span className="label">本镜的声音</span>
-              <div className="spacer" />
-              <span className="label">
-                {audioSlots.filter((s) => s.mode === "reference").length} 个克隆 / {audioSlots.length} 个
-              </span>
-            </div>
             {audioSlots.map((slot) => (              <div key={`audio-${slot.seat}`} className="sound-row" style={{ marginTop: 6 }}>
                 <div className="sound-meta">
                   <span className="mono">A{slot.seat}</span>
@@ -2400,6 +2486,11 @@ function ShotInspector({  project,
               </div>
             )}
           </>
+        ) : null}
+        {audioSlots.length === 0 && (
+          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6, lineHeight: 1.55 }}>
+            这镜还没绑音色。点上面「+ 加音色参考」选角色，会在 subject_definitions 里补一行 &lt;Audio N&gt;，出片才按克隆音色说话。
+          </div>
         )}
       </div>
 
