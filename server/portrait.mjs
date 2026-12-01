@@ -126,6 +126,21 @@ function splitLooks(desc) {
 }
 
 /**
+ * 带原图的角色卡（CardSettingsFive + CharacterCardGeneratorSingle）：
+ * 身份只认 <Picture 1>，所以 character_prompt 只写「这是谁 + 长相/穿着照拄原图」，
+ * 再把角色自己的介绍当补充（没有就不写）。
+ */
+export function buildCardSettings(options = {}) {
+  const name = String(options.name || "角色").trim();
+  const looks = splitLooks(options.desc);
+  const extra = [looks.appearance, looks.outfit].filter(Boolean).join("；");
+  const character_prompt =
+    `同 <Picture 1> 中的这个人：同一张脸、同一发型、同一套服装与配色，不要换人、不要美化。` +
+    (extra ? ` 人物设定：${extra}`.slice(0, 600) : "");
+  return { title: name, character_prompt };
+}
+
+/**
  * 按基础角色卡（工作流里自带的那张）生成本角色要用的 card_state。
  * 只换「这是谁」的部分：标题 / 外貌锁定 / 服装锁定；画格（去头身体那套拍法）沿用模板。
  */

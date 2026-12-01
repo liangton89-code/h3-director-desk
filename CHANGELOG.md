@@ -1,5 +1,13 @@
 # 更新记录
 
+## v1.0.2 — 2026-12-01
+
+角色卡也开始吃原图了。
+
+- **新增工作流 `charcard-qwen-ref`（角色卡·带原图）**：走 `AICG3D_CardSettingsFive` → `AICG3D_Qwen21ModelLoader` → `AICG3D_CharacterCardGeneratorSingle`，这三个节点的 `reference_image` 会把上传的那张图当 `<Picture 1>` 送进 `TextEncodeQwenImage21`，所以四格双帧（去头身体）版式也能锁定「同一个人」。
+- 造型室选中这条工作流后，`title` 自动填角色名、`character_prompt` 写成「同 <Picture 1> 中的这个人：同一张脸、同一发型、同一套服装与配色」再接角色自己的介绍；原图仍取左中栏选中的那张变体。
+- 造型室识别「角色卡类」工作流时不再只看 `card_state`，也看 `character_prompt`，所以新工作流会走卡片的参数界面。
+
 ## v1.0.1 — 2026-12-01
 
 修「造型室出的四视图不像本人」。

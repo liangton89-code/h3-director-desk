@@ -579,6 +579,18 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
     if (node.inputs?.state_json !== undefined) {
       extra[nodeId] = { ...(extra[nodeId] || {}), state_json: stateJson };
     }
+    // 带原图的角色卡（CardSettingsFive）：身份只认上传的那张图，这里只写“这是谁”
+    if (node.inputs?.character_prompt !== undefined) {
+      const settings = portrait.buildCardSettings({ name: asset.name, desc: asset.desc || "" });
+      extra[nodeId] = {
+        ...(extra[nodeId] || {}),
+        character_prompt: settings.character_prompt,
+        title: settings.title,
+      };
+      if (req.body?.cardType && node.inputs?.card_type !== undefined) {
+        extra[nodeId] = { ...extra[nodeId], card_type: String(req.body.cardType) };
+      }
+    }
     // 角色卡工作流（CharacterCardStudio）：把「这是谁」换成当前角色，画格拍法沿用模板
     if (node.inputs?.card_state !== undefined) {
       let base = {};
