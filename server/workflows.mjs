@@ -107,8 +107,6 @@ export function listCandidates(api) {
 
 
 const BUILTIN_NAMES = {
-  "pi-h3-dwd-4step": "pi-H3 四步预览",
-  "pi-h3-dwd-2step": "pi-H3 两步极速",
   "h3-sixview-16step": "H3 六视图角色造型",
   "aicg3d-dmad-4step": "AICG3D 无限分段（DMAD 四步）",
   "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）",

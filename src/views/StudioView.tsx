@@ -152,7 +152,8 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
 
   const assign = useCallback(
     async (slot: "preview" | "production" | "upscale", key: string) => {
-      await patchProject({ workflows: { ...project.workflows, [slot]: key } });
+      // 只发改动的那一格：服务端按字段合并，避免用旧快照把另一个槽覆盖掉
+      await patchProject({ workflows: { [slot]: key } as unknown as Project["workflows"] });
       toast(slot === "preview" ? "已设为预览工作流" : slot === "production" ? "已设为生产工作流" : "已设为超分工作流");
     },
     [patchProject, project.workflows]

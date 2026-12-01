@@ -108,8 +108,15 @@ app.patch("/api/projects/:id", wrap(async (req, res) => {
       }
     }
   }
-  for (const key of ["title", "intro", "aspect", "resolution", "workflows"]) {
+  for (const key of ["title", "intro", "aspect", "resolution"]) {
     if (body[key] !== undefined) project[key] = body[key];
+  }
+  // workflows 按字段合并：只传 { preview: "x" } 就只改预览槽，不会把生产槽抹掉
+  if (body.workflows !== undefined) {
+    if (typeof body.workflows !== "object" || body.workflows === null) {
+      throw store.httpError(400, "workflows 要是个对象");
+    }
+    project.workflows = { ...(project.workflows || {}), ...body.workflows };
   }
   res.json({ ok: true, project: await store.saveProject(project) });
 }));
@@ -1041,7 +1048,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   if (!found) throw store.httpError(404, "镜头不存在");
   const aspect = found.shot.aspect || project.aspect || "9:16";
   const dims = DIMS[aspect] || DIMS["9:16"];
-  const workflowKey = project.workflows?.preview || "pi-h3-dwd-4step";
+  const workflowKey = project.workflows?.preview || "h3-sequence-api";
   const tail = await tailFrameBuffer(project, found.shot);
   const frame = tail || (await firstFrameBuffer(project, found.shot));
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
@@ -1119,7 +1126,7 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const chapter = project.chapters.find((c) => c.id === req.params.cid);
   if (!chapter) throw store.httpError(404, "章不存在");
-  const workflowKey = req.body?.workflowKey || project.workflows?.preview || "pi-h3-dwd-4step";
+  const workflowKey = req.body?.workflowKey || project.workflows?.preview || "h3-sequence-api";
   const onlyMissing = req.body?.onlyMissing !== false;
   const queued = [];
   for (const shot of chapter.shots) {

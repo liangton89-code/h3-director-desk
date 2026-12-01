@@ -103,7 +103,7 @@ export function emptyProject({ title, intro, aspect }) {
     aspect: aspect || "9:16",
     createdAt: now,
     updatedAt: now,
-    workflows: { preview: "pi-h3-dwd-4step", production: "" },
+    workflows: { preview: "h3-sequence-api", production: "" },
     chapters: [],
     assets: [],
   };

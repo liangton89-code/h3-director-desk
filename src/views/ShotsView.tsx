@@ -506,7 +506,7 @@ function Stage({
       // 先把提示词存最新的，再拿去跑（不然刚改的字还没落盘，跑的还是上一版）
       await beforePreview();
       await api.previewShot(project.id, shot.id);
-      toast(`预览已排队（${project.workflows?.preview || "pi-h3-dwd-4step"}）`);
+      toast(`预览已排队（${project.workflows?.preview || "h3-sequence-api"}）`);
     } catch (error) {
       toastError(error);
     } finally {
@@ -904,7 +904,7 @@ function Stage({
                 <IconFilm size={24} />
                 <div>这个镜头还没出片</div>
                 <div style={{ fontSize: 11.5 }}>
-                写提示词 → 一键预览（{project.workflows?.preview || "pi-h3-dwd-4step"}）
+                写提示词 → 一键预览（{project.workflows?.preview || "h3-sequence-api"}）
               </div>
               </div>
             )}
