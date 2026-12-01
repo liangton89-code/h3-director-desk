@@ -19,6 +19,7 @@ import * as copilot from "./copilot.mjs";
 import * as agentdoc from "./agentdoc.mjs";
 import * as flows from "./flows.mjs";
 import * as engine from "./engine.mjs";
+import * as precheck from "./precheck.mjs";
 import * as portrait from "./portrait.mjs";
 import * as photoviews from "./photoviews.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
@@ -48,6 +49,11 @@ const wrap = (fn) => (req, res) =>
   });
 
 /* ---------------- 基础状态 ---------------- */
+
+app.get("/api/precheck", wrap(async (req, res) => {
+  const result = await precheck.getCheck({ refresh: req.query.refresh === "1" });
+  res.json(result);
+}));
 
 app.get("/api/health", wrap(async (_req, res) => {
   res.json({
@@ -2173,6 +2179,7 @@ app.listen(PORT, HOST, () => {
   console.log(`  数据目录：${store.DATA_DIR}\n`);
   if (process.argv.includes("--no-engine") || process.env.DIRECTOR_NO_ENGINE === "1") {
     console.log("  引擎托管：已关闭（--no-engine）\n");
+    reportPrecheck();
     return;
   }
   console.log("  引擎托管：正在检查本机 ComfyUI…");
@@ -2182,8 +2189,29 @@ app.listen(PORT, HOST, () => {
       if (info.ok) console.log(`  引擎就绪（${info.owner === "self" ? "本次拉起" : "本来就在跑"}）→ ${comfy.COMFY_BASE}\n`);
       else console.log(`  引擎没起来：${info.error || "未知原因"}（日志 ${info.log}）\n`);
     })
-    .catch((error) => console.error("  引擎托管出错：", error));
+    .catch((error) => console.error("  引擎托管出错：", error))
+    .finally(() => reportPrecheck());
 });
+
+/** 启动自检：把缺的模型/节点/工具打到控制台，界面也会读同一份结果 */
+function reportPrecheck() {
+  precheck
+    .getCheck({ refresh: true })
+    .then((result) => {
+      console.log(`  环境自检：${result.summary}`);
+      for (const item of result.checks) {
+        if (item.level === "ok") continue;
+        const mark = item.level === "error" ? "✗" : "!";
+        console.log(`   ${mark} ${item.label}：${String(item.detail).slice(0, 300)}`);
+        if (item.fix) {
+          for (const line of String(item.fix).split("\n")) console.log(`       ${line}`);
+        }
+      }
+      if (!result.ok) console.log("  → 界面右上角「环境」能看到完整清单与下载位置\n");
+      else console.log("\n");
+    })
+    .catch((error) => console.error("  环境自检出错：", error));
+}
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {

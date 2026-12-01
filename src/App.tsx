@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, agent as agentApi, engine as engineApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
-import type { AgentLinkStatus, ComfyStatus, EngineStatus, Job, Project, ProjectSummary } from "./types";
+import type { AgentLinkStatus, ComfyStatus, EngineStatus, Job, PrecheckResult, Project, ProjectSummary } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
 import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
 import { StudioView } from "./views/StudioView";
+import { PrecheckDialog } from "./views/PrecheckDialog";
 import { ImageView } from "./views/ImageView";
 import TimelineView from "./views/TimelineView";
 import WorkflowsView from "./views/WorkflowsView";
@@ -241,6 +242,8 @@ function AgentDialog({ onClose }: { onClose: () => void }) {
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("projects");
+  const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
+  const [showPrecheck, setShowPrecheck] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -306,6 +309,17 @@ export default function App() {
         setHas3d(health.has3d);
       } catch (error) {
         toastError(error);
+      }
+      // 启动自检：缺模型/节点就自动弹一次，别让人跑到一半才撞墙
+      try {
+        const result = await api.precheck(true);
+        setPrecheck(result);
+        if (!result.passed && sessionStorage.getItem("h3desk:precheck:shown") !== "1") {
+          sessionStorage.setItem("h3desk:precheck:shown", "1");
+          setShowPrecheck(true);
+        }
+      } catch {
+        /* 自检失败不挡启动 */
       }
       const list = await reloadProjects();
       const last = localStorage.getItem("h3desk:last");
@@ -567,6 +581,17 @@ export default function App() {
             <button className="btn ghost sm" title="把工作台接入任意 agent（MCP 接入说明）" onClick={() => setShowAgent(true)}>
               接入
             </button>
+            <button
+              className={`btn ghost sm env-pill${precheck && !precheck.passed ? " bad" : precheck ? " good" : ""}`}
+              title={
+                precheck
+                  ? `环境自检：${precheck.summary}（点开看清单与下载位置）`
+                  : "环境自检：还没查过（点开检查）"
+              }
+              onClick={() => setShowPrecheck(true)}
+            >
+              环境{precheck ? (precheck.passed ? " ✓" : ` · ${precheck.errors}`) : ""}
+            </button>
             <button className="btn ghost sm" title="设置（翻译接口）" onClick={() => setShowSettings(true)}>
               设置
             </button>
@@ -637,6 +662,7 @@ export default function App() {
         }}
       />
 
+      {showPrecheck && <PrecheckDialog onClose={() => setShowPrecheck(false)} />}
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
       {showAgent && <AgentDialog onClose={() => setShowAgent(false)} />}
 

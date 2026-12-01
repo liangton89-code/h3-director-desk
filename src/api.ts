@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -20,6 +20,8 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const api = {
+  precheck: (refresh = false) =>
+    request<PrecheckResult>(`/api/precheck${refresh ? "?refresh=1" : ""}`),
   health: () => request<{ ok: boolean; dataDir: string; comfy: string; has3d: boolean }>("/api/health"),
   comfyStatus: () => request<ComfyStatus>("/api/comfy/status"),
   interrupt: () => request<{ ok: boolean }>("/api/comfy/interrupt", { method: "POST" }),

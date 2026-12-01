@@ -460,3 +460,24 @@ export interface AgentLinkStatus {
   lastSeen: number;
   offlineMs: number;
 }
+
+/** 启动自检的一项 */
+export interface PrecheckCheck {
+  id: string;
+  level: "ok" | "warn" | "error";
+  label: string;
+  detail: string;
+  fix?: string;
+}
+
+/** GET /api/precheck 的结果 */
+export interface PrecheckResult {
+  ok: boolean;
+  /** 全部必需项都通过了吗（ok 只表示接口成功） */
+  passed: boolean;
+  checkedAt: string;
+  summary: string;
+  errors: number;
+  warns: number;
+  checks: PrecheckCheck[];
+}

@@ -3149,3 +3149,87 @@ h4 {
   font-size: 11px;
   color: var(--faint);
 }
+
+/* 环境自检弹层 */
+.env-pill.good {
+  border-color: rgba(90, 170, 120, 0.45);
+  color: #9fd6b4;
+}
+.env-pill.bad {
+  border-color: rgba(224, 96, 77, 0.55);
+  color: #f0a294;
+}
+.precheck .modal-head {
+  align-items: baseline;
+}
+.precheck .pc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow: auto;
+}
+.pc-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #0e1015;
+}
+.pc-row.error {
+  border-color: rgba(224, 96, 77, 0.4);
+  background: #16100f;
+}
+.pc-row.warn {
+  border-color: rgba(217, 161, 92, 0.35);
+}
+.pc-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #4b5563;
+}
+.pc-dot.ok {
+  background: #4c9a6a;
+}
+.pc-dot.warn {
+  background: var(--accent);
+}
+.pc-dot.error {
+  background: #e0604d;
+}
+.pc-label {
+  font-size: 12.5px;
+  color: var(--text);
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.pc-detail {
+  font-size: 11.5px;
+  color: var(--dim);
+  word-break: break-all;
+}
+.pc-fix {
+  margin: 6px 0 0;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: #0a0c10;
+  border: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #cfd4dd;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.pc-foot-hint {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--faint);
+}
