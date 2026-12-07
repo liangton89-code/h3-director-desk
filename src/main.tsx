@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import "./assetsCanvas.css";
 
 /** 渲染期出错时给出可读信息，而不是一片黑屏 */
 class CrashGuard extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {

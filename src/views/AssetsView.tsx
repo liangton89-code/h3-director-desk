@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { CastPhotoDialog } from "./CastPhotoDialog";
+import { AssetsCanvas } from "./AssetsCanvas";
 import { toast, toastError } from "../toast";
 import type { Asset, AssetSound, AssetVoice, Job, Project, Variant, WorkflowInfo } from "../types";
 import { IconPlus, IconSpark, IconTrash, IconUpload, IconRefresh } from "../icons";
 
 const TYPE_LABEL: Record<string, string> = { character: "角色", scene: "场景", prop: "道具" };
+/** 三视图的尺寸档位（和 server/portrait.mjs 的 THREE_VIEW_SIZES 对齐，宽高都要能被 8 整除） */
+const THREE_VIEW_SIZES = [
+  { width: 4608, height: 3072, label: "4608×3072（默认，14MP）" },
+  { width: 3840, height: 2560, label: "3840×2560（10MP）" },
+  { width: 3072, height: 2048, label: "3072×2048（6MP）" },
+  { width: 2304, height: 1536, label: "2304×1536（最省）" }
+];
 const TYPES = ["all", "character", "scene", "prop"] as const;
 
 function coverOf(asset: Asset): Variant | null {
@@ -34,26 +42,6 @@ const VOICE_PACES: { value: NonNullable<AssetVoice["pace"]>; label: string }[] =
 ];
 
 /** 从「音色：…」这句中文里猜档位，猜错可以手改。 */
-function AssetStage({ asset, variantId }: { asset: Asset; variantId: string }) {
-  const v = asset.variants.find((x) => x.id === variantId) || coverOf(asset);
-  if (!v) return null;
-  const isVideo = /\.(mp4|webm)$/i.test(v.file || "");
-  return (
-    <div className="asset-stage">
-      {isVideo ? (
-        <video src={v.url} muted loop autoPlay playsInline />
-      ) : (
-        <img src={v.url} alt={v.label} />
-      )}
-      <div className="stage-cap">
-        <span>{v.label || "变体"}</span>
-        <div className="spacer" />
-        {v.id === asset.cover && <span className="tag accent">封面</span>}
-      </div>
-    </div>
-  );
-}
-
 function guessVoice(line: string): AssetVoice {
   const text = String(line || "");
   const out: AssetVoice = {};
@@ -90,8 +78,9 @@ export function AssetsView({
   const [activeVariant, setActiveVariant] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [focusTick, setFocusTick] = useState(0);
   const newFileRef = useRef<HTMLInputElement>(null);
-  const variantFileRef = useRef<HTMLInputElement>(null);
 
   const assets = useMemo(
     () => project.assets.filter((a) => filter === "all" || a.type === filter),
@@ -104,8 +93,12 @@ export function AssetsView({
   }, [project.assets, activeId]);
 
   useEffect(() => {
-    setActiveVariant(active ? coverOf(active)?.id || "" : "");
-  }, [active?.id]);
+    if (!active) {
+      setActiveVariant("");
+      return;
+    }
+    if (!active.variants.some((v) => v.id === activeVariant)) setActiveVariant(coverOf(active)?.id || "");
+  }, [active, activeVariant]);
 
   const refresh = async () => {
     const data = await api.getProject(project.id);
@@ -134,23 +127,6 @@ export function AssetsView({
     }
   };
 
-  const uploadVariant = async (file: File) => {
-    if (!active) return;
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("label", "豆包导入");
-      await api.addVariant(project.id, active.id, form);
-      await refresh();
-      toast("已加入变体");
-    } catch (error) {
-      toastError(error);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="assets-layout">
       <div className="col">
@@ -171,7 +147,10 @@ export function AssetsView({
               <div
                 key={asset.id}
                 className={`asset-item${asset.id === active?.id ? " active" : ""}`}
-                onClick={() => setActiveId(asset.id)}
+                onClick={() => {
+                  setActiveId(asset.id);
+                  setFocusTick((n) => n + 1);
+                }}
               >
                 {cover?.url ? <img src={cover.url} alt="" /> : <div className="ph">无图</div>}
                 <div style={{ minWidth: 0 }}>
@@ -210,134 +189,46 @@ export function AssetsView({
         </div>
       </div>
 
-      <div className="col">
-        <div className="pane-head">
-          <h3>{active ? active.name : "资产"}</h3>
-          {active && <span className="tag">{TYPE_LABEL[active.type] || active.type}</span>}
-          <div className="spacer" />
-          <button className="btn sm" disabled={!active || busy} onClick={() => variantFileRef.current?.click()}>
-            <IconUpload size={13} /> 加一张变体
-          </button>
-          <input
-            ref={variantFileRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void uploadVariant(f);
-              e.target.value = "";
-            }}
-          />
-        </div>
-        <div
-          className="pane-body"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            const f = e.dataTransfer.files?.[0];
-            if (f) void (active ? uploadVariant(f) : createAsset(f));
+      <div className="canvas-col">
+        <AssetsCanvas
+          project={project}
+          setProject={setProject}
+          filter={filter}
+          activeId={active?.id || ""}
+          activeVariant={activeVariant}
+          focusTick={focusTick}
+          onSelect={(assetId, variantId) => {
+            setActiveId(assetId);
+            setActiveVariant(variantId);
           }}
-        >
-          {!active && (
-            <div className="empty">
-              <strong>还没有选中资产</strong>
-              <span>左边先导入一张角色或场景图</span>
-            </div>
-          )}
-          {active && (
-            <div className="asset-body">
-              <AssetStage asset={active} variantId={activeVariant} />
-              <div className="variants">
-              {active.variants.map((v) => {
-                const isVideo = /\.(mp4|webm)$/i.test(v.file || "");
-                return (
-                  <div
-                    key={v.id}
-                    className={`vcard${v.id === active.cover ? " is-cover" : ""}`}
-                    onClick={() => setActiveVariant(v.id)}
-                  >
-                    {v.id === active.cover && <span className="badge">封面</span>}
-                    <div className="imgbox">
-                      {isVideo ? (
-                        <video src={v.url} muted loop playsInline />
-                      ) : (
-                        <img src={v.url} alt={v.label} loading="lazy" />
-                      )}
-                    </div>
-                    <div className="cap">
-                      <span title={v.label}>{v.label || "变体"}</span>
-                      <div className="spacer" />
-                      {v.id !== active.cover && (
-                        <button
-                          className="btn ghost sm"
-                          title="设为封面"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            try {
-                              await api.setCover(project.id, active.id, v.id);
-                              await refresh();
-                            } catch (error) {
-                              toastError(error);
-                            }
-                          }}
-                        >
-                          ★
-                        </button>
-                      )}
-                      <button
-                        className="btn danger sm"
-                        title="删除这张"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          if (!window.confirm("删掉这张图？")) return;
-                          try {
-                            await api.deleteVariant(project.id, active.id, v.id);
-                            await refresh();
-                          } catch (error) {
-                            toastError(error);
-                          }
-                        }}
-                      >
-                        <IconTrash size={12} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-                <div className="dropzone" onClick={() => variantFileRef.current?.click()}>
-                  <IconUpload size={17} />
-                  <span>拖图进来 / 点击上传</span>
-                  <span style={{ fontSize: 10.5 }}>豆包出图直接拖</span>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="col">
-        {active ? (
-          <AssetInspector
-            project={project}
-            asset={active}
-            activeVariant={activeVariant}
-            jobs={jobs}
-            onRefresh={refresh}
-            onPickVariant={setActiveVariant}
-            onDeleted={() => {
-              setActiveId("");
-              void refresh();
-            }}
-          />
-        ) : (
-          <div className="empty">
-            <strong>右侧是资产详情</strong>
-            <span>选中资产后可以改描述、跑造型室</span>
+          onOpenInspector={(variantId) => {
+            setActiveVariant(variantId);
+            setDrawerOpen(true);
+          }}
+          onRefresh={refresh}
+        />
+        {drawerOpen && active && (
+          <div className="cv-drawer">
+            <button className="cv-drawer-close" title="收起" onClick={() => setDrawerOpen(false)}>
+              ×
+            </button>
+            <AssetInspector
+              key={active.id}
+              project={project}
+              asset={active}
+              activeVariant={activeVariant}
+              jobs={jobs}
+              onRefresh={refresh}
+              onPickVariant={setActiveVariant}
+              onDeleted={() => {
+                setDrawerOpen(false);
+                setActiveId("");
+                void refresh();
+              }}
+            />
           </div>
         )}
       </div>
-
       {castOpen && (
         <CastPhotoDialog
           projectId={project.id}
@@ -385,6 +276,8 @@ function AssetInspector({
   const [wfKey, setWfKey] = useState(project.workflows.portrait || "charcard-fourref");
   const [stateJson, setStateJson] = useState("");
   const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
+  const [cardLayout, setCardLayout] = useState<"three" | "four">("three");
+  const [threeSize, setThreeSize] = useState(0);
   const [cardSize, setCardSize] = useState({ width: 2048, height: 2880 });
   const [sheet, setSheet] = useState<{ views: string[]; prompt: string } | null>(null);
   const [showSheet, setShowSheet] = useState(false);
@@ -443,18 +336,24 @@ function AssetInspector({
   // 造型室只列造型类工作流，别把分段/超分/试音那些一堆都塞进下拉
   const portraitWorkflows = workflows.filter((w) => w.key === "charcard-fourref" || /charcard|sixview|photoviews/.test(w.key));
 
-  const fourViews = async () => {
+  const cardSheet = async () => {
     setViewsBusy(true);
     setViewsStep("排队…");
     try {
       const form = new FormData();
       if (activeVariant) form.append("variantId", activeVariant);
+      form.append("layout", cardLayout);
+      if (cardLayout === "three") {
+        const s = THREE_VIEW_SIZES[threeSize];
+        form.append("width", String(s.width));
+        form.append("height", String(s.height));
+      }
       const tick = window.setInterval(() => {
-        setViewsStep((prev) => (prev === "生成四格…" ? "还在采样…" : "生成四格…"));
+        setViewsStep((prev) => (prev === "出图中…" ? "还在采样…" : "出图中…"));
       }, 40000);
-      const result = await api.fourView(project.id, asset.id, form);
+      const result = await api.cardViews(project.id, asset.id, form);
       window.clearInterval(tick);
-      toast(`四视图出完了（${result.seconds} 秒），已存成新变体`);
+      toast(`${cardLayout === "three" ? "三视图" : "四视图"}出完了（${result.seconds} 秒），已存成新变体`);
       await onRefresh();
     } catch (error) {
       toastError(error);
@@ -561,7 +460,7 @@ function AssetInspector({
   };
 
   return (
-    <div className="inspector">
+    <div className="inspector scroll">
       <div className="pane-head">
         <h3>资产详情</h3>
         <div className="spacer" />
@@ -618,6 +517,175 @@ function AssetInspector({
             onChange={(e) => setDesc(e.target.value)}
             onBlur={() => desc !== asset.desc && void save({ desc })}
           />
+        </div>
+      </div>
+
+      <div className="insp-section" style={{ display: "grid", gap: 10 }}>
+        <div className="row">
+          <IconSpark size={14} />
+          <strong style={{ fontSize: 12.5 }}>角色造型室</strong>
+          {activeJob && <span className="tag accent">{activeJob.status === "running" ? "生成中" : "排队中"}</span>}
+        </div>
+        <div className="field">
+          <label>出角色卡（用原图 · 三视图是 tela 同款方案）</label>
+          <div className="row" style={{ marginBottom: 6 }}>
+            {([["three", "三视图 · tela 同款（横排：正/背去头身体 + 脸特写）"], ["four", "四视图（2×2：正脸/后脑/去头正背）"]] as const).map(([key, text]) => (
+              <button
+                key={key}
+                className={"btn sm " + (cardLayout === key ? "primary" : "ghost")}
+                disabled={viewsBusy}
+                onClick={() => setCardLayout(key)}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+          {cardLayout === "three" && (
+            <div className="row" style={{ marginBottom: 6 }}>
+              {THREE_VIEW_SIZES.map((s, i) => (
+                <button
+                  key={s.width}
+                  className={"btn ghost sm" + (threeSize === i ? " on" : "")}
+                  disabled={viewsBusy}
+                  onClick={() => setThreeSize(i)}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7, marginBottom: 6 }}>
+            {cardLayout === "three"
+              ? "tela 展示页那张工作室角色卡的同款方案（MiniMax H3 Image，不是 Qwen）。拿左中栏选中的那张图当 <Picture 1>，出一张横排三联：正面去头身体 / 180° 背面去头身体 / 正面脸特写（左右两格没头，只定比例和衣服）。三格等宽、同一套服装与光线，一张卡就能当整部片 Ref2VA 的人物参考；默认 4608×3072（约 3 分钟），小一档更快。"
+              : "拿左中栏选中的那张图当 <Picture 1>，出一张 2×2 角色卡：左上正脸头肩、右上后脑头肩、左下无头身体正面、右下无头身体背面（下排故意不画头，用来定身长比例）；约 1–3 分钟。"}
+          </div>
+          <div className="row">
+            <button className="btn primary" disabled={viewsBusy || !asset.variants.length} onClick={() => void cardSheet()}>
+              {viewsBusy ? "出图中…" : cardLayout === "three" ? "用原图出三视图（tela 同款）" : "用原图出四视图"}
+            </button>
+            {viewsBusy && <span className="tag accent">{viewsStep}</span>}
+          </div>
+        </div>
+        <div className="field">
+          <label>工作流</label>
+          <select className="select" value={wfKey} onChange={(e) => setWfKey(e.target.value)}>
+            {portraitWorkflows.map((w) => (
+              <option key={w.key} value={w.key}>
+                {w.name}
+                {w.builtin ? "（内置）" : ""}
+              </option>
+            ))}
+            {!portraitWorkflows.length && <option value="charcard-fourref">四视图角色卡（一张图四格）</option>}
+          </select>
+        </div>
+        <div className="field">
+          <label>参考图（用当前选中的变体）</label>
+          <div className="first-frame">
+            {(() => {
+              const v = asset.variants.find((x) => x.id === (activeVariant || asset.cover));
+              return v?.url ? <img src={v.url} alt="" /> : <div className="ff-empty">未选</div>;
+            })()}
+            <span style={{ fontSize: 11.5, color: "var(--faint)" }}>
+              左中栏点哪张，就用哪张当造型参考。
+            </span>
+          </div>
+        </div>
+        {!isCard && !fourOnly && (
+          <>
+        <div className="field">
+          <label>出图张数</label>
+          <div className="row">
+            {([["four", "四视图（大头正/背 + 去头全身正/背）"], ["five", "五视图"], ["six", "六视图"]] as const).map(([key, text]) => (
+              <button
+                key={key}
+                className={"btn sm " + (sheetViews === key ? "primary" : "ghost")}
+                disabled={!!stateJson.trim()}
+                title={stateJson.trim() ? "已经手填了 state_json，以手填的为准" : ""}
+                onClick={() => setSheetViews(key)}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <label>造型提示词（样貌只认参考图）</label>
+          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
+            身份与样貌只认参考图（&lt;Picture 1&gt;）：角色介绍不再写进提示词，免得模型照着文字重画一张脸。
+            四视图取景：头部正面大头照 / 头部背面 / 去头全身正面 / 去头全身背面。
+          </div>
+          <div className="row">
+            <button className="btn ghost sm" onClick={() => setShowSheet((v) => !v)}>
+              {showSheet ? "收起提示词" : "看这次送的提示词"}
+            </button>
+            <span className="mono" style={{ fontSize: 10.5, color: "var(--faint)" }}>
+              {(sheet?.views || []).join(" / ")}
+            </span>
+          </div>
+          {showSheet && (
+            <textarea className="textarea mono" rows={8} style={{ fontSize: 11 }} readOnly value={sheet?.prompt || ""} />
+          )}
+        </div>
+        <div className="field">
+          <label>高级：手填 state_json（留空 = 自动生成）</label>
+          <textarea
+            className="textarea mono"
+            rows={4}
+            style={{ fontSize: 11 }}
+            value={stateJson}
+            placeholder="留空就行。需要精细控制手部/服装/鞋履时再填。"
+            onChange={(e) => setStateJson(e.target.value)}
+          />
+        </div>
+          </>
+        )}
+        {isCard && (
+          <>
+            <div className="field">
+              <label>角色卡（Qwen-Image 2.1 · 四格双帧 · 去头身体）</label>
+              <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
+                标题 = {asset.name}；外貌锁定 / 服装锁定 = 这个角色的一致性描述；四格拍法（正面头肩 / 90° 侧头肩 / 正面去头身体 / 90° 侧去头身体）沿用模板。
+                <br />
+                这张不读参考图，所以描述要写全：年龄、发型、脸型、身材、服装、配饰。
+              </div>
+            </div>
+            <div className="field">
+              <label>卡面尺寸</label>
+              <div className="row">
+                <input
+                  className="input mono"
+                  style={{ width: 96 }}
+                  value={cardSize.width}
+                  onChange={(e) => setCardSize((s) => ({ ...s, width: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
+                />
+                <span style={{ color: "var(--faint)" }}>×</span>
+                <input
+                  className="input mono"
+                  style={{ width: 96 }}
+                  value={cardSize.height}
+                  onChange={(e) => setCardSize((s) => ({ ...s, height: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
+                />
+                {([[2048, 2880], [1536, 2160], [1024, 1440]] as const).map(([w, h]) => (
+                  <button key={w} className="btn ghost sm" onClick={() => setCardSize({ width: w, height: h })}>
+                    {w}×{h}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+        <div className="row">
+          {!fourOnly && (
+            <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
+          )}
+          {!fourOnly && (
+            <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>
+              {genBusy ? "提交中…" : "生成"}
+            </button>
+          )}
+        </div>
+        <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
+          出图会存成这个资产的新变体，不会覆盖母版。
         </div>
       </div>
 
@@ -799,147 +867,6 @@ function AssetInspector({
         </div>
       )}
 
-      <div className="insp-section" style={{ display: "grid", gap: 10 }}>
-        <div className="row">
-          <IconSpark size={14} />
-          <strong style={{ fontSize: 12.5 }}>角色造型室</strong>
-          {activeJob && <span className="tag accent">{activeJob.status === "running" ? "生成中" : "排队中"}</span>}
-        </div>
-        <div className="field">
-          <label>工作流</label>
-          <select className="select" value={wfKey} onChange={(e) => setWfKey(e.target.value)}>
-            {portraitWorkflows.map((w) => (
-              <option key={w.key} value={w.key}>
-                {w.name}
-                {w.builtin ? "（内置）" : ""}
-              </option>
-            ))}
-            {!portraitWorkflows.length && <option value="charcard-fourref">四视图角色卡（一张图四格）</option>}
-          </select>
-        </div>
-        <div className="field">
-          <label>参考图（用当前选中的变体）</label>
-          <div className="first-frame">
-            {(() => {
-              const v = asset.variants.find((x) => x.id === (activeVariant || asset.cover));
-              return v?.url ? <img src={v.url} alt="" /> : <div className="ff-empty">未选</div>;
-            })()}
-            <span style={{ fontSize: 11.5, color: "var(--faint)" }}>
-              左中栏点哪张，就用哪张当造型参考。
-            </span>
-          </div>
-        </div>
-        {!isCard && !fourOnly && (
-          <>
-        <div className="field">
-          <label>出图张数</label>
-          <div className="row">
-            {([["four", "四视图（大头正/背 + 去头全身正/背）"], ["five", "五视图"], ["six", "六视图"]] as const).map(([key, text]) => (
-              <button
-                key={key}
-                className={"btn sm " + (sheetViews === key ? "primary" : "ghost")}
-                disabled={!!stateJson.trim()}
-                title={stateJson.trim() ? "已经手填了 state_json，以手填的为准" : ""}
-                onClick={() => setSheetViews(key)}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="field">
-          <label>造型提示词（样貌只认参考图）</label>
-          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
-            身份与样貌只认参考图（&lt;Picture 1&gt;）：角色介绍不再写进提示词，免得模型照着文字重画一张脸。
-            四视图取景：头部正面大头照 / 头部背面 / 去头全身正面 / 去头全身背面。
-          </div>
-          <div className="row">
-            <button className="btn ghost sm" onClick={() => setShowSheet((v) => !v)}>
-              {showSheet ? "收起提示词" : "看这次送的提示词"}
-            </button>
-            <span className="mono" style={{ fontSize: 10.5, color: "var(--faint)" }}>
-              {(sheet?.views || []).join(" / ")}
-            </span>
-          </div>
-          {showSheet && (
-            <textarea className="textarea mono" rows={8} style={{ fontSize: 11 }} readOnly value={sheet?.prompt || ""} />
-          )}
-        </div>
-        <div className="field">
-          <label>高级：手填 state_json（留空 = 自动生成）</label>
-          <textarea
-            className="textarea mono"
-            rows={4}
-            style={{ fontSize: 11 }}
-            value={stateJson}
-            placeholder="留空就行。需要精细控制手部/服装/鞋履时再填。"
-            onChange={(e) => setStateJson(e.target.value)}
-          />
-        </div>
-          </>
-        )}
-        {isCard && (
-          <>
-            <div className="field">
-              <label>角色卡（Qwen-Image 2.1 · 四格双帧 · 去头身体）</label>
-              <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
-                标题 = {asset.name}；外貌锁定 / 服装锁定 = 这个角色的一致性描述；四格拍法（正面头肩 / 90° 侧头肩 / 正面去头身体 / 90° 侧去头身体）沿用模板。
-                <br />
-                这张不读参考图，所以描述要写全：年龄、发型、脸型、身材、服装、配饰。
-              </div>
-            </div>
-            <div className="field">
-              <label>卡面尺寸</label>
-              <div className="row">
-                <input
-                  className="input mono"
-                  style={{ width: 96 }}
-                  value={cardSize.width}
-                  onChange={(e) => setCardSize((s) => ({ ...s, width: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
-                />
-                <span style={{ color: "var(--faint)" }}>×</span>
-                <input
-                  className="input mono"
-                  style={{ width: 96 }}
-                  value={cardSize.height}
-                  onChange={(e) => setCardSize((s) => ({ ...s, height: Math.max(512, Math.min(4096, Number(e.target.value.replace(/[^0-9]/g, "")) || 0)) }))}
-                />
-                {([[2048, 2880], [1536, 2160], [1024, 1440]] as const).map(([w, h]) => (
-                  <button key={w} className="btn ghost sm" onClick={() => setCardSize({ width: w, height: h })}>
-                    {w}×{h}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
-        <div className="field">
-          <label>用原图出四视图角色卡（一张图四格）</label>
-          <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
-            拿左中栏选中的那张图当 &lt;Picture 1&gt;，直接出一张 2×2 的角色卡：
-            左上正脸头肩、右上后脑头肩、左下无头身体正面、右下无头身体背面（下面两格故意不画头，用来定身长比例）。
-            一张图存成一个变体，约 1–3 分钟。
-          </div>
-          <div className="row">
-            <button className="btn" disabled={viewsBusy || !asset.variants.length} onClick={() => void fourViews()}>
-              {viewsBusy ? "出图中…" : "用原图出四视图"}
-            </button>            {viewsBusy && <span className="tag accent">{viewsStep}</span>}
-          </div>
-        </div>
-        <div className="row">
-          {!fourOnly && (
-            <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="变体标签" />
-          )}
-          {!fourOnly && (
-            <button className="btn primary" disabled={genBusy || !!activeJob} onClick={() => void generate()}>
-              {genBusy ? "提交中…" : "生成"}
-            </button>
-          )}
-        </div>
-        <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
-          出图会存成这个资产的新变体，不会覆盖母版。
-        </div>
-      </div>
 
       <div className="insp-section" style={{ display: "grid", gap: 6 }}>
         <div className="row">

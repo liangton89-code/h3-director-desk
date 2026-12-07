@@ -1,17 +1,32 @@
 @echo off
 rem ==========================================================================
-rem  ä¸€é”®å¯åŠ¨ï¼šComfyUI + H3 å¯¼æ¼”å·¥ä½œå°
-rem  è¿™ä¸ªè„šæœ¬å¯ä»¥æ”¾åœ¨ä»»ä½•ä½ç½®ï¼ˆè·Ÿç€ä»“åº“èµ°ï¼‰ï¼Œè·¯å¾„å…¨éƒ¨ç›¸å¯¹è‡ªå·±ç®—ï¼Œä¸å†™æ­»ç›˜ç¬¦ã€‚
-rem  å¯é€‰çŽ¯å¢ƒå˜é‡ï¼š
-rem    COMFY_DIR   ComfyUI ç›®å½•ï¼ˆé»˜è®¤è‡ªåŠ¨æ‰¾ï¼šD:\ComfyUI / ..\ComfyUI / %USERPROFILE%\ComfyUIï¼‰
-rem    PORT        å·¥ä½œå°ç«¯å£ï¼ˆé»˜è®¤ 8787ï¼‰
-rem    HOST        ç›‘å¬åœ°å€ï¼ˆé»˜è®¤ 127.0.0.1ï¼‰
-rem    COMFY_URL   ComfyUI åœ°å€ï¼ˆé»˜è®¤ http://127.0.0.1:8188ï¼‰
-rem    H3DESK_NO_BROWSER=1  å¯åŠ¨åŽä¸è‡ªåŠ¨å¼€æµè§ˆå™¨ï¼ˆæœåŠ¡å™¨/è‡ªæ£€æ—¶ç”¨ï¼‰
+rem  Ò»¼üÆô¶¯£ºComfyUI + H3 µ¼ÑÝ¹¤×÷Ì¨
+rem  Õâ¸ö½Å±¾¿ÉÒÔ·ÅÔÚÈÎºÎÎ»ÖÃ£¨¸ú×Å²Ö¿â×ß£©£¬Â·¾¶È«²¿Ïà¶Ô×Ô¼ºËã£¬²»Ð´ËÀÅÌ·û¡£
+rem  ¿ÉÑ¡»·¾³±äÁ¿£º
+rem    COMFY_DIR   ComfyUI Ä¿Â¼£¨Ä¬ÈÏ×Ô¶¯ÕÒ£ºD:\ComfyUI / ..\ComfyUI / %USERPROFILE%\ComfyUI£©
+rem    PORT        ¹¤×÷Ì¨¶Ë¿Ú£¨Ä¬ÈÏ 8787£©
+rem    HOST        ¼àÌýµØÖ·£¨Ä¬ÈÏ 127.0.0.1£©
+rem    COMFY_URL   ComfyUI µØÖ·£¨Ä¬ÈÏ http://127.0.0.1:8188£©
+rem    H3DESK_NO_BROWSER=1  Æô¶¯ºó²»×Ô¶¯¿ªä¯ÀÀÆ÷£¨·þÎñÆ÷/×Ô¼ìÊ±ÓÃ£©
 rem ==========================================================================
 chcp 65001 >nul
+
+rem ---------- 0. ÒþÉíºóÌ¨ÔËÐÐ ----------
+rem  Ë«»÷ºóÏÈÔÚÒ»¸öÒþ²Ø´°¿ÚµÄ cmd ÀïÖØÅÜ×Ô¼º£¨´ø --bg£©£¬Ô­ÃüÁîÀ¸Ëæ¼´ÍË³ö£»
+rem  Á½¸ö·þÎñ¹ÒÔÚÒþ²Ø¿ØÖÆÌ¨ÉÏ£¬²»ÔÙÓÐ¿É¼û´°¿Ú¡£Êä³ö¿´ .run.log / .comfy.log¡£
+if /i "%~1"=="--bg" goto :run
+
+rem  vbs Ö»ÓÃ ASCII£¬½Å±¾Â·¾¶×÷Îª²ÎÊý´«½øÈ¥£¨±ÜÃâÖÐÎÄÂ·¾¶Ð´½øÎÄ¼þºó±àÂë´íÂÒ£©
+set "BOOTVBS=%TEMP%\h3desk-boot.vbs"
+>"%BOOTVBS%" echo Set sh = CreateObject("WScript.Shell")
+>>"%BOOTVBS%" echo sh.Run "cmd /d /c call """ ^& WScript.Arguments(0) ^& """ --bg", 0, False
+%SystemRoot%\System32\wscript.exe //nologo "%BOOTVBS%" "%~f0"
+del "%BOOTVBS%" >nul 2>&1
+exit /b 0
+
+:run
 setlocal enabledelayedexpansion
-title ä¸€é”®å¯åŠ¨ ComfyUI + H3 å¯¼æ¼”å·¥ä½œå°
+title Ò»¼üÆô¶¯ ComfyUI + H3 µ¼ÑÝ¹¤×÷Ì¨
 
 set "APP=%~dp0"
 if "%APP:~-1%"=="\" set "APP=%APP:~0,-1%"
@@ -24,14 +39,14 @@ if not defined COMFY_URL set "COMFY_URL=http://127.0.0.1:8188"
 set "DESK_URL=http://%HOST%:%PORT%"
 
 echo ==========================================
-echo   ComfyUI  +  H3 å¯¼æ¼”å·¥ä½œå°   ä¸€é”®å¯åŠ¨
+echo   ComfyUI  +  H3 µ¼ÑÝ¹¤×÷Ì¨   Ò»¼üÆô¶¯
 echo ==========================================
-echo   å·¥ä½œå°ç›®å½• : %APP%
-echo   å·¥ä½œå°åœ°å€ : %DESK_URL%
+echo   ¹¤×÷Ì¨Ä¿Â¼ : %APP%
+echo   ¹¤×÷Ì¨µØÖ· : %DESK_URL%
 echo   ComfyUI    : %COMFY_URL%
 echo.
 
-rem ---------- 0. æ‰¾ node ----------
+rem ---------- 0. ÕÒ node ----------
 set "NODE="
 for /f "delims=" %%i in ('"%SYS%\where.exe" node.exe 2^>nul') do (
   if not defined NODE set "NODE=%%i"
@@ -39,15 +54,15 @@ for /f "delims=" %%i in ('"%SYS%\where.exe" node.exe 2^>nul') do (
 if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%ProgramFiles%\nodejs\node.exe"
 if not defined NODE if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "NODE=%LOCALAPPDATA%\Programs\nodejs\node.exe"
 if not defined NODE (
-  echo [!] æ²¡æ‰¾åˆ° node.exeã€‚è¯·å…ˆå®‰è£… Node.js 20 æˆ–æ›´é«˜ç‰ˆæœ¬ï¼Œå¹¶ç¡®ä¿å®ƒåœ¨ PATH é‡Œã€‚
+  echo [!] Ã»ÕÒµ½ node.exe¡£ÇëÏÈ°²×° Node.js 20 »ò¸ü¸ß°æ±¾£¬²¢È·±£ËüÔÚ PATH Àï¡£
   echo     https://nodejs.org/
   echo.
-  pause
+  call :alert "Ã»ÕÒµ½ node.exe¡£ÇëÏÈ°²×° Node.js 20 »ò¸ü¸ß°æ±¾£¬²¢È·±£ËüÔÚ PATH Àï¡£"
   exit /b 1
 )
 echo node : %NODE%
 
-rem ---------- 1. æ‰¾å¹¶å¯åŠ¨ ComfyUI ----------
+rem ---------- 1. ÕÒ²¢Æô¶¯ ComfyUI ----------
 set "COMFY_ROOT="
 if defined COMFY_DIR if exist "%COMFY_DIR%\main.py" set "COMFY_ROOT=%COMFY_DIR%"
 if not defined COMFY_ROOT if exist "D:\ComfyUI\main.py" set "COMFY_ROOT=D:\ComfyUI"
@@ -56,67 +71,72 @@ if not defined COMFY_ROOT if exist "%USERPROFILE%\ComfyUI\main.py" set "COMFY_RO
 
 "%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" ":8188" | "%SYS%\findstr.exe" "LISTENING" >nul 2>&1
 if not errorlevel 1 (
-  echo [1/3] ComfyUI å·²åœ¨è¿è¡Œï¼Œç›´æŽ¥ç”¨å®ƒã€‚
+  echo [1/3] ComfyUI ÒÑÔÚÔËÐÐ£¬Ö±½ÓÓÃËü¡£
 ) else (
   if not defined COMFY_ROOT (
-    echo [1/3] æ²¡æ‰¾åˆ° ComfyUI ç›®å½•ï¼Œè·³è¿‡ã€‚å·¥ä½œå°ç…§æ ·èƒ½å¼€ï¼Œåªæ˜¯å‡ºç‰‡/å‡ºå›¾è¿™ç±»åŠŸèƒ½ä¸å¯ç”¨ã€‚
-    echo       æœ‰ ComfyUI çš„è¯ï¼Œç”¨çŽ¯å¢ƒå˜é‡ COMFY_DIR æŒ‡è¿‡åŽ»ï¼Œæˆ–æŠŠä»“åº“æ”¾åˆ° ComfyUI æ—è¾¹ã€‚
+    echo [1/3] Ã»ÕÒµ½ ComfyUI Ä¿Â¼£¬Ìø¹ý¡£¹¤×÷Ì¨ÕÕÑùÄÜ¿ª£¬Ö»ÊÇ³öÆ¬/³öÍ¼ÕâÀà¹¦ÄÜ²»¿ÉÓÃ¡£
+    echo       ÓÐ ComfyUI µÄ»°£¬ÓÃ»·¾³±äÁ¿ COMFY_DIR Ö¸¹ýÈ¥£¬»ò°Ñ²Ö¿â·Åµ½ ComfyUI ÅÔ±ß¡£
   ) else (
     if not exist "%COMFY_ROOT%\venv\Scripts\python.exe" (
-      echo [1/3] %COMFY_ROOT% é‡Œæ²¡æœ‰ venv\Scripts\python.exeï¼Œè·³è¿‡ ComfyUIã€‚
+      echo [1/3] %COMFY_ROOT% ÀïÃ»ÓÐ venv\Scripts\python.exe£¬Ìø¹ý ComfyUI¡£
     ) else (
-      echo [1/3] å¯åŠ¨ ComfyUIï¼ˆ%COMFY_ROOT%ï¼‰ï¼Œé¦–æ¬¡åŠ è½½æ¨¡åž‹çº¦ 1-2 åˆ†é’Ÿ ...
-      start "ComfyUI 8188" /min /d "%COMFY_ROOT%" cmd /c "set PYTORCH_ALLOC_CONF=expandable_segments:True&& venv\Scripts\python.exe -s main.py --fast-disk --reserve-vram 1 --port 8188"
+      echo [1/3] Æô¶¯ ComfyUI£¨%COMFY_ROOT%£©£¬Ê×´Î¼ÓÔØÄ£ÐÍÔ¼ 1-2 ·ÖÖÓ ...
+      start "" /b /d "%COMFY_ROOT%" cmd /c "set PYTORCH_ALLOC_CONF=expandable_segments:True&& venv\Scripts\python.exe -s main.py --fast-disk --reserve-vram 1 --port 8188 >> .comfy.log 2>&1"
     )
   )
 )
 
-rem ---------- 2. å·¥ä½œå° ----------
+rem ---------- 2. ¹¤×÷Ì¨ ----------
 "%SYS%\netstat.exe" -ano | "%SYS%\findstr.exe" ":%PORT%" | "%SYS%\findstr.exe" "LISTENING" >nul 2>&1
 if not errorlevel 1 (
-  echo [2/3] å·¥ä½œå°å·²åœ¨ %PORT% ä¸Šè¿è¡Œï¼Œè·³è¿‡ã€‚
+  echo [2/3] ¹¤×÷Ì¨ÒÑÔÚ %PORT% ÉÏÔËÐÐ£¬Ìø¹ý¡£
 ) else (
   set "MODE=--prod"
   if not exist "%APP%\dist\index.html" (
-    echo [2/3] è¿˜æ²¡æž„å»ºè¿‡å‰ç«¯ï¼Œå…ˆæž„å»ºä¸€æ¬¡ï¼ˆå‡ åç§’ï¼‰...
+    echo [2/3] »¹Ã»¹¹½¨¹ýÇ°¶Ë£¬ÏÈ¹¹½¨Ò»´Î£¨¼¸Ê®Ãë£©...
     pushd "%APP%"
     "%NODE%" scripts\build-3d.mjs
     if errorlevel 1 (
-      echo [!] 3D å­åº”ç”¨æž„å»ºå¤±è´¥ï¼Œå…ˆä»¥å¼€å‘æ¨¡å¼å¯åŠ¨ã€‚
+      echo [!] 3D ×ÓÓ¦ÓÃ¹¹½¨Ê§°Ü£¬ÏÈÒÔ¿ª·¢Ä£Ê½Æô¶¯¡£
       set "MODE="
     ) else (
       "%NODE%" node_modules\vite\bin\vite.js build
       if errorlevel 1 (
-        echo [!] å‰ç«¯æž„å»ºå¤±è´¥ï¼Œå…ˆä»¥å¼€å‘æ¨¡å¼å¯åŠ¨ã€‚
+        echo [!] Ç°¶Ë¹¹½¨Ê§°Ü£¬ÏÈÒÔ¿ª·¢Ä£Ê½Æô¶¯¡£
         set "MODE="
       )
     )
     popd
   )
-  echo [2/3] å¯åŠ¨å·¥ä½œå°ï¼ˆ!MODE:--prod=ç”Ÿäº§æ¨¡å¼!ï¼‰...
-  start "H3 å¯¼æ¼”å·¥ä½œå° %PORT%" /min /d "%APP%" cmd /c "set PORT=%PORT%&& set HOST=%HOST%&& set COMFY_URL=%COMFY_URL%&& "%NODE%" server\index.mjs !MODE! >> .run.log 2>&1"
+  echo [2/3] Æô¶¯¹¤×÷Ì¨£¨!MODE:--prod=Éú²úÄ£Ê½!£©...
+  start "" /b /d "%APP%" cmd /c "set PORT=%PORT%&& set HOST=%HOST%&& set COMFY_URL=%COMFY_URL%&& "%NODE%" server\index.mjs !MODE! >> .run.log 2>&1"
 )
 
-rem ---------- 3. ç­‰å°±ç»ªï¼Œå†å¼€æµè§ˆå™¨ ----------
-echo [3/3] ç­‰å·¥ä½œå°å°±ç»ªï¼Œæœ€å¤š 60 ç§’ ...
+rem ---------- 3. µÈ¾ÍÐ÷£¬ÔÙ¿ªä¯ÀÀÆ÷ ----------
+echo [3/3] µÈ¹¤×÷Ì¨¾ÍÐ÷£¬×î¶à 60 Ãë ...
 powershell -NoProfile -Command "for($i=0;$i -lt 60;$i++){try{$r=Invoke-WebRequest '%DESK_URL%' -UseBasicParsing -TimeoutSec 2;if($r.StatusCode -eq 200){exit 0}}catch{};Start-Sleep -Milliseconds 1000};exit 1"
 if errorlevel 1 (
-  echo [!] 60 ç§’å†…æ²¡èµ·æ¥ã€‚çœ‹è¿™ä¸ªæ—¥å¿—ï¼š%APP%\.run.log
+  echo [!] 60 ÃëÄÚÃ»ÆðÀ´¡£¿´Õâ¸öÈÕÖ¾£º%APP%\.run.log
   echo.
-  pause
+  call :alert "¹¤×÷Ì¨ 60 ÃëÄÚÃ»ÆðÀ´¡£ÈÕÖ¾£º%APP%\.run.log"
   exit /b 1
 )
 
 if defined H3DESK_NO_BROWSER (
-  echo å·²å°±ç»ªï¼ˆæŒ‰ H3DESK_NO_BROWSER=1 è·³è¿‡å¼€æµè§ˆå™¨ï¼‰ã€‚
+  echo ÒÑ¾ÍÐ÷£¨°´ H3DESK_NO_BROWSER=1 Ìø¹ý¿ªä¯ÀÀÆ÷£©¡£
 ) else (
-  echo å·²å°±ç»ªï¼Œæ‰“å¼€æµè§ˆå™¨ã€‚
+  echo ÒÑ¾ÍÐ÷£¬´ò¿ªä¯ÀÀÆ÷¡£
   start "" "%DESK_URL%"
 )
 
 echo.
-echo ä¸¤ä¸ªæœåŠ¡å„åœ¨è‡ªå·±çš„æœ€å°åŒ–çª—å£é‡Œè·‘ï¼Œå…³æŽ‰å¯¹åº”çª—å£å³åœæ­¢ã€‚
-echo   å·¥ä½œå° : %DESK_URL%
+echo Á½¸ö·þÎñÒÑÔÚºóÌ¨Òþ²ØÔËÐÐ£¬ÓÃÍêÖ±½Ó¹Ø»ú¼´¿É¡£
+echo   ¹¤×÷Ì¨ : %DESK_URL%
 echo   ComfyUI: %COMFY_URL%
+echo   ÈÕÖ¾   : %APP%\.run.log  %APP%\.comfy.log
 %SYS%\ping.exe -n 6 127.0.0.1 >nul
+exit /b 0
+
+:alert
+powershell -NoProfile -WindowStyle Hidden -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('%~1','H3 µ¼ÑÝ¹¤×÷Ì¨')"
 exit /b 0

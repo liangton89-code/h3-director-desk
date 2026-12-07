@@ -9,7 +9,9 @@ import fsp from "node:fs/promises";
 import { spawn } from "node:child_process";
 import archiver from "archiver";
 import * as store from "./store.mjs";
+import { fixUploadName, makeAsset, saveVariantFile } from "./assets.mjs";
 import * as comfy from "./comfy.mjs";
+import * as tela from "./tela.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
@@ -23,7 +25,8 @@ import * as precheck from "./precheck.mjs";
 import * as portrait from "./portrait.mjs";
 import * as photoviews from "./photoviews.mjs";
 import * as cardfour from "./cardfour.mjs";
-import { FFMPEG, extractFrame, extractTail, probeDuration, probeSize, runFfmpeg } from "./ffmpeg.mjs";
+import * as i2i from "./i2i.mjs";
+import { FFMPEG, extractFrame, extractTail, probeDuration, probeHasAudio, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
 import { renderEdit } from "./edit.mjs";
@@ -68,6 +71,8 @@ app.get("/api/health", wrap(async (_req, res) => {
 }));
 
 app.get("/api/comfy/status", wrap(async (_req, res) => res.json(await comfy.status())));
+app.get("/api/tela/status", wrap(async (_req, res) => res.json(await tela.status())));
+app.post("/api/tela/free", wrap(async (_req, res) => res.json({ ok: true, result: await tela.free() })));
 app.post("/api/comfy/interrupt", wrap(async (_req, res) => res.json({ ok: true, result: await comfy.interrupt() })));
 
 /* ---------------- 设置 / 翻译 ---------------- */
@@ -345,41 +350,6 @@ app.post("/api/projects/:id/import-script", wrap(async (req, res) => {
 
 /* ---------------- 资产库 / 造型室 ---------------- */
 
-function makeAsset({ type, name, desc }) {
-  return {
-    id: store.newId("ast"),
-    type: type || "character",
-    name: name || "未命名",
-    desc: desc || "",
-    tags: [],
-    cover: "",
-    variants: [],
-    createdAt: new Date().toISOString()
-  };
-}
-
-/* multer 把文件名当 latin1 解，中文会变成「ææ¾」这种；能转回 UTF-8 就转 */
-function fixUploadName(name) {
-  const raw = String(name || "");
-  if (!raw || /[\u4e00-\u9fa5]/.test(raw)) return raw;
-  try {
-    const decoded = Buffer.from(raw, "latin1").toString("utf8");
-    if (!decoded.includes("\uFFFD") && /[\u4e00-\u9fa5]/.test(decoded)) return decoded;
-  } catch {
-    /* 转不了就用原的 */
-  }
-  return raw;
-}
-
-async function saveVariantFile(projectId, assetId, variantId, buffer, originalName) {
-  const ext = (path.extname(originalName || "") || ".png").toLowerCase();
-  const fileName = `${variantId}${ext}`;
-  const abs = store.assetPath(projectId, assetId, fileName);
-  await fsp.mkdir(path.dirname(abs), { recursive: true });
-  await fsp.writeFile(abs, buffer);
-  return { fileName, url: store.toMediaUrl(projectId, abs) };
-}
-
 app.post("/api/projects/:id/assets", upload.single("file"), wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = makeAsset(req.body || {});
@@ -455,11 +425,36 @@ app.post("/api/projects/:id/assets/from-photo", upload.fields([{ name: "photo", 
 }));
 
 /*
- * 造型室：拿这张原图出四视图（Qwen-Image 2.1 图生图）。
- * 与 /generate（H3 设定图）的区别：身份只认 <Picture 1> 这张原照片，不靠文字描述，
- * 所以长得更像本人；四张分别是脸部特写 / 正面 / 侧面 / 背面，按顺序互为参考图。
+ * 出图/试音这类 ComfyUI 的活儿统一从这里过一遍：tela 模式下引擎不常驻，
+ * 而且 tela daemon 会把整张卡的显存吃满（实测 15.5/15.9 GB），光把 ComfyUI 拉起来也会被挤崩。
+ * 所以先把 tela 掐掉、把模式切回 comfy，再确保 ComfyUI 在跑。
  */
-app.post("/api/projects/:id/assets/:aid/fourview", upload.single("file"), wrap(async (req, res) => {
+async function ensureComfyEngine(what) {
+  const info = await engine.status();
+  if (info.ok) return info;
+  if (engine.getMode() === "tela") {
+    tela.cancelRender();
+    await tela.killDaemon().catch(() => {});
+    await engine.setMode("comfy");
+    console.log(`[engine] ${what} 要 ComfyUI，已从 tela 切回 comfy 并放掉 tela 的显存`);
+  }
+  const started = await engine.ensure();
+  if (!started.ok) {
+    throw store.httpError(
+      503,
+      `${what}要 ComfyUI，但它没起来：${started.error || "未知原因"}（日志 data/logs/comfyui.log）`
+    );
+  }
+  return started;
+}
+
+/*
+ * 造型室：拿这张原图出一张角色卡。
+ * 与 /generate（H3 设定图）的区别：身份只认 <Picture 1> 这张原照片，不靠文字描述，所以长得更像本人。
+ * layout=three：横排三联（正面去头身体 / 背面去头身体 / 正面脸特写），跑 MiniMax H3 Image；
+ * layout=four：2×2 四格（正脸 / 后脑 / 去头身体正背），跑 Qwen-Image 2.1。
+ */
+async function makeCardSheet(req, res, layout) {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);
   if (!asset) throw store.httpError(404, "资产不存在");
@@ -479,27 +474,91 @@ app.post("/api/projects/:id/assets/:aid/fourview", upload.single("file"), wrap(a
   }
   if (!buffer) throw store.httpError(400, "这个角色还没有图，先传一张原照片");
 
-  const card = portrait.buildFourViewCard({
+  const size = {
     name: asset.name,
     desc: asset.desc || "",
     width: Number(req.body?.width) || undefined,
     height: Number(req.body?.height) || undefined
-  });
+  };
+  const card = layout === "three" ? portrait.buildThreeViewCard(size) : portrait.buildFourViewCard(size);
+
+  await ensureComfyEngine("出角色卡");
 
   const result = await cardfour.run({
     photo: { buffer, name: fileName },
     card,
     seed: Number(req.body?.seed) || portrait.stableSeed(asset.id),
-    steps: Number(req.body?.steps) || undefined
+    steps: Number(req.body?.steps) || undefined,
+    workflowKey: cardfour.WORKFLOW_KEYS[layout]
   });
 
   const variant = {
     id: store.newId("var"),
-    label: "四视图 · 正脸/后脑/去头正背",
+    label: layout === "three" ? "三视图 · tela 同款（正/背去头身体+脸特写）" : "四视图 · 正脸/后脑/去头正背",
+    note: "",
+    source: layout === "three" ? "minimax" : "qwen",
+    workflowKey: cardfour.WORKFLOW_KEYS[layout] || cardfour.WORKFLOW_KEY,
+    prompt: result.prompt,
+    createdAt: new Date().toISOString()
+  };
+  const bytes = await fsp.readFile(result.abs);
+  const saved = await saveVariantFile(project.id, asset.id, variant.id, bytes, `${variant.id}.png`);
+  Object.assign(variant, { file: saved.fileName, url: saved.url });
+  asset.variants.push(variant);
+  await store.saveProject(project);
+  res.json({ ok: true, asset, variant, seconds: result.seconds });
+}
+
+app.post("/api/projects/:id/assets/:aid/fourview", upload.single("file"), wrap((req, res) => makeCardSheet(req, res, "four")));
+app.post("/api/projects/:id/assets/:aid/cardviews", upload.single("file"), wrap((req, res) => makeCardSheet(req, res, req.body?.layout === "three" ? "three" : "four")));
+
+/*
+ * 画布节点：拿某一张变体当参考图做二次创作（图生图），出图后存成同一个资产的新变体，
+ * 用 variant.parent 记住它从哪张图延伸出来，画布据此连线。
+ */
+app.post("/api/projects/:id/assets/:aid/img2img", upload.single("image"), wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const body = req.body || {};
+  const prompt = String(body.prompt || "").trim();
+  if (!prompt) throw store.httpError(400, "写一句要把这张图改成什么样");
+
+  const variantId = body.variantId || asset.cover;
+  const source = asset.variants.find((v) => v.id === variantId) || asset.variants[0];
+  // 前端做「位置延伸」时会先把原图垫到一个更大的画布上再传过来（multipart），
+  // 这时参考图用传上来的这张，parent 仍记在原变体上。
+  let buffer = null;
+  let name = "";
+  if (req.file?.buffer) {
+    buffer = req.file.buffer;
+    name = req.file.originalname || "extend.png";
+  } else {
+    if (!source?.file) throw store.httpError(400, "这张图还没有文件，先选一张有图的");
+    const abs = store.assetPath(project.id, asset.id, source.file);
+    if (!fs.existsSync(abs)) throw store.httpError(400, "这张图的文件不在了，换一张");
+    buffer = await fsp.readFile(abs);
+    name = source.file;
+  }
+
+  const result = await i2i.run({
+    image: { buffer, name },
+    prompt,
+    negative: body.negative !== undefined ? String(body.negative) : undefined,
+    width: Number(body.width) || undefined,
+    height: Number(body.height) || undefined,
+    steps: Number(body.steps) || undefined,
+    seed: Number(body.seed) || undefined
+  });
+
+  const variant = {
+    id: store.newId("var"),
+    label: String(body.label || "").trim().slice(0, 24) || "图生图",
     note: "",
     source: "qwen",
-    workflowKey: cardfour.WORKFLOW_KEY,
-    prompt: result.prompt,
+    workflowKey: i2i.WORKFLOW_KEY,
+    prompt,
+    parent: source?.id || "",
     createdAt: new Date().toISOString()
   };
   const bytes = await fsp.readFile(result.abs);
@@ -591,6 +650,38 @@ app.post("/api/projects/:id/assets/:aid/variants", upload.single("file"), wrap(a
   res.json({ ok: true, asset, variant });
 }));
 
+/* 复制一张变体：同一份文件再落一份，父图沿用原图（画布右键「复制/粘贴」用） */
+app.post("/api/projects/:id/assets/:aid/variants/:vid/duplicate", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const asset = project.assets.find((a) => a.id === req.params.aid);
+  if (!asset) throw store.httpError(404, "资产不存在");
+  const src = asset.variants.find((v) => v.id === req.params.vid);
+  if (!src) throw store.httpError(404, "变体不存在");
+
+  const variant = {
+    id: store.newId("var"),
+    label: String(req.body?.label || `${src.label || "变体"} 副本`).slice(0, 40),
+    note: src.note || "",
+    source: "copy",
+    workflowKey: src.workflowKey || "",
+    prompt: src.prompt || "",
+    parent: src.parent,
+    createdAt: new Date().toISOString()
+  };
+  if (src.file) {
+    const abs = store.assetPath(project.id, asset.id, src.file);
+    const buffer = await fsp.readFile(abs).catch(() => null);
+    if (buffer) {
+      const saved = await saveVariantFile(project.id, asset.id, variant.id, buffer, src.file);
+      variant.file = saved.fileName;
+      variant.url = saved.url;
+    }
+  }
+  asset.variants.push(variant);
+  await store.saveProject(project);
+  res.json({ ok: true, asset, variant });
+}));
+
 app.post("/api/projects/:id/assets/:aid/variants/:vid/capture", express.json({ limit: "40mb" }), wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);
@@ -612,6 +703,9 @@ app.post("/api/projects/:id/assets/:aid/generate", upload.single("file"), wrap(a
 
   const workflowKey = req.body?.workflowKey || project.workflows?.portrait || "h3-sixview-16step";
   const { api, map } = await workflows.loadWorkflow(workflowKey);
+
+  // 造型室出图也走 ComfyUI，tela 模式下同样得先切回来
+  await ensureComfyEngine("造型室出图");
 
   // 参考图：优先本次上传，其次指定的变体，最后用封面
   let buffer = req.file?.buffer || null;
@@ -725,6 +819,9 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
   const voice = asset.voice || {};
   const workflowKey = req.body?.workflowKey || project.workflows?.voice || "spark-tts";
   const { api } = await workflows.loadWorkflow(workflowKey);
+
+  // 试音走 ComfyUI；tela 模式下引擎不常驻，走统一入口切回 comfy 并拉起引擎。
+  await ensureComfyEngine("试音");
 
   // 一次可以合成多段（每段换一个种子），出音后自己听着挑
   const count = Math.max(1, Math.min(4, Number(req.body?.count) || 1));
@@ -870,7 +967,7 @@ app.patch("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
   const asset = project.assets.find((a) => a.id === req.params.aid);
   if (!asset) throw store.httpError(404, "资产不存在");
   const body = req.body || {};
-  for (const key of ["name", "desc", "type", "cover", "tags", "voice"]) {
+  for (const key of ["name", "desc", "type", "cover", "tags", "voice", "canvas"]) {
     if (body[key] !== undefined) asset[key] = body[key];
   }
   await store.saveProject(project);
@@ -1025,12 +1122,27 @@ async function adoptOrphanVideos(project) {
   return changed;
 }
 
-async function prepareRefs(project, promptText) {
+async function prepareRefs(project, promptText, altText = "") {
   try {
-    return await pictures.picturePlan(project, promptText);
+    const plan = await pictures.picturePlan(project, promptText);
+    if (plan.images.length || !altText) return plan;
+    // 主稿（例如译成英文的稿子）把「参考图清单」弄丢了：回落到另一版稿子取图，
+    // 并把这版稿子里的图号按落下来的映射重排，避免指向错的槽位
+    const alt = await pictures.picturePlan(project, altText);
+    if (!alt.images.length) return plan;
+    return {
+      images: alt.images,
+      mapping: alt.mapping,
+      text: pictures.compactPictureNumbers(plan.text, alt.mapping)
+    };
   } catch {
     return { images: [], mapping: new Map(), text: promptText };
   }
+}
+
+/** 这一镜另一种语言的稿子，用来在主稿丢清单时兜底取参考图 */
+function otherShotPrompt(shot) {
+  return usesEnglish(shot) ? shot.prompt || "" : shot.promptEn || "";
 }
 
 async function firstFrameBuffer(project, shot) {
@@ -1111,7 +1223,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
   const frame = tail || (await firstFrameBuffer(project, found.shot));
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
-  const refs = await prepareRefs(project, promptText);
+  const refs = await prepareRefs(project, promptText, otherShotPrompt(found.shot));
   const refImages = refs.images;
   const promptWithRefs = refs.text;
   const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
@@ -1134,6 +1246,7 @@ app.post("/api/projects/:id/shots/:sid/preview", wrap(async (req, res) => {
     firstFrameBuffer: frame?.buffer,
     firstFrameName: frame?.name,
     refImages,
+    engine: req.body?.engine || engine.getMode(),
     seed: req.body?.seed
   });
   res.json({ ok: true, job, usedTail: Boolean(tail), refCount: refImages.length });
@@ -1152,7 +1265,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
   const frame = tail || frame2;
   const promptText = shotPromptText(project, found.shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(found.shot))}` : "");
   const voiceExtra = await voiceStateExtra(workflowKey, project);
-  const refs = await prepareRefs(project, promptText);
+  const refs = await prepareRefs(project, promptText, otherShotPrompt(found.shot));
   const refImages = refs.images;
   const promptWithRefs = refs.text;
   const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
@@ -1175,6 +1288,7 @@ app.post("/api/projects/:id/shots/:sid/produce", wrap(async (req, res) => {
     firstFrameBuffer: frame?.buffer,
     firstFrameName: frame?.name,
     refImages,
+    engine: req.body?.engine || engine.getMode(),
     seed: req.body?.seed
   });
   res.json({ ok: true, job, usedTail: Boolean(tail), refCount: refImages.length });
@@ -1194,7 +1308,7 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
     const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
-    const refs = await prepareRefs(project, promptText);
+    const refs = await prepareRefs(project, promptText, otherShotPrompt(shot));
   const refImages = refs.images;
   const promptWithRefs = refs.text;
   const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
@@ -1214,7 +1328,8 @@ app.post("/api/projects/:id/chapters/:cid/preview", wrap(async (req, res) => {
       },
       firstFrameBuffer: frame?.buffer,
       firstFrameName: frame?.name,
-      refImages
+      refImages,
+      engine: req.body?.engine || engine.getMode()
     }));
   }
   res.json({ ok: true, jobs: queued, skipped: chapter.shots.length - queued.length });
@@ -1235,7 +1350,7 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
     const tail = await tailFrameBuffer(project, shot);
     const frame = tail || (await firstFrameBuffer(project, shot));
     const promptText = shotPromptText(project, shot) + (tail ? `\n\n${tailPromptLine(tail.prev, usesEnglish(shot))}` : "");
-    const refs = await prepareRefs(project, promptText);
+    const refs = await prepareRefs(project, promptText, otherShotPrompt(shot));
   const refImages = refs.images;
   const promptWithRefs = refs.text;
   const voiceCast = buildVoiceStateForPrompt(project, promptWithRefs);
@@ -1256,7 +1371,8 @@ app.post("/api/projects/:id/chapters/:cid/produce", wrap(async (req, res) => {
       },
       firstFrameBuffer: frame?.buffer,
       firstFrameName: frame?.name,
-      refImages
+      refImages,
+      engine: req.body?.engine || engine.getMode()
     }));
   }
   res.json({ ok: true, jobs: queued });
@@ -1546,7 +1662,7 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/preview", wrap(async (req
   // 分段提示词可能来自旧数据（未经清洗），这里再兜底洗一次，确保不会把「字幕/caption」画到画面上
   const segRaw = stripCaptionMeta(String(segment.prompt || "").trim());
   const segPrompt = segRaw ? withNoSubtitleGuard(segRaw) : shotPromptText(project, found.shot);
-  const refs = await prepareRefs(project, segPrompt);
+  const refs = await prepareRefs(project, segPrompt, otherShotPrompt(found.shot));
   const voiceCast = buildVoiceStateForPrompt(project, refs.text);
   const job = await jobs.enqueue({
     project,
@@ -1913,7 +2029,7 @@ app.delete("/api/projects/:id/shots/:sid/previews/:jobId", wrap(async (req, res)
 
 app.get(
   "/api/jobs",
-  wrap(async (_req, res) => res.json({ ok: true, jobs: jobs.listJobs(), ...jobs.queueState() }))
+  wrap(async (_req, res) => res.json({ ok: true, jobs: jobs.listJobs(), restored: jobs.takeRestored(), ...jobs.queueState() }))
 );
 
 app.delete(
@@ -1964,6 +2080,132 @@ app.post("/api/projects/:id/chapters/:cid/concat", wrap(async (req, res) => {
   chapter.concat = { rel: path.relative(store.projectDir(project.id), out), at: new Date().toISOString() };
   await store.saveProject(project);
   res.json({ ok: true, url: store.toMediaUrl(project.id, out), shots: files.length });
+}));
+
+/* ---- 生产台：勾选若干节点产物 → 合成一条项目级片 ---- */
+
+const MERGE_SOURCES = ["preview", "final", "upscale"];
+const MERGE_LABEL = { preview: "预览", final: "成品", upscale: "二采" };
+const MERGE_LIMIT = 30;
+const MERGE_MAX = 60;
+
+/** 本地时间 → 2026-12-04-225608，文件名用 */
+function fileStamp(date = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}-${p(date.getHours())}${p(
+    date.getMinutes()
+  )}${p(date.getSeconds())}`;
+}
+
+app.post("/api/projects/:id/concat", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  // 合并前先把「文件已经不在了」的旧记录摘掉，免得列表里挂着一条打不开的
+  await store.pruneMissingMedia(project).catch(() => false);
+  const raw = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (raw.length < 2) throw store.httpError(400, "至少勾选两条产物再合并");
+  if (raw.length > MERGE_MAX) throw store.httpError(400, `一次最多合并 ${MERGE_MAX} 条，分两回吧`);
+
+  const picked = [];
+  for (const item of raw) {
+    const source = String(item?.source || "");
+    if (!MERGE_SOURCES.includes(source)) throw store.httpError(400, "产物只能是 预览 / 成品 / 二采");
+    const found = store.findShot(project, String(item?.shotId || ""));
+    if (!found) throw store.httpError(404, "镜头已经不在了，刷新一下再选");
+    const ref = found.shot[source];
+    const label = `「${found.shot.title || "未命名镜头"}」的${MERGE_LABEL[source]}片`;
+    if (!ref?.rel) throw store.httpError(400, `${label}还没有，先取消勾选它`);
+    const abs = store.mediaAbsPath(project.id, ref.rel);
+    if (!fs.existsSync(abs)) throw store.httpError(404, `${label}文件不在了，刷新一下`);
+    picked.push({ shot: found.shot, source, abs });
+  }
+
+  const dir = path.join(store.projectDir(project.id), "output");
+  await fsp.mkdir(dir, { recursive: true });
+  const out = path.join(dir, `合并_${fileStamp()}.mp4`);
+
+  // 画布以第一条勾选的产物为准；读不到尺寸就按项目画幅兜底
+  const first = await probeSize(picked[0].abs);
+  const dims = DIMS[project.aspect] || DIMS["9:16"];
+  const width = Math.max(2, Math.round((first.width || dims.width) / 2) * 2);
+  const height = Math.max(2, Math.round((first.height || dims.height) / 2) * 2);
+
+  // 一次 filter_complex 拼完：各段统一 24fps / 画布 / 立体声 48k，没音轨的补静音。
+  // 不落中间文件、不走 concat demuxer —— 那样 AAC 的编码延迟会在每段接缝处堆出音画错位。
+  const args = ["-y"];
+  const chains = [];
+  const pairs = [];
+  let index = 0;
+  for (let i = 0; i < picked.length; i += 1) {
+    const src = picked[i].abs;
+    args.push("-i", src);
+    const vIn = index;
+    index += 1;
+    let aIn = vIn;
+    if (!(await probeHasAudio(src))) {
+      const seconds = Math.max(0.2, (await probeDuration(src).catch(() => 0)) || 5);
+      args.push("-f", "lavfi", "-t", seconds.toFixed(3), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
+      aIn = index;
+      index += 1;
+    }
+    chains.push(
+      `[${vIn}:v]fps=24,scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+    );
+    chains.push(
+      `[${aIn}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,` +
+        `asetpts=PTS-STARTPTS[a${i}]`
+    );
+    pairs.push(`[v${i}][a${i}]`);
+  }
+  const graph =
+    chains.join(";") + ";" + `${pairs.join("")}concat=n=${picked.length}:v=1:a=1[vout][aout]`;
+
+  try {
+    await runFfmpeg([
+      ...args,
+      "-filter_complex", graph,
+      "-map", "[vout]", "-map", "[aout]",
+      "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+      "-c:a", "aac", "-b:a", "192k",
+      "-movflags", "+faststart",
+      out
+    ]);
+  } catch (error) {
+    throw store.httpError(500, `合并失败：${error.message || error}`);
+  }
+
+  const record = {
+    id: `mg_${Date.now().toString(36)}`,
+    rel: path.relative(store.projectDir(project.id), out),
+    file: path.basename(out),
+    at: new Date().toISOString(),
+    seconds: Math.round((await probeDuration(out).catch(() => 0)) * 10) / 10,
+    width,
+    height,
+    shots: picked.length,
+    items: picked.map((p) => ({ shotId: p.shot.id, shotTitle: p.shot.title || "", source: p.source }))
+  };
+  project.merges = [record, ...(Array.isArray(project.merges) ? project.merges : [])];
+  // 只留最近若干条，旧合并片连文件一起清掉，别把盘堆满
+  const dropped = project.merges.slice(MERGE_LIMIT);
+  project.merges = project.merges.slice(0, MERGE_LIMIT);
+  for (const old of dropped) {
+    if (old?.rel) await fsp.rm(store.mediaAbsPath(project.id, old.rel), { force: true }).catch(() => {});
+  }
+  await store.saveProject(project);
+  res.json({ ok: true, merge: record, url: store.toMediaUrl(project.id, out) });
+}));
+
+app.delete("/api/projects/:id/merges/:mid", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const list = Array.isArray(project.merges) ? project.merges : [];
+  const at = list.findIndex((m) => m.id === req.params.mid);
+  if (at < 0) throw store.httpError(404, "没有这条合并片");
+  const [gone] = list.splice(at, 1);
+  if (gone?.rel) await fsp.rm(store.mediaAbsPath(project.id, gone.rel), { force: true }).catch(() => {});
+  project.merges = list;
+  await store.saveProject(project);
+  res.json({ ok: true });
 }));
 
 /* 在系统文件管理器里打开项目目录（本机单用户工具，只允许 data/ 里面的路径） */
@@ -2140,6 +2382,28 @@ app.post("/api/engine/stop", wrap(async (_req, res) => {
   res.json(info);
 }));
 
+/**
+ * 一键切「引擎模式」：一张卡同时只能跑一个引擎。
+ * 切到 tela 就把 ComfyUI 进程停掉（不是卸模型，连进程一起退，腾干净的显存）；
+ * 切回 ComfyUI 就让 tela 释放显存再拉起 ComfyUI。
+ */
+app.post("/api/engine/mode", wrap(async (req, res) => {
+  const mode = req.body?.mode === "tela" ? "tela" : "comfy";
+  await engine.setMode(mode);
+  console.log(`[engine] 切到 ${mode}`);
+  if (mode === "tela") {
+    const info = await engine.stopAny();
+    // 切过来就在后台把 tela daemon 拉起来：用户写提示词的这几十秒里冷启动就跑完了
+    tela.warm();
+    const telaInfo = await tela.status().catch(() => null);
+    res.json({ ok: true, mode, comfy: info, tela: telaInfo });
+    return;
+  }
+  await tela.free().catch(() => {});
+  const info = await engine.ensure();
+  res.json({ ok: true, mode, comfy: info, tela: await tela.status().catch(() => null) });
+}));
+
 /* ---------------- 工作流栏目（自己列 workflows、自己跑、产物进 data/out） ---------------- */
 app.get("/api/flows", wrap(async (_req, res) => res.json(await flows.list())));
 
@@ -2235,14 +2499,23 @@ app.listen(PORT, HOST, () => {
     return;
   }
   console.log("  引擎托管：正在检查本机 ComfyUI…");
-  engine
-    .ensure()
-    .then((info) => {
-      if (info.ok) console.log(`  引擎就绪（${info.owner === "self" ? "本次拉起" : "本来就在跑"}）→ ${comfy.COMFY_BASE}\n`);
-      else console.log(`  引擎没起来：${info.error || "未知原因"}（日志 ${info.log}）\n`);
-    })
-    .catch((error) => console.error("  引擎托管出错：", error))
-    .finally(() => reportPrecheck());
+  // 先读回上次的引擎模式：tela 模式下不自动拉起 ComfyUI，免得又变成两引擎抢一张卡
+  engine.loadMode().then((mode) => {
+    if (mode === "tela") {
+      console.log("  引擎模式：tela（不自动拉起 ComfyUI，后台预热 tela）\n");
+      tela.warm();
+      reportPrecheck();
+      return;
+    }
+    engine
+      .ensure()
+      .then((info) => {
+        if (info.ok) console.log(`  引擎就绪（${info.owner === "self" ? "本次拉起" : "本来就在跑"}）→ ${comfy.COMFY_BASE}\n`);
+        else console.log(`  引擎没起来：${info.error || "未知原因"}（日志 ${info.log}）\n`);
+      })
+      .catch((error) => console.error("  引擎托管出错：", error))
+      .finally(() => reportPrecheck());
+  });
 });
 
 /** 启动自检：把缺的模型/节点/工具打到控制台，界面也会读同一份结果 */

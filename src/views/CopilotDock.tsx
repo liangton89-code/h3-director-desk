@@ -2,9 +2,10 @@
 // 也能用 @ 引用当前项目里的分镜词 / 素材 / 产出视频，改文字时先给差异预览，点「应用」才落盘。
 // 后端 /api/copilot/chat 用 NDJSON 流把「工具调用 → 结果 → 说话」逐条推回来。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, agent as agentApi } from "../api";
+import { linkDetail, linkText } from "../agentLink";
 import { toast, toastError } from "../toast";
-import type { Project } from "../types";
+import type { AgentLinkStatus, Project } from "../types";
 import { IconSpark, IconX } from "../icons";
 
 const STORE_KEY = "h3desk:copilot";
@@ -136,6 +137,8 @@ export default function CopilotDock({
   const [bubbles, setBubbles] = useState<Bubble[]>(loadBubbles);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // 接入状态：副驾面板顶部常驻显示，不用打开「接入」弹窗也能看到 agent 连没连上
+  const [link, setLink] = useState<AgentLinkStatus | null>(null);
   const [picked, setPicked] = useState<Picked[]>([]);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -145,8 +148,8 @@ export default function CopilotDock({
     const all = buildCandidates(project);
     if (!mention) return [];
     const q = mention.query.trim().toLowerCase();
-    if (!q) return all.slice(0, 12);
-    return all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q)).slice(0, 12);
+    if (!q) return all;
+    return all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q));
   }, [mention, project]);
 
   useEffect(() => {
@@ -156,6 +159,24 @@ export default function CopilotDock({
       .map((row) => ({ id: row.id, role: row.role, text: row.text }));
     localStorage.setItem(STORE_KEY, JSON.stringify(keep));
   }, [bubbles]);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const read = () =>
+      agentApi
+        .status()
+        .then((res) => {
+          if (alive) setLink(res.status);
+        })
+        .catch(() => {});
+    void read();
+    const timer = window.setInterval(read, 10000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -329,6 +350,13 @@ export default function CopilotDock({
 
   return (
     <aside className={`dock${open ? " open" : ""}`} aria-hidden={!open}>
+      <div className="dock-link">
+        <span className={`agent-state ${link?.state || ""}`} title={linkDetail(link)}>
+          <i className="engine-dot" />
+          {linkText(link)}
+        </span>
+      </div>
+
       <div className="dock-head">
         <IconSpark size={15} />
         <h3>AI 副驾</h3>
@@ -414,6 +442,9 @@ export default function CopilotDock({
               <button
                 key={cand.key}
                 className={`dock-picker-row${index === (mention?.index || 0) ? " active" : ""}`}
+                ref={(el) => {
+                  if (el && index === (mention?.index || 0)) el.scrollIntoView({ block: "nearest" });
+                }}
                 onMouseEnter={() => mention && setMention({ ...mention, index })}
                 onClick={() => insertPick(cand)}
               >

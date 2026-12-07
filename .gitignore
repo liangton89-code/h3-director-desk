@@ -15,6 +15,8 @@ Thumbs.db
 .idea/
 .workbuddy/
 _tmp/
+.tmp/
+_probe.json
 tmp_*.json
 
 # 联调 / 调试临时产物
@@ -38,3 +40,8 @@ scripts/*
 
 # 本机私人剧本 / 提示词文档，不进仓库
 妈妈再爱我一次-*.md
+御米油*.md
+御米油*.json
+
+# tela 引擎（二进制 + 45 GB 权重，不进仓库）
+/.tela/

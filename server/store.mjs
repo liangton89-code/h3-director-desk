@@ -174,6 +174,15 @@ export async function pruneMissingMedia(project) {
       }
     }
   }
+  // 生产台合并出来的项目级片子
+  if (Array.isArray(project.merges)) {
+    const kept = [];
+    for (const merge of project.merges) {
+      if (await keep(merge)) kept.push(merge);
+      else changed = true;
+    }
+    if (kept.length !== project.merges.length) project.merges = kept;
+  }
   return changed;
 }
 

@@ -35,6 +35,32 @@ let owner = null; // "self" = 我们自己起的；"external" = 8188 上本来�
 let starting = null;
 let lastError = "";
 
+// 引擎模式（一张卡一次只跑一个引擎）："comfy" | "tela"。落盘一份，
+// 这样前端没带 engine 的请求也能按当前模式走，不会默认跳回 ComfyUI。
+const MODE_FILE = path.join(DATA_DIR, "engine-mode.json");
+let mode = "comfy";
+
+/** 读回上次的模式（服务重启后沿用）。 */
+export async function loadMode() {
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(MODE_FILE, "utf8"));
+    mode = raw?.mode === "tela" ? "tela" : "comfy";
+  } catch {
+    mode = "comfy";
+  }
+  return mode;
+}
+
+export function getMode() {
+  return mode;
+}
+
+export async function setMode(next) {
+  mode = next === "tela" ? "tela" : "comfy";
+  await fs.promises.writeFile(MODE_FILE, JSON.stringify({ mode, at: new Date().toISOString() })).catch(() => {});
+  return mode;
+}
+
 /** 等引擎能应答 /system_stats，最多等 timeoutMs。 */
 async function waitReady(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -175,6 +201,39 @@ export async function stop() {
   const down = await waitDown(15000);
   if (!down) lastError = "引擎进程退了但 8188 还在应答，可能有别的实例占着端口";
   return status();
+}
+
+/** 不管是自己起的还是外部已有实例，都要把 8188 停干净（切引擎模式用）。 */
+export async function stopAny() {
+  await stop();
+  const info = await comfy.status();
+  if (!info.ok) return status();
+  await killByPort(PORT);
+  child = null;
+  owner = null;
+  await waitDown(20000);
+  lastError = "";
+  return status();
+}
+
+/** Windows 上按端口找 PID 再杀（外部实例没有 child 句柄，只能这么停）。 */
+async function killByPort(port) {
+  const { exec } = await import("node:child_process");
+  const pids = await new Promise((resolve) => {
+    exec(`netstat -ano | findstr :${port}`, { timeout: 8000 }, (error, stdout) => {
+      if (error) return resolve([]);
+      const set = new Set();
+      for (const line of String(stdout).split(/\r?\n/)) {
+        const hit = /LISTENING\s+(\d+)\s*$/.exec(line.trim());
+        if (hit) set.add(hit[1]);
+      }
+      resolve([...set]);
+    });
+  });
+  for (const pid of pids) {
+    log(`停外部实例 pid=${pid}`);
+    await new Promise((resolve) => exec(`taskkill /PID ${pid} /F /T`, () => resolve()));
+  }
 }
 
 /** 进程退出时收尾，避免留下孤儿。 */

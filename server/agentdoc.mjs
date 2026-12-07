@@ -22,6 +22,8 @@ const ONE_LINE = {
   image_generate: "出一张图（本机 Qwen Image 2.1）",
   workflow_list: "列出 workflows 目录里的工作流与其可改参数",
   workflow_run: "跑一个工作流并等到出结果",
+  asset_list: "列出项目的角色 / 场景 / 道具及其变体数",
+  asset_add: "把一批本地文件或链接存成资产变体（可新建资产、自动去重）",
   timeline_list: "列出所有剪辑时间线",
   timeline_read: "读一条时间线的轨道、片段、素材",
   timeline_create: "新建一条空时间线",
@@ -86,6 +88,7 @@ ${list}
 ## 四、干活纪律
 
 - 不知道 id 就先读：timeline_list → timeline_read，再 timeline_edit。不要自己编 id、文件名。
+- 往资产库放图：先 asset_list 看有什么，再 asset_add 一次给一批本地绝对路径（或 http 链接）；不要一张调一次，也不要传 base64。同内容的图按 sha1 跳过，断了直接重试。
 - 改时间线一律走 timeline_edit 的 operations 批；revision 冲突时它内部会重取一次，你不用管。
 - 一次只做用户要的那件事；做完用一两句中文说结果，不要把工具参数念一遍。
 - 产物地址（图片 /api/gen/file/xxx.png、成片 /api/media/xxx.mp4）要原样给出来，用户可以点开看。

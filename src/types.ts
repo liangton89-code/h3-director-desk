@@ -7,6 +7,8 @@ export interface Variant {
   source: "upload" | "comfy" | string;
   workflowKey?: string;
   prompt?: string;
+  /** 画布上「从哪张图延伸出来的」：父变体 id，用来画连线 */
+  parent?: string;
   file?: string;
   url?: string;
   createdAt: string;
@@ -51,7 +53,20 @@ export interface Asset {
   variants: Variant[];
   voice?: AssetVoice | null;
   sounds?: AssetSound[];
+  /** 资产库画布上每张图的位置（按变体 id 存），拖动即保存 */
+  canvas?: AssetCanvas | null;
   createdAt: string;
+}
+
+export interface CanvasNode {
+  x: number;
+  y: number;
+  /** 这张图上绑的声音（asset.sounds 里的 id） */
+  soundId?: string;
+}
+
+export interface AssetCanvas {
+  nodes: Record<string, CanvasNode>;
 }
 
 export interface MediaRef {
@@ -59,6 +74,8 @@ export interface MediaRef {
   rel: string;
   file: string;
   workflowKey: string;
+  /** 出片引擎：不填按 comfy 算（老数据没有这个字段） */
+  engine?: string;
   at: string;
   bytes?: number;
   length?: number;
@@ -181,6 +198,22 @@ export interface Chapter {
   concat?: MediaRef | null;
 }
 
+/** 生产台勾选的产物类型：预览 / 成品 / 二采放大 */
+export type MergeSource = "preview" | "final" | "upscale";
+
+/** 生产台把若干产物按勾选顺序合成的项目级片 */
+export interface MergeRecord {
+  id: string;
+  rel: string;
+  file: string;
+  at: string;
+  seconds: number;
+  width: number;
+  height: number;
+  shots: number;
+  items: { shotId: string; shotTitle: string; source: MergeSource }[];
+}
+
 export interface Project {
   version: number;
   id: string;
@@ -193,6 +226,8 @@ export interface Project {
   updatedAt: string;
   workflows: { preview: string; production: string; portrait?: string; voice?: string; upscale?: string };
   chapters: Chapter[];
+  /** 生产台合成出来的片子（新的在前，最多 30 条） */
+  merges?: MergeRecord[];
   assets: Asset[];
 }
 
@@ -222,6 +257,8 @@ export interface Job {
   assetId: string;
   chapterTitle: string;
   workflowKey: string;
+  /** 出片引擎：不填按 comfy 算（老数据没有这个字段） */
+  engine?: "comfy" | "tela";
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -427,6 +464,20 @@ export interface EngineStatus {
   vramTotalGb: number;
   vramFreeGb: number;
   error: string;
+}/* ---------------- tela（第二引擎：H3 视频专用，独占显存） ---------------- */
+
+export interface TelaStatus {
+  ok: boolean;
+  base: string;
+  ready?: boolean;
+  gpu?: string;
+  vramFreeGb?: number;
+  vramTotalGb?: number;
+  renders?: number;
+  abi?: number | null;
+  models?: string;
+  checkpoint?: string;
+  error?: string;
 }/* ---------------- 接入任意 agent ---------------- */
 
 export interface AgentInfo {

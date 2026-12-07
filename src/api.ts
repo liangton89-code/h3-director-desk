@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, TelaStatus, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -68,8 +68,25 @@ export const api = {
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}/capture`, json({ cover: true })),
   deleteVariant: (pid: string, aid: string, vid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}`, { method: "DELETE" }),
+  duplicateVariant: (pid: string, aid: string, vid: string, body?: { label?: string }) =>
+    request<{ asset: Asset; variant: Variant }>(`/api/projects/${pid}/assets/${aid}/variants/${vid}/duplicate`, {
+      ...json(body || {}),
+      method: "POST"
+    }),
   generatePortrait: (pid: string, aid: string, form: FormData) =>
     request<{ job: Job }>(`/api/projects/${pid}/assets/${aid}/generate`, { method: "POST", body: form }),
+  img2img: (
+    pid: string,
+    aid: string,
+    body: { variantId?: string; prompt: string; negative?: string; width?: number; height?: number; steps?: number; seed?: number; label?: string }
+  ) =>
+    request<{ asset: Asset; variant: Variant; seconds: number }>(`/api/projects/${pid}/assets/${aid}/img2img`, json(body)),
+  // 位置延伸：前端先把原图垫到大画布上，作为参考图 multipart 上传
+  img2imgUpload: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset; variant: Variant; seconds: number }>(`/api/projects/${pid}/assets/${aid}/img2img`, {
+      method: "POST",
+      body: form
+    }),
   getSheet: (pid: string, aid: string, views: string) =>
     request<{ views: string[]; prompt: string }>(`/api/projects/${pid}/assets/${aid}/sheet?views=${encodeURIComponent(views)}`),
   generateSound: (
@@ -106,20 +123,27 @@ export const api = {
   patchWorkflow: (key: string, body: { name?: string; note?: string; map?: Record<string, { node: string; field: string }> }) =>
     request<{ meta: unknown }>(`/api/workflows/${key}`, { ...json(body), method: "PATCH" }),
 
-  previewShot: (pid: string, sid: string) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST" }),
+  previewShot: (pid: string, sid: string, body: { engine?: string } = {}) =>
+    request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "POST", ...json(body) }),
   /** 老数据只有一个 preview.mp4，删当前预览 */
   clearPreview: (pid: string, sid: string) =>
     request<{ ok: boolean; shot: unknown }>(`/api/projects/${pid}/shots/${sid}/preview`, { method: "DELETE" }),
   deletePreview: (pid: string, sid: string, jobId: string) =>
     request<{ ok: boolean; shot: unknown }>(`/api/projects/${pid}/shots/${sid}/previews/${jobId}`, { method: "DELETE" }),
-  previewChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean }) =>
+  previewChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean; engine?: string }) =>
     request<{ jobs: Job[]; skipped: number }>(`/api/projects/${pid}/chapters/${cid}/preview`, json(body)),
-  produceShot: (pid: string, sid: string, body: { workflowKey?: string; params?: Record<string, unknown> }) =>
+  produceShot: (pid: string, sid: string, body: { workflowKey?: string; params?: Record<string, unknown>; engine?: string }) =>
     request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/produce`, json(body)),
-  produceChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean }) =>
+  produceChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean; engine?: string }) =>
     request<{ jobs: Job[] }>(`/api/projects/${pid}/chapters/${cid}/produce`, json(body)),
   concatChapter: (pid: string, cid: string) =>
     request<{ ok: boolean; url: string; shots: number }>(`/api/projects/${pid}/chapters/${cid}/concat`, { method: "POST" }),
+
+  /** 生产台：按勾选顺序把几条产物合成一条项目级片（不改章节） */
+  mergeShots: (pid: string, items: { shotId: string; source: MergeSource }[]) =>
+    request<{ ok: boolean; merge: MergeRecord; url: string }>(`/api/projects/${pid}/concat`, json({ items })),
+  deleteMerge: (pid: string, mid: string) =>
+    request<{ ok: boolean }>(`/api/projects/${pid}/merges/${mid}`, { method: "DELETE" }),
 
   saveCapture: (pid: string, sid: string, body: { dataUrl: string; cameraText?: string; cameraName?: string; scene?: unknown }) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/capture`, json(body)),
@@ -195,7 +219,7 @@ export const api = {
   upscaleChapter: (pid: string, cid: string, body: { onlyMissing?: boolean; source?: "preview" | "final"; detail?: number } = {}) =>
     request<{ jobs: Job[]; skipped: number; noVideo: number }>(`/api/projects/${pid}/chapters/${cid}/upscale`, json(body)),
 
-  listJobs: () => request<{ jobs: Job[] }>("/api/jobs"),
+  listJobs: () => request<{ jobs: Job[]; restored?: number }>("/api/jobs"),
   /** 取消还在排队、没开跑的任务 */
   cancelJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`, { method: "DELETE" }),
 
@@ -213,6 +237,12 @@ export const api = {
   fourView: (pid: string, aid: string, form: FormData) =>
     request<{ asset: Asset; variant: { id: string; label: string; url: string; file: string }; seconds: number }>(
       `/api/projects/${pid}/assets/${aid}/fourview`,
+      { method: "POST", body: form }
+    ),
+  /** 造型室：用原图出一张角色卡，layout=four（2×2 四格）或 three（横排三联，默认 3072×2048） */
+  cardViews: (pid: string, aid: string, form: FormData) =>
+    request<{ asset: Asset; variant: { id: string; label: string; url: string; file: string }; seconds: number }>(
+      `/api/projects/${pid}/assets/${aid}/cardviews`,
       { method: "POST", body: form }
     ),
   /** 旧的四张分开出图（保留接口，界面已不走） */
@@ -283,7 +313,20 @@ export const flow = {
 export const engine = {
   status: () => request<EngineStatus>("/api/engine"),
   start: () => request<EngineStatus>("/api/engine/start", { method: "POST" }),
-  stop: () => request<EngineStatus>("/api/engine/stop", { method: "POST" })
+  stop: () => request<EngineStatus>("/api/engine/stop", { method: "POST" }),
+  /** 一键切引擎模式：一张卡同时只能跑一个引擎 */
+  mode: (mode: "comfy" | "tela") =>
+    request<{ ok: boolean; mode: string; comfy: EngineStatus; tela: TelaStatus | null }>("/api/engine/mode", {
+      method: "POST",
+      ...json({ mode })
+    })
+};
+
+/* ---------------- tela（第二引擎，H3 视频专用） ---------------- */
+
+export const tela = {
+  status: () => request<TelaStatus>("/api/tela/status"),
+  free: () => request<{ ok: boolean }>("/api/tela/free", { method: "POST" })
 };
 
 

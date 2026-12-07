@@ -136,6 +136,14 @@ function splitHeader(text) {
   return { header: "", body: text };
 }
 
+/** 源稿里的「参考图清单」那一行：翻译模型偶尔把整行吞掉，图号就断了，这镜会一张参考图都投不进去 */
+function pictureListLine(text) {
+  const line = String(text || "")
+    .split("\n")
+    .find((item) => item.includes("参考图清单"));
+  return line ? line.trim() : "";
+}
+
 /** 图3 → <Picture 3>；「图3=xxx.png」→「<Picture 3>=xxx.png」 */
 export function normalizePictureRefs(text) {
   return String(text)
@@ -210,6 +218,13 @@ export async function translateText(text) {
     .trim();
 
   const translated = normalizePictureRefs(restoreDialogue(cleaned, kept));
-  if (!header) return translated;
-  return `${normalizePictureRefs(header)}\n\n${translated}`;
+  // 译稿里没有清单、源稿有，就把源稿那一行补回最前面，别让图号凭空消失
+  const listLine = pictureListLine(source);
+  const keepList =
+    /参考图清单/.test(translated) ||
+    /(?:图|<Picture)\s*\d+\s*[=＝]\s*\S+\.(?:png|jpe?g|webp|gif|bmp)/i.test(translated) ||
+    /参考图清单/.test(header);
+  const withList = listLine && !keepList ? `${normalizePictureRefs(listLine)}\n\n${translated}` : translated;
+  if (!header) return withList;
+  return `${normalizePictureRefs(header)}\n\n${withList}`;
 }

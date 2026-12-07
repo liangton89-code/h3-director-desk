@@ -773,7 +773,7 @@ h4 {
 .frame img {
   display: block;
   max-width: 100%;
-  max-height: calc(100vh - 260px);
+  max-height: calc(100vh - 400px);
   object-fit: contain;
 }
 
@@ -795,6 +795,317 @@ h4 {
   flex-wrap: wrap;
 }
 
+/* 预览下方：本镜素材（图 + 音色） */
+.stage-mats {
+  border-top: 1px solid var(--line-soft);
+  padding: 8px 14px 10px;
+  background: rgba(255, 255, 255, 0.015);
+  max-height: 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-mats-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.stage-mats-head .mono {
+  color: var(--faint);
+}
+
+.stage-mats-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  min-height: 132px;
+}
+
+.sm-card {
+  margin: 0;
+  flex: 0 0 auto;
+  width: 116px;
+  border: 1px solid #22262f;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d0f13;
+}
+
+.sm-card.missing {
+  border-style: dashed;
+  border-color: #3a2f1a;
+}
+
+.sm-img {
+  height: 104px;
+  display: grid;
+  place-items: center;
+  background: #07080a;
+  overflow: hidden;
+}
+
+.sm-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sm-card figcaption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  font-size: 11px;
+}
+
+.sm-card figcaption span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sm-card figcaption .mono {
+  color: var(--faint);
+  font-size: 10.5px;
+  flex: 0 0 auto;
+}
+
+/* 本镜素材卡：可拖进分镜词，右上角 × 摘掉 */
+.sm-card[draggable="true"] {
+  cursor: grab;
+}
+.sm-card[draggable="true"]:active {
+  cursor: grabbing;
+}
+.sm-card .sm-img {
+  position: relative;
+}
+.sm-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(8, 9, 11, 0.84);
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.sm-card:hover .sm-del {
+  opacity: 1;
+}
+.sm-del:hover {
+  color: #e0604d;
+  border-color: #e0604d;
+}
+
+/* 加图弹窗：资产库挑图 */
+.mat-pick-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.mat-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid #22262f;
+  border-radius: 8px;
+  background: #0d0f13;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.mat-pick:hover {
+  border-color: var(--accent, #5b8cff);
+}
+.mat-pick.on {
+  border-color: #3f7a4a;
+}
+.mat-pick .mp-img {
+  height: 62px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 5px;
+  background: #07080a;
+}
+.mat-pick .mp-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.mat-pick .mp-name {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mat-pick .mono {
+  font-size: 10px;
+  color: var(--faint);
+  min-height: 12px;
+}
+
+/* 分镜词富文本编辑区：<Picture N>/<Audio N> 就地渲染成缩略图 chip */
+.prompt-area.prompt-rich {
+  display: block;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  cursor: text;
+  resize: none;
+}
+.prompt-area.prompt-rich:empty::before {
+  content: attr(data-ph);
+  color: var(--faint);
+  pointer-events: none;
+}
+.tok-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 1px;
+  padding: 0 4px 0 1px;
+  border: 1px solid #2a3d5c;
+  border-radius: 4px;
+  background: #0e1420;
+  vertical-align: baseline;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: default;
+}
+.tok-inline img {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: cover;
+  display: block;
+}
+.tok-inline b {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #a8c4ef;
+}
+.tok-inline em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--dim);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 合并预览里的 <Picture N> / <Audio N> chip */
+.tok-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 2px;
+  padding: 1px 5px 1px 2px;
+  border: 1px solid #2a3d5c;
+  border-radius: 5px;
+  background: #0e1420;
+  vertical-align: middle;
+  font-size: 11px;
+}
+.tok-chip img {
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  object-fit: cover;
+  display: block;
+}
+.tok-chip b {
+  font-size: 10.5px;
+}
+.tok-chip em {
+  font-style: normal;
+  color: var(--dim);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tok-chip.audio {
+  border-color: #3a3a22;
+  background: #16140d;
+}
+
+.sm-sound {
+  position: relative;
+  flex: 0 0 auto;
+  width: 208px;
+  border: 1px solid #22262f;
+  border-radius: 8px;
+  background: #0d0f13;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  justify-content: center;
+}
+
+.sm-sound-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.sm-sound-meta > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sm-sound-meta .mono {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.sm-sound audio {
+  width: 100%;
+  height: 30px;
+}
+
+.sm-sound-miss,
+.sm-empty {
+  font-size: 11px;
+  color: var(--faint);
+  line-height: 1.5;
+}
+
+.sm-empty {
+  align-self: center;
+}
+
 .meta-chip {
   display: inline-flex;
   align-items: center;
@@ -814,6 +1125,44 @@ h4 {
   flex-direction: column;
   min-height: 0;
   flex: 1 1 auto;
+  overflow: hidden;
+}
+
+/* 资产检查器内容比栏高时整栏可滚（否则尾巴被裁掉，按钮点不到） */
+.inspector.scroll {
+  overflow-y: auto;
+}
+
+.inspector.scroll > .insp-section {
+  flex: 0 0 auto;
+}
+
+/* 右栏三等分：提示词 1/3、英文版 1/3、其余设置 1/3 */
+.insp-section.third {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.insp-section.third .prompt-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.insp-section.third .prompt-area.tall,
+.insp-section.third .prompt-area.en {
+  height: auto;
+  min-height: 60px;
+  max-height: none;
+  flex: 1 1 auto;
+}
+
+.insp-rest {
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
 }
 
@@ -1315,6 +1664,174 @@ h4 {
   background: #101318;
 }
 
+/* 生产台：逐镜产物 + 勾选合并 */
+.pick-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  margin: 0 12px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: #12161c;
+}
+
+.pick-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow: auto;
+}
+
+.pick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-soft);
+  background: #0e1014;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pick-chip b {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pick-chip:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.prod-chapter {
+  /* 左栏是 flex 纵向容器，不加这句会被压扁，overflow:hidden 再把本章内容裁掉 */
+  flex: 0 0 auto;
+  margin: 0 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.prod-chapter-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #101318;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.prod-chapter-head .nm {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.prod-shots th {
+  position: static;
+  background: #0e1014;
+}
+
+/* 左栏直接挂的表格也是 flex 子项，同样别让它被压扁 */
+.col > .queue-table {
+  flex: 0 0 auto;
+}
+
+.prod-shots td {
+  padding: 6px 8px;
+}
+
+.prod-cell {
+  width: 196px;
+}
+
+.prod-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prod-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--dim);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prod-btn:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+  background: rgba(217, 161, 92, 0.05);
+}
+
+.prod-cell.picked .prod-btn {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* 每个产物格子自带的播放：新标签页直接播这段 mp4 */
+.prod-play {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  background: #0e1014;
+  color: var(--dim);
+  text-decoration: none;
+}
+
+.prod-play:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.prod-btn .mono {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pick-no {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--faint);
+}
+
+.picked .pick-no {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* 顶栏任务条：状态 + 计时 + 进度 */
 .task-chip {
   display: inline-flex;
@@ -1328,6 +1845,20 @@ h4 {
   font-size: 11.5px;
   color: var(--text);
   max-width: 460px;
+}
+
+.task-chip.dead {
+  border-color: #47281f;
+  background: #21130f;
+}
+
+.task-chip.dead .dot {
+  background: var(--err);
+  animation: none;
+}
+
+.task-chip.dead .tt {
+  color: #f0a08c;
 }
 
 .task-chip .dot {
@@ -1726,21 +2257,24 @@ h4 {
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+/* 一条声音素材：标题一行 → 播放器整行 → 按钮自己一行，绝不互相压 */
 .sound-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
   padding: 8px 9px;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
   background: #0e1015;
+  flex: 0 0 auto;
 }
 .sound-row .sound-meta {
   display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
 }
 .sound-row .sound-meta .nm {
   font-size: 12px;
@@ -1756,16 +2290,18 @@ h4 {
   flex: none;
 }
 .sound-row audio {
+  flex: 1 1 100%;
   width: 100%;
-  min-width: 0;
-  height: 30px;
+  min-width: 200px;
+  height: 32px;
   filter: grayscale(0.2);
 }
 .sound-row > .btn {
   white-space: nowrap;
+  flex: 0 0 auto;
 }
 .sound-row > .btn.danger {
-  justify-self: end;
+  margin-left: auto;
 }
 
 /* 分镜台：本镜用到的素材缩略图 */
@@ -2707,6 +3243,18 @@ h4 {
 .dock-spacer {
   flex: 1;
 }
+/* 接入状态常驻在副驾标题上方 */
+.dock-link {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.dock-link .agent-state {
+  height: 24px;
+  font-size: 11px;
+}
 
 .dock-icon {
   border: 0;
@@ -3088,6 +3636,14 @@ h4 {
 .engine-pill.on .engine-dot { background: #1B94FC; box-shadow: 0 0 6px rgba(27, 148, 252, 0.7); }
 .engine-pill.wait .engine-dot { background: #f0b429; animation: engine-pulse 1.2s ease-in-out infinite; }
 @keyframes engine-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+/* 引擎模式切换（一张卡一次只能跑一个引擎） */
+.engine-mode { display: inline-flex; align-items: center; height: 28px; padding: 2px; gap: 2px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.04); }
+.engine-mode-btn { height: 22px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent;
+  color: rgba(255, 255, 255, 0.55); font-size: 12px; cursor: pointer; transition: background 160ms, color 160ms; }
+.engine-mode-btn:hover { color: rgba(255, 255, 255, 0.86); }
+.engine-mode-btn.on { background: rgba(27, 148, 252, 0.18); color: rgba(255, 255, 255, 0.92); }
+.engine-mode-btn:disabled { opacity: 0.6; cursor: default; }
 /* ---------------- 外部 agent 接入状态 ---------------- */
 .agent-state-row { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }
 .agent-state { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 999px;
@@ -3233,3 +3789,13 @@ h4 {
   line-height: 1.7;
   color: var(--faint);
 }
+
+.mat-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.mat-tabs .btn.on {
+  color: var(--fg, #e7e9ee);
+}
+

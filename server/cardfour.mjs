@@ -1,7 +1,10 @@
 /**
- * 四视图角色卡（一张图四格）：正脸 / 后脑 / 去头身体正面 / 去头身体背面。
- * 走 Qwen-Image 2.1 图生图（TextEncodeQwenImage21），原照片作为 <Picture 1>，
- * 版式（2×2 四格）写在提示词里，不用插件自带的六格版式。
+ * 角色卡（一张图多格）：四视图（正脸 / 后脑 / 去头身体正背）或三视图（正/背去头身体 + 脸特写）。
+ * 两种版式跑的是两条不同的工作流，靠 workflowKey 选：
+ * - four：Qwen-Image 2.1 图生图（charcard-fourref，TextEncodeQwenImage21），原照片作为 <Picture 1>；
+ * - three：MiniMax H3 Image（charcard-three-minimax，MiniMaxH3ImageConditioning），
+ *   和 tela 展示页那张工作室角色卡同一套模型（H3 Image + qwen3vl 32B 文本编码器 + H3 image VAE）。
+ * 版式都写在提示词里，不用插件自带的格版式。
  */
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -12,6 +15,10 @@ import * as store from "./store.mjs";
 import * as workflows from "./workflows.mjs";
 
 export const WORKFLOW_KEY = "charcard-fourref";
+export const WORKFLOW_KEYS = {
+  three: "charcard-three-minimax",
+  four: "charcard-fourref"
+};
 const OUT_DIR = path.join(store.DATA_DIR, "out");
 const DONE = new Set(["success", "error"]);
 
@@ -22,14 +29,14 @@ function findNode(api, classType) {
 
 /**
  * 跑一张四视图。
- * @param {{ photo: { buffer: Buffer, name?: string }, card: { prompt: string, negative?: string, width?: number, height?: number }, seed?: number, steps?: number }} options
+ * @param {{ photo: { buffer: Buffer, name?: string }, card: { prompt: string, negative?: string, width?: number, height?: number }, seed?: number, steps?: number, workflowKey?: string }} options
  * @returns {Promise<{ file: string, abs: string, url: string, width: number, height: number, prompt: string, seconds: number }>}
  */
-export async function run({ photo, card, seed, steps } = {}) {
+export async function run({ photo, card, seed, steps, workflowKey } = {}) {
   if (!photo?.buffer) throw store.httpError(400, "这个角色还没有图，先传一张原照片");
-  if (!card?.prompt) throw store.httpError(400, "缺四视图提示词");
+  if (!card?.prompt) throw store.httpError(400, "缺角色卡提示词");
 
-  const wf = await workflows.loadWorkflow(WORKFLOW_KEY);
+  const wf = await workflows.loadWorkflow(workflowKey || WORKFLOW_KEY);
   const api = JSON.parse(JSON.stringify(wf.api));
 
   const hash = crypto.createHash("sha1").update(photo.buffer).digest("hex").slice(0, 12);
@@ -53,6 +60,17 @@ export async function run({ photo, card, seed, steps } = {}) {
     if (card.negative !== undefined) encode.node.inputs.negative_prompt = card.negative;
   }
 
+  // MiniMax H3 Image 这条链没有独立的负向输入（负向被 ConditioningZeroOut 置零了），
+  // 所以把要避免的东西并进正文末尾，否则等于没有负向。
+  const mm = findNode(api, "MiniMaxH3ImageConditioning");
+  if (mm) {
+    mm.node.inputs.prompt = card.negative
+      ? `${card.prompt}\n必须避免：${card.negative}`
+      : card.prompt;
+    mm.node.inputs.width = width;
+    mm.node.inputs.height = height;
+  }
+
   const sampler = findNode(api, "KSampler");
   if (sampler) {
     sampler.node.inputs.seed = Number.isFinite(seed) ? Math.abs(Math.floor(seed)) & 0x7fffffff : Math.floor(Math.random() * 1e9);
@@ -62,11 +80,21 @@ export async function run({ photo, card, seed, steps } = {}) {
   const started = Date.now();
   const promptId = await comfy.submitPrompt(api);
   let entry = null;
+  let misses = 0;
   for (;;) {
-    if (Date.now() - started > 15 * 60 * 1000) throw new Error("四视图超过 15 分钟还没结束");
-    const history = await comfy.history(promptId);
+    if (Date.now() - started > 20 * 60 * 1000) throw new Error("角色卡生成超过 20 分钟还没结束");
+    // 大尺寸（比如三视图 2688×1792）采样时 ComfyUI 的 HTTP 会长时间不应答，
+    // 8 秒的默认超时会把「正在跑」误判成失败，所以这里给 60 秒并允许这次查询失败。
+    const history = await comfy.history(promptId, 60000).catch(() => null);
     entry = history?.[promptId];
     if (entry && DONE.has(String(entry.status?.status_str || ""))) break;
+    // 连续查不到 + 引擎本身也失联 = 九成是显存爆了把引擎带崩了，别干等 20 分钟。
+    misses = history ? 0 : misses + 1;
+    if (misses >= 4) {
+      const alive = await comfy.status().catch(() => null);
+      if (!alive) throw new Error("生成过程中 ComfyUI 引擎崩了（多半是尺寸太大爆显存），换小一档尺寸再试");
+      misses = 0;
+    }
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   if (String(entry.status?.status_str) === "error") {

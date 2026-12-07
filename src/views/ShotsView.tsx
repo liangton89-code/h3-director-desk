@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
+import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -25,6 +25,150 @@ const SCRIPT_TEMPLATE = `第1章 雨巷
 
 镜头2 门缝微光
 走廊尽头一道门缝透出微光，@书生阿青 的影子从走廊外侧靠近停在门外，镜头贴着地面低机位向前推进，影子边缘被光切出一条细亮线`;
+
+/** 拖素材卡的 payload：把资产 id 从左侧素材条传到右侧分镜词 */
+const ASSET_DND = "application/x-director-asset";
+
+/** 按文件名猜素材类型（导入时用） */
+function guessAssetType(fileName: string): Asset["type"] {
+  if (/角色|人物|主角|配角|C0?\d|CHAR/i.test(fileName)) return "character";
+  if (/道具|物件|PROP/i.test(fileName)) return "prop";
+  return "scene";
+}
+
+/** 资产封面图（缩略图用） */
+function coverUrl(asset: Asset) {
+  const v = asset.variants.find((x) => x.id === asset.cover) || asset.variants[0];
+  return v?.url || "";
+}
+
+// ── 分镜词富文本：改成 contenteditable 后，<Picture N>/<Audio N> 在正文里就地渲染成缩略图 chip，
+//    底层文本仍然是纯文本（存库、翻译、出片都不变） ──
+const PROMPT_TOKEN = /<(Picture|Audio)\s*(\d+)>/g;
+
+/** 把编辑区 DOM 读回纯文本（chip 还原成它代表的 token） */
+function readEditor(el: HTMLElement): string {
+  let out = "";
+  const walk = (node: Node) => {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) out += (child as Text).data;
+      else if (child.nodeName === "BR") out += "\n";
+      else if (child instanceof HTMLElement && child.dataset.token) out += child.dataset.token;
+      else walk(child);
+    });
+  };
+  walk(el);
+  return out;
+}
+
+/** 光标在纯文本里的偏移；不在编辑区里返回 -1 */
+function editorCaret(el: HTMLElement | null): number {
+  if (!el) return -1;
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return -1;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer)) return -1;
+  const head = range.cloneRange();
+  head.selectNodeContents(el);
+  head.setEnd(range.startContainer, range.startOffset);
+  const box = document.createElement("div");
+  box.append(head.cloneContents());
+  return readEditor(box).length;
+}
+
+/** 把光标放到纯文本偏移处 */
+function placeCaret(el: HTMLElement, offset: number) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  let left = Math.max(offset, 0);
+  let placed = false;
+  const walk = (node: Node) => {
+    if (placed) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const len = (node as Text).data.length;
+      if (left <= len) {
+        range.setStart(node, left);
+        placed = true;
+        return;
+      }
+      left -= len;
+      return;
+    }
+    if (node instanceof HTMLElement && node.dataset.token) {
+      const len = node.dataset.token.length;
+      if (left < len) {
+        // 落在 chip 上就贴到它后面，别把光标塞进不可编辑元素
+        range.setStartAfter(node);
+        placed = true;
+        return;
+      }
+      left -= len;
+      return;
+    }
+    node.childNodes.forEach(walk);
+  };
+  walk(el);
+  if (placed) range.collapse(true);
+  else {
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** 在光标处插纯文本（Enter、粘贴都走它，免得浏览器塞 <div>/<br> 把纯文本弄乱） */
+function insertAtCaret(text: string) {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  range.deleteContents();
+  const node = document.createTextNode(text);
+  range.insertNode(node);
+  range.setStartAfter(node);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** 重画编辑区：普通文字是文本节点，token 是带缩略图的 chip */
+function paintEditor(el: HTMLElement, value: string, chips: Map<number, { url?: string; label?: string }>, audios: Map<number, string>) {
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of value.matchAll(PROMPT_TOKEN)) {
+    const at = m.index ?? 0;
+    if (at > last) frag.append(document.createTextNode(value.slice(last, at)));
+    const picture = m[1] === "Picture";
+    const no = Number(m[2]);
+    const info = picture ? chips.get(no) : undefined;
+    const label = picture ? info?.label : audios.get(no);
+    const chip = document.createElement("span");
+    chip.className = "tok-inline";
+    chip.contentEditable = "false";
+    chip.dataset.token = m[0];
+    chip.title = label ? `${m[0]} → ${label}` : m[0];
+    if (picture && info?.url) {
+      const img = document.createElement("img");
+      img.src = info.url;
+      img.alt = "";
+      chip.append(img);
+    }
+    const noText = document.createElement("b");
+    noText.textContent = picture ? `图${no}` : `A${no}`;
+    chip.append(noText);
+    if (label) {
+      const em = document.createElement("em");
+      em.textContent = label;
+      chip.append(em);
+    }
+    frag.append(chip);
+    last = at + m[0].length;
+  }
+  if (last < value.length) frag.append(document.createTextNode(value.slice(last)));
+  el.textContent = "";
+  el.append(frag);
+}
 
 export function expandPrompt(project: Project, text: string) {
   return String(text || "").replace(/@([\u4e00-\u9fa5A-Za-z0-9_\-]+)/g, (whole, name: string) => {
@@ -63,6 +207,19 @@ export function ShotsView({
   const [dropAt, setDropAt] = useState<{ kind: "chapter" | "shot"; id: string } | null>(null);
   /** 右栏把「立即保存提示词」的函数挂在这里，预览前调它，保证跑的是最新那一版 */
   const promptFlush = useRef<() => Promise<void>>(async () => {});
+  /** 右栏把「把素材加进本镜 / 从本镜摘掉」挂在这里：预览下方的素材条要增减，改写提示词的活还是交给右栏做 */
+  type MatOps = {
+    add: (asset: Asset) => void;
+    remove: (asset: Asset) => void;
+    addAudio: (asset: Asset) => void;
+    removeAudio: (asset: Asset) => void;
+  };
+  const matOps = useRef<MatOps>({
+    add: () => {},
+    remove: () => {},
+    addAudio: () => {},
+    removeAudio: () => {}
+  });
 
   const chapter = project.chapters.find((c) => c.id === selection.chapterId) || project.chapters[0] || null;
   const shot = chapter?.shots.find((s) => s.id === selection.shotId) || chapter?.shots[0] || null;
@@ -340,6 +497,7 @@ export function ShotsView({
             onRefresh={refresh}
             onProjectPatch={patchProject}
             beforePreview={() => promptFlush.current()}
+            matOps={matOps}
             onGoDirector={onGoDirector}
             onGoStudio={onGoStudio}
             isFirstShot={project.chapters[0]?.shots[0]?.id === shot.id}
@@ -356,7 +514,7 @@ export function ShotsView({
       {/* ---- 右：提示词 / 资源 ---- */}
       <div className="col">
         {shot && chapter ? (
-          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} flushRef={promptFlush} jobs={jobs} />
+          <ShotInspector project={project} shot={shot} onRefresh={refresh} onGoDirector={onGoDirector} setSelection={setSelection} chapterId={chapter.id} flushRef={promptFlush} matOpsRef={matOps} jobs={jobs} />
         ) : (
           <div className="empty">选中镜头后在这里写提示词</div>
         )}
@@ -410,6 +568,7 @@ function Stage({
   onRefresh,
   onProjectPatch,
   beforePreview,
+  matOps,
   onGoDirector,
   onGoStudio,
   isFirstShot
@@ -423,6 +582,15 @@ function Stage({
   onProjectPatch: (body: Partial<Project>) => Promise<void>;
   /** 预览前先把提示词落盘，保证这次用的是最新的一版 */
   beforePreview: () => Promise<void>;
+  /** 右栏提供的增删素材（改写提示词、同步英文稿都在右栏做） */
+  matOps: {
+    current: {
+      add: (asset: Asset) => void;
+      remove: (asset: Asset) => void;
+      addAudio: (asset: Asset) => void;
+      removeAudio: (asset: Asset) => void;
+    };
+  };
   onGoDirector: () => void;
   onGoStudio: () => void;
   /** 只有第一个镜头能定画幅，后面的都沿用它的 */
@@ -435,7 +603,26 @@ function Stage({
   /** 输入框里正在敲的原文（不受 clamp 干扰，敲完再归一） */
   const [lengthText, setLengthText] = useState(String(shot.length || 124));
   const [busy, setBusy] = useState(false);
+  /** 出片引擎：comfy（默认，全套能力）或 tela（H3 视频专用，快 2–3 倍，但要独占显存） */
+  const [engine, setEngine] = useState<string>(() => localStorage.getItem("director.engine") || "comfy");
+
+  // 顶栏「引擎模式」切了以后这里要跟着变，否则一键预览还按旧引擎走
+  useEffect(() => {
+    const sync = () => setEngine(localStorage.getItem("director.engine") || "comfy");
+    window.addEventListener("director:engine", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("director:engine", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const [bgBusy, setBgBusy] = useState(false);
+  /** 素材弹窗：从资产库挑图（含电脑导入）/ 挑角色的音色参考 */
+  const [matPick, setMatPick] = useState(false);
+  const [matTab, setMatTab] = useState<"pic" | "audio">("pic");
+  const [matQuery, setMatQuery] = useState("");
+  const [matBusy, setMatBusy] = useState(false);
+  const matInput = useRef<HTMLInputElement | null>(null);
   const [upBusy, setUpBusy] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const editClips = shot.edit?.clips || [];
@@ -464,6 +651,22 @@ function Stage({
   const upscaleJob = jobs.find(
     (j) => j.shotId === shot.id && j.kind === "upscale" && (j.status === "running" || j.status === "queued")
   );
+  // 这个镜头最近一次预览/生产如果失败了，就在镜头上明说失败原因，
+  // 不然点完「一键预览」只看到一句「已排队」，任务在后台悄悄挂掉没人知道。
+  const lastShotJob = jobs.find((j) => j.shotId === shot.id && (j.kind === "preview" || j.kind === "final"));
+  const failedJob = !previewJob && !finalJob && lastShotJob?.status === "error" ? lastShotJob : undefined;
+
+  /** 取消正在跑的这一条（tela 掐 daemon，ComfyUI 发中断） */
+  const cancelRunning = async () => {
+    const job = previewJob || finalJob;
+    if (!job) return;
+    try {
+      await api.cancelJob(job.id);
+      toast(job.engine === "tela" ? "已取消，tela 渲染进程已终止" : "已请求中断 ComfyUI 当前任务");
+    } catch (error) {
+      toastError(error);
+    }
+  };
 
   const runUpscale = async () => {
     if (!videoSrc) return;
@@ -505,8 +708,8 @@ function Stage({
     try {
       // 先把提示词存最新的，再拿去跑（不然刚改的字还没落盘，跑的还是上一版）
       await beforePreview();
-      await api.previewShot(project.id, shot.id);
-      toast(`预览已排队（${project.workflows?.preview || "h3-sequence-api"}）`);
+      await api.previewShot(project.id, shot.id, { engine });
+      toast(engine === "tela" ? "预览已排队（tela · H3 视频）" : `预览已排队（${project.workflows?.preview || "h3-sequence-api"}）`);
     } catch (error) {
       toastError(error);
     } finally {
@@ -565,6 +768,62 @@ function Stage({
   };
 
   const posterSrc = shot.from3d?.rel ? mediaUrl(project.id, shot.from3d.rel) : "";
+
+  // 预览下方那一栏：本镜用到的图 + 音色，跟着当前镜头走
+  const stageAssets = project.assets;
+  const stagePrompt = shot.prompt || "";
+  const stagePictures = assetPictureMap(pictureListText(stagePrompt), stageAssets);
+  /** 正文引用了、清单里却没有的号：素材条也要占一格，不然提示词里的 <Picture N> 在条上凭空消失 */
+  const stageListedNos = new Set([...stagePictures.map.values(), ...stagePictures.missing.map((m) => m.no)]);
+  const stageBodyOnly = [...new Set([...stagePrompt.matchAll(/<Picture\s*(\d+)>/g)].map((m) => Number(m[1])))]
+    .filter((no) => !stageListedNos.has(no))
+    .sort((a, b) => a - b);
+  const stageAudios = audioSlotsOf(stagePrompt, stageAssets);
+  const stagePictureOf = (assetId: string) => {
+    const asset = stageAssets.find((a) => a.id === assetId);
+    if (!asset) return null;
+    return asset.variants.find((x) => x.id === asset.cover) || asset.variants[0] || null;
+  };
+
+  // 加图弹窗：有图的资产都能当参考图（角色/场景/道具不分）
+  const pickableAssets = stageAssets.filter((a) => a.variants.some((v) => v.url));
+  const matQ = matQuery.trim().toLowerCase();
+  const shownAssets = matQ ? pickableAssets.filter((a) => a.name.toLowerCase().includes(matQ)) : pickableAssets;
+  // 加音弹窗：只有角色能当音色参考，绑了样音的排前面
+  const pickableAudios = stageAssets
+    .filter((a) => a.type === "character")
+    .sort((a, b) => Number(!a.voice?.referenceFile) - Number(!b.voice?.referenceFile) || a.name.localeCompare(b.name));
+  const shownAudios = matQ ? pickableAudios.filter((a) => a.name.toLowerCase().includes(matQ)) : pickableAudios;
+  /** 音色卡片上那行小字：有没有样音 + 性别描述 */
+  const voiceLabel = (a: Asset) => {
+    const v = a.voice || {};
+    const bits = [v.gender === "male" ? "男" : v.gender === "female" ? "女" : "", String(v.desc || "").trim()].filter(Boolean);
+    return `${v.referenceFile ? "有样音" : "无样音"}${bits.length ? ` · ${bits.join(" · ")}` : ""}`;
+  };
+
+  /** 从电脑导入：一张图建成一个资产，再逐个加进本镜 */
+  const importMaterials = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setMatBusy(true);
+    try {
+      for (const file of Array.from(files)) {
+        const form = new FormData();
+        form.append("name", file.name.replace(/\.[^.]+$/, ""));
+        form.append("type", guessAssetType(file.name));
+        form.append("label", "本镜导入");
+        form.append("file", file);
+        const created = await api.addAsset(project.id, form);
+        await onRefresh();
+        matOps.current.add(created.asset);
+      }
+      toast(`已导入 ${files.length} 个素材并加进本镜`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setMatBusy(false);
+      if (matInput.current) matInput.current.value = "";
+    }
+  };
 
   return (
     <div className="stage">
@@ -650,6 +909,11 @@ function Stage({
       </div>
 
       <div className="stage-body">
+        {failedJob && (
+          <div className="hint err" style={{ width: "100%", maxWidth: 900, marginBottom: 10 }}>
+            上一次{failedJob.kind === "preview" ? "预览" : "生产"}没跑起来：{failedJob.error || "未知原因"}
+          </div>
+        )}
         {(previewJob || finalJob) && (
           <div style={{ width: "100%", maxWidth: 900 }}>
             <div className="row" style={{ marginBottom: 10 }}>
@@ -657,16 +921,27 @@ function Stage({
                 {previewJob ? "预览" : "生产"} {previewJob?.status === "queued" || finalJob?.status === "queued" ? "排队中" : "渲染中"}
               </span>
               <span className="mono" style={{ fontSize: 11.5, color: "var(--faint)" }}>
-                {(previewJob || finalJob)!.elapsed}s · {(previewJob || finalJob)!.workflowKey}
+                {(previewJob || finalJob)!.elapsed}s · {(previewJob || finalJob)!.engine === "tela" ? "tela" : (previewJob || finalJob)!.workflowKey}
               </span>
               <div className="progress">
                 <i />
               </div>
+              <button
+                className="btn ghost sm"
+                title={
+                  (previewJob || finalJob)!.engine === "tela"
+                    ? "杀掉 tela 渲染进程；下一次出片会自动重启"
+                    : "中断 ComfyUI 当前任务"
+                }
+                onClick={() => void cancelRunning()}
+              >
+                取消
+              </button>
             </div>
             <div className="frame">
               <div className="placeholder">
                 <IconSpark size={22} />
-                <div>ComfyUI 正在跑，出片后自动播放</div>
+                <div>{(previewJob || finalJob)!.engine === "tela" ? "tela 正在出片，完成后自动播放" : "ComfyUI 正在跑，出片后自动播放"}</div>
               </div>
             </div>
           </div>
@@ -688,7 +963,7 @@ function Stage({
                         {(v.length / 24).toFixed(1)}s · {v.length} 帧
                       </span>
                     ) : null}
-                    <span className="mono">{v.workflowKey}</span>
+                    <span className="mono">{v.engine === "tela" ? "tela" : v.workflowKey}</span>
                     <div className="spacer" />
                     <button
                       className="btn ghost sm"
@@ -904,7 +1179,7 @@ function Stage({
                 <IconFilm size={24} />
                 <div>这个镜头还没出片</div>
                 <div style={{ fontSize: 11.5 }}>
-                写提示词 → 一键预览（{project.workflows?.preview || "h3-sequence-api"}）
+                写提示词 → 一键预览（{engine === "tela" ? "tela · H3 视频" : project.workflows?.preview || "h3-sequence-api"}）
               </div>
               </div>
             )}
@@ -912,10 +1187,156 @@ function Stage({
         )}
       </div>
 
+      {/* 本镜素材：图片 + 音色，横排在预览下方，选中哪一镜就跟着换 */}
+      <div className="stage-mats">
+        <div className="stage-mats-head">
+          <span className="label">本镜素材</span>
+          <span className="mono">
+            {stagePictures.map.size + stagePictures.missing.length + stageBodyOnly.length} 图 · {stageAudios.length} 音
+          </span>
+          <button
+            className="btn ghost sm"
+            onClick={() => {
+              setMatTab("pic");
+              setMatPick(true);
+            }}
+            title="从资产库挑一张图，或从电脑导入新图加进这一镜"
+          >
+            <IconPlus size={12} /> 加图
+          </button>
+          <button
+            className="btn ghost sm"
+            onClick={() => {
+              setMatTab("audio");
+              setMatPick(true);
+            }}
+            title="从资产库里挑一个角色的音色参考加进这一镜（补 <Audio N> 声明）"
+          >
+            <IconPlus size={12} /> 加音
+          </button>
+          <div className="spacer" />
+          <span className="label" style={{ color: "var(--faint)" }}>
+            拖卡片到右侧分镜词 → 光标处插 &lt;Picture N&gt;；× 只从这一镜摘掉，不删资产
+          </span>
+        </div>
+        <div className="stage-mats-row">
+          {[...stagePictures.map.entries()].map(([assetId, no]) => {
+            const asset = stageAssets.find((a) => a.id === assetId);
+            const v = stagePictureOf(assetId);
+            return (
+              <figure
+                className="sm-card"
+                key={`pic-${assetId}`}
+                title={`${asset?.name || "未知素材"}${asset?.desc ? `：${asset.desc}` : ""}（拖进分镜词 = <Picture ${no}>）`}
+                draggable={Boolean(asset)}
+                onDragStart={(e) => {
+                  if (!asset) return;
+                  e.dataTransfer.setData(ASSET_DND, asset.id);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+              >
+                <div className="sm-img">
+                  {v?.url ? <img src={v.url} alt={asset?.name || ""} loading="lazy" /> : <div className="ff-empty">无图</div>}
+                  {asset ? (
+                    <button className="sm-del" title="从这一镜摘掉（清单条目 + <Picture N> + @名字，不删资产）" onClick={() => matOps.current.remove(asset)}>
+                      ×
+                    </button>
+                  ) : null}
+                </div>
+                <figcaption>
+                  <span>{asset?.name || "未知素材"}</span>
+                  <span className="mono">图{no}</span>
+                </figcaption>
+              </figure>
+            );
+          })}
+          {stagePictures.missing.map((m) => (
+            <figure
+              className="sm-card missing"
+              key={`miss-${m.no}`}
+              title={`参考图清单里写了 ${m.file}，但资产库里没有对应资产：去资产库按文件名导入`}
+            >
+              <div className="sm-img">
+                <div className="ff-empty">没导入</div>
+              </div>
+              <figcaption>
+                <span>{m.file.replace(/\.[a-z0-9]{2,4}$/i, "")}</span>
+                <span className="mono">图{m.no} · 缺</span>
+              </figcaption>
+            </figure>
+          ))}
+          {stageBodyOnly.map((no) => (
+            <figure
+              className="sm-card missing"
+              key={`bodyonly-${no}`}
+              title={`分镜词正文用了 <Picture ${no}>，但参考图清单里没有「图${no}=文件名」，这张参考图对不上素材：在清单里补一条`}
+            >
+              <div className="sm-img">
+                <div className="ff-empty">未入清单</div>
+              </div>
+              <figcaption>
+                <span>正文引用了图{no}</span>
+                <span className="mono">图{no} · 未绑定</span>
+              </figcaption>
+            </figure>
+          ))}
+          {stageAudios.map((slot) => (
+            <div className="sm-sound" key={`snd-${slot.seat}`}>
+              {slot.asset ? (
+                <button
+                  className="sm-del"
+                  title="从这一镜摘掉这条音色参考（<Audio N> 声明），不删资产"
+                  onClick={() => matOps.current.removeAudio(slot.asset as Asset)}
+                >
+                  ×
+                </button>
+              ) : null}
+              <div className="sm-sound-meta">
+                <span className="mono">A{slot.seat}</span>
+                <span>{slot.name}</span>
+                {slot.mode === "reference" ? (
+                  <span className="tag ok">{slot.seconds ? `${slot.seconds.toFixed(1)}s` : "克隆"}</span>
+                ) : (
+                  <span className="tag warn">没参考音</span>
+                )}
+              </div>
+              {slot.url ? (
+                <audio controls preload="none" src={slot.url} />
+              ) : (
+                <div className="sm-sound-miss">
+                  {slot.asset ? "这个角色还没绑参考音：去资产库传一段录音" : "资产库里没有这个角色"}
+                </div>
+              )}
+            </div>
+          ))}
+          {!stagePictures.map.size && !stagePictures.missing.length && !stageBodyOnly.length && !stageAudios.length && (
+            <div className="sm-empty">这一镜还没用到素材。点上面「加图」挑一张，或者把卡片拖进右侧分镜词。</div>
+          )}
+        </div>
+      </div>
+
       <div className="stage-foot">
         <button className="btn" title="把右侧提示词立刻存进这一镜" onClick={() => void savePrompt()}>
           保存分镜提示词
         </button>
+        <select
+          className="input compact"
+          value={engine}
+          title={
+            engine === "tela"
+              ? "tela：H3 视频专用引擎，比 ComfyUI 快 2–3 倍；选它时顶栏「引擎模式」切到 tela 会自动停掉 ComfyUI"
+              : "ComfyUI：默认引擎，图 / 视频 / 超分 / 试音全都能跑"
+          }
+           onChange={(e) => {
+             const next = e.target.value;
+             setEngine(next);
+             localStorage.setItem("director.engine", next);
+             window.dispatchEvent(new Event("director:engine"));
+           }}
+        >
+          <option value="comfy">ComfyUI</option>
+          <option value="tela">tela</option>
+        </select>
         <button className="btn primary" onClick={() => void runPreview()} disabled={busy || !!previewJob}>
           <IconPlay size={13} /> {previewJob ? "预览中…" : "一键预览"}
         </button>
@@ -972,6 +1393,98 @@ function Stage({
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}
         {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给 ComfyUI 的是英文版">用英文版</span> : null}
       </div>
+
+      {matPick && (
+        <div className="overlay" onClick={() => !matBusy && setMatPick(false)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{matTab === "audio" ? "加音色参考进这一镜" : "加图进这一镜"}</h3>
+              <div className="mat-tabs">
+                <button className={`btn sm ${matTab === "pic" ? "primary" : "ghost"}`} onClick={() => setMatTab("pic")}>
+                  图
+                </button>
+                <button className={`btn sm ${matTab === "audio" ? "primary" : "ghost"}`} onClick={() => setMatTab("audio")}>
+                  音
+                </button>
+              </div>
+              <input
+                className="input"
+                style={{ width: 180, height: 28 }}
+                placeholder="搜素材名"
+                value={matQuery}
+                onChange={(e) => setMatQuery(e.target.value)}
+              />
+              <div className="spacer" />
+              {matTab === "pic" && (
+                <button className="btn ghost sm" disabled={matBusy} onClick={() => matInput.current?.click()}>
+                  {matBusy ? "导入中…" : "从电脑导入"}
+                </button>
+              )}
+              <button className="btn ghost sm" onClick={() => setMatPick(false)}>
+                关闭
+              </button>
+            </div>
+            <div className="modal-body">
+              <input
+                ref={matInput}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(e) => void importMaterials(e.target.files)}
+              />
+              <p className="dialog-hint">
+                {matTab === "audio"
+                  ? "点一张就把这个角色的音色参考加进本镜：主体定义里补一行「<Audio N> 是 X 的音色参考」；再点一次取消。右侧分镜词会立刻跟着变。"
+                  : "点一张就加进本镜：参考图清单补一条「图N=文件名」，正文插一个 <Picture N>；再点一次同一张就取消。右侧分镜词会立刻跟着变。"}
+              </p>
+              {matTab === "audio" ? (
+                <div className="mat-pick-grid">
+                  {shownAudios.map((a) => {
+                    const v = stagePictureOf(a.id);
+                    const seat = stageAudios.find((s) => s.asset?.id === a.id)?.seat;
+                    return (
+                      <button
+                        key={a.id}
+                        className={`mat-pick${seat ? " on" : ""}`}
+                        disabled={matBusy}
+                        title={seat ? `${a.name}：再点一次取消这条音色参考` : `${a.name}：${voiceLabel(a)}`}
+                        onClick={() => (seat ? matOps.current.removeAudio(a) : matOps.current.addAudio(a))}
+                      >
+                        <span className="mp-img">{v?.url ? <img src={v.url} alt="" loading="lazy" /> : <span className="ff-empty">无图</span>}</span>
+                        <span className="mp-name">{a.name}</span>
+                        <span className="mono">{seat ? `✓ 已选 A${seat}` : voiceLabel(a)}</span>
+                      </button>
+                    );
+                  })}
+                  {!shownAudios.length && <div className="sm-empty">资产库里还没有角色：先去资产库建角色、绑一段样音。</div>}
+                </div>
+              ) : (
+              <div className="mat-pick-grid">
+                {shownAssets.map((a) => {
+                  const v = stagePictureOf(a.id);
+                  const no = stagePictures.map.get(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      className={`mat-pick${no ? " on" : ""}`}
+                      disabled={matBusy}
+                      title={no ? `${a.name}：再点一次从本镜取消` : `${a.name}${a.desc ? `：${a.desc}` : ""}`}
+                      onClick={() => (no ? matOps.current.remove(a) : matOps.current.add(a))}
+                    >
+                      <span className="mp-img">{v?.url ? <img src={v.url} alt="" loading="lazy" /> : <span className="ff-empty">无图</span>}</span>
+                      <span className="mp-name">{a.name}</span>
+                      <span className="mono">{no ? `✓ 已选 图${no}` : "未选"}</span>
+                    </button>
+                  );
+                })}
+                {!shownAssets.length && <div className="sm-empty">资产库里还没有能当参考图的素材：点右上「从电脑导入」。</div>}
+              </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1054,6 +1567,19 @@ function parseSix(text: string): FieldsDraft | null {
 
 type EditKey = FieldKey | "preamble" | "free";
 
+/**
+ * 提示词里「参考图清单：图1=xxx.png」的原文位置：正常在六段的段头里；
+ * 清单落在正文段里、或者这镜压根不是六段格式时，段头里找不到就往全文找那几行。
+ * 只认段头会让预览下方的素材条一张都不显示（正文明明引用了 <Picture N>）。
+ */
+function pictureListText(text: string): string {
+  const src = String(text || "");
+  const preamble = parseSix(src)?.preamble || "";
+  if (preamble.includes("参考图清单")) return preamble;
+  const lines = src.split("\n").filter((l) => l.includes("参考图清单"));
+  return lines.length ? lines.join("\n") : preamble;
+}
+
 /** 段头里的「参考图清单：图1=xxx.png；图2=yyy.png」拆成 [{no,file}] */
 function parsePictureList(preamble: string): { no: number; file: string }[] {
   const out: { no: number; file: string }[] = [];
@@ -1075,6 +1601,18 @@ function normName(text: string): string {
     .replace(/\.[a-z0-9]{2,4}$/i, "")
     .replace(/^[A-Za-z]{1,3}\d{1,3}[_\-—]?/, "")
     .replace(/[（）()\-_—·、,，。/\s]/g, "")
+    .trim();
+}
+
+/**
+ * 清单里写的文件名：资产名常带空格（CHR-02-A2 外星人3/4定妆），直接写进「图N=…」
+ * 会被空格截断（解析按空白收尾），回读就映到别的资产上。按既有命名习惯换成下划线。
+ */
+function assetFile(asset: Asset): string {
+  return String(asset.name || asset.id)
+    .replace(/[\s/\\]+/g, "_")
+    .replace(/[；;，,、。：:]+/g, "_")
+    .replace(/_+/g, "_")
     .trim();
 }
 
@@ -1139,6 +1677,8 @@ function ensurePictureInText(text: string, no: number, name: string): string {
   const idx = lines.findIndex((l) => l.includes("参考图清单"));
   const line = idx >= 0 && /<Picture\s*\d+>/.test(lines[idx]) ? `<Picture ${no}>=${name}.png` : `图${no}=${name}.png`;
   if (idx >= 0) {
+    // 这一号已经占着了就别再补一条，否则同一号对应两个文件名，回读会串到别的资产
+    if (new RegExp(`(?:图|<Picture)\\s*${no}\\s*[=＝:：]`).test(lines[idx])) return text;
     const l = lines[idx].replace(/[。.]\s*$/, "");
     lines[idx] = /[；;]\s*$/.test(l) ? `${l}${line}。` : `${l}；${line}。`;
     return lines.join("\n");
@@ -1177,13 +1717,40 @@ function enPictureNo(enText: string, name: string): number {
 function dropPictureFromText(text: string, no: number, name: string): string {
   let out = text || "";
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  out = out.replace(new RegExp(`[；;]?\\s*图\\s*${no}\\s*[=＝:：][^；;。\\n]*[；;。]?`, "g"), "");
-  out = out.replace(new RegExp(`[；;]?\\s*<Picture\\s*${no}>\\s*[=＝:：][^；;。\\n]*[；;。]?`, "g"), "");
+  // 只吃掉后面的那一个分隔符：两头都吃会把前后两条清单粘成一条，图号就丢了
+  out = out.replace(new RegExp(`图\\s*${no}\\s*[=＝:：][^；;。，,、\\n]*[；;。，,、]?`, "g"), "");
+  out = out.replace(new RegExp(`<Picture\\s*${no}>\\s*[=＝:：][^；;。，,、\\n]*[；;。，,、]?`, "g"), "");
   out = out.replace(new RegExp(`\\s*<Picture\\s*${no}>`, "g"), "");
   out = out.replace(new RegExp(`\\s*@${esc}(?![\\w-])`, "g"), "");
   // 清单分隔符清理：连续分号、行尾悬空分号
-  out = out.replace(/[；;]{2,}/g, "；").replace(/[；;]\s*(\n|$)/g, "$1");
+  out = out.replace(/[；;，,、]{2,}/g, "；").replace(/[；;，,、]\s*(\n|$)/g, "$1");
   return out;
+}
+
+/**
+ * 把某一路音色参考从提示词里摘干净：整行就是这条声明（subject_definitions 的「<Audio 1> 是 X 的音色参考…」、
+ * retention_analysis 的「<Audio 1>: reference - …」、清单里的「音频参考=<Audio 1>」）就整行删，
+ * 夹在正文句子中间的就只删 token，免得把整句描述一起带走。
+ */
+function dropAudioFromText(text: string, seat: number): string {
+  const token = new RegExp(`<Audio\\s*${seat}\\s*>`, "gi");
+  const startsWith = new RegExp(`^\\s*<Audio\\s*${seat}\\s*>`, "i");
+  const out: string[] = [];
+  for (const line of String(text || "").split("\n")) {
+    if (!new RegExp(`<Audio\\s*${seat}\\s*>`, "i").test(line)) {
+      out.push(line);
+      continue;
+    }
+    if (startsWith.test(line.trim().replace(/^[-*]\s*/, ""))) continue;
+    const cleaned = line
+      .replace(token, "")
+      .replace(/(?:音频参考|audio\s*reference)\s*[=＝]\s*(?=[；;。\n]|$)/gi, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/([，,、；;])\s*([。.])/g, "$2")
+      .trim();
+    if (cleaned) out.push(cleaned);
+  }
+  return out.join("\n");
 }
 
 /** 这镜下一个可用的音色座位号：已有的 <Audio N> 取最大号 +1 */
@@ -1310,13 +1877,18 @@ function audioSlotsOf(text: string, assets: Asset[]): AudioSlot[] {
   const seatLine = new Map<number, { line: string; score: number; asset: Asset | null }>();
   for (const line of String(text || "").split(/\r?\n/)) {
     const isPreamble = /参考图清单|音频参考\s*=/.test(line);
-    for (const hit of line.matchAll(/<Audio\s*(\d+)>/g)) {
+    const tokens = [...line.matchAll(/<Audio\s*(\d+)>/g)];
+    const multiSeat = tokens.length > 1;
+    for (const hit of tokens) {
       const seat = Number(hit[1]);
       if (!seat) continue;
+      // 一行里写多个座位时（「音色锚：<Audio 1>=主持人；<Audio 2>=外星人视察员」），
+      // 只看本座位后面那一小截；拿整行去找资产，两个座位都会认成名字更长的那个角色。
+      const frag = line.slice((hit.index ?? 0) + hit[0].length).split(/<Audio\s*\d+>/)[0];
       const subjectNo = Number((line.match(/<Subject\s*(\d+)>/) || [])[1] || 0);
       const subjectAsset = subjectNo ? subjects.get(subjectNo) || null : null;
-      const asset = assetOfAudioLine(line, assets) || subjectAsset;
-      const declares = /<Audio\s*\d+>\s*(?:=|＝|是|:|：|is\b)/i.test(line);
+      const asset = assetOfAudioLine(frag, assets) || (multiSeat ? null : assetOfAudioLine(line, assets)) || subjectAsset;
+      const declares = /^\s*(?:=|＝|是|:|：|is\b)/i.test(frag);
       const score = (asset ? 3 : 0) + (declares ? 1 : 0) - (isPreamble ? 6 : 0);
       const prev = seatLine.get(seat);
       if (!prev || score > prev.score) seatLine.set(seat, { line, score, asset });
@@ -1617,6 +2189,7 @@ function ShotInspector({  project,
   setSelection,
   chapterId,
   flushRef,
+  matOpsRef,
   jobs
 }: {
   project: Project;
@@ -1627,12 +2200,21 @@ function ShotInspector({  project,
   chapterId: string;
   /** 把「现在输入框里的提示词」立即存进后端（预览前会调它，保证用的是最新的） */
   flushRef: { current: () => Promise<void> };
+  /** 把「加进本镜 / 从本镜摘掉」提给预览下方的素材条用（图 + 音色） */
+  matOpsRef: {
+    current: {
+      add: (asset: Asset) => void;
+      remove: (asset: Asset) => void;
+      addAudio: (asset: Asset) => void;
+      removeAudio: (asset: Asset) => void;
+    };
+  };
   jobs: Job[];
 }) {
   const [text, setText] = useState(shot.prompt);
   const [showExpanded, setShowExpanded] = useState(false);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
-  const boxes = useRef<Partial<Record<string, HTMLTextAreaElement | null>>>({});
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const timer = useRef<number>(0);
   const [dirty, setDirty] = useState(false);
   const [enBusy, setEnBusy] = useState(false);
@@ -1700,13 +2282,29 @@ function ShotInspector({  project,
   const assets = project.assets;
 
   // 参考图清单（段头里的 图N=文件名）→ 资产到 <Picture N> 的映射
-  const pictureIndex = assetPictureMap(
-    parseSix(text)?.preamble || text.split("\n").find((l) => l.includes("参考图清单")) || "",
-    assets
-  );
+  const pictureIndex = assetPictureMap(pictureListText(text), assets);
   const pictureMap = pictureIndex.map;
-  const missingPictures = pictureIndex.missing;
   const audioSlots = audioSlotsOf(text, assets);
+  // 正文里的 <Picture N>/<Audio N> 就地渲染成缩略图 chip 用
+  const pictureChips = new Map<number, { url?: string; label: string }>();
+  pictureMap.forEach((no, assetId) => {
+    const a = assets.find((x) => x.id === assetId);
+    if (a) pictureChips.set(no, { url: coverUrl(a), label: a.name });
+  });
+  const audioChips = new Map<number, string>();
+  audioSlots.forEach((slot) => audioChips.set(slot.seat, slot.name));
+  // 编辑区 DOM 跟着 text 走；打字时 DOM 已经是新的，就不重画（重画会丢光标）
+  const chipSig = `${[...pictureChips].map(([no, v]) => `${no}|${v.url || ""}|${v.label}`).join(",")}#${[...audioChips]
+    .map(([seat, name]) => `${seat}|${name}`)
+    .join(",")}`;
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    if (readEditor(el) === text) return;
+    const caret = editorCaret(el);
+    paintEditor(el, text, pictureChips, audioChips);
+    if (caret >= 0 && document.activeElement === el) placeCaret(el, Math.min(caret, text.length));
+  }, [text, chipSig, shot.id]);
   // 已经绑了参考音、但这镜还没写的角色：下面直接列出来一键加
   const usedVoiceIds = new Set(audioSlots.map((s) => s.asset?.id).filter(Boolean));
   const voiceReady = assets.filter((a) => a.type === "character" && a.voice?.referenceFile && !usedVoiceIds.has(a.id));
@@ -1715,7 +2313,8 @@ function ShotInspector({  project,
   const pictureNo = (asset: Asset) => {
     const known = pictureMap.get(asset.id);
     if (known) return known;
-    const used = [...pictureMap.values()];
+    // 编号要避开清单里出现过的所有号（含没兑上资产的号），不然新加的会顶掉旧的那条
+    const used = [...pictureMap.values(), ...parsePictureList(text).map((i) => i.no), ...parsePictureList(enText).map((i) => i.no)];
     return (used.length ? Math.max(...used) : 0) + 1;
   };
 
@@ -1725,7 +2324,7 @@ function ShotInspector({  project,
     const items = parsePictureList(enText);
     const known = items.find((i) => matchScore(i.file, asset.name) > 0);
     const no = known ? known.no : enPictureNo(enText, asset.name);
-    let next = known ? enText : ensurePictureInText(enText, no, asset.name);
+    let next = known ? enText : ensurePictureInText(enText, no, assetFile(asset));
     if (!bodyUsesPicture(next, no)) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     if (next === enText) return;
     setEnText(next);
@@ -1742,16 +2341,27 @@ function ShotInspector({  project,
     later(() => api.patchShot(project.id, shot.id, { promptEn: next }));
   };
 
+  /** 素材条上的增删是点击动作，不是边打边改：立即落盘并刷新，左侧素材条才能同步 */
+  const commitPrompt = (next: string) => {
+    window.clearTimeout(timer.current);
+    setDirty(false);
+    void api.patchShot(project.id, shot.id, { prompt: next }).then(onRefresh).catch(toastError);
+  };
+
   /** 把资产加进本镜：补一条参考图清单，并在正文末尾插 <Picture N> */
   const addMaterial = (asset: Asset) => {
+    const existed = pictureMap.get(asset.id);
+    if (existed) {
+      toast(`「${asset.name}」已经是 图${existed} 了，再点一次可以取消`);
+      return;
+    }
     const no = pictureNo(asset);
     const already = new RegExp(`<Picture\\s*${no}>`).test(text);
-    let next = ensurePictureInText(text, no, asset.name);
+    let next = ensurePictureInText(text, no, assetFile(asset));
     if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     setText(next);
-    setDirty(true);
     syncEnAddPicture(asset);
-    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    commitPrompt(next);
     toast(`已把「${asset.name}」加进本镜（<Picture ${no}>）`);
   };
 
@@ -1765,9 +2375,8 @@ function ShotInspector({  project,
     }
     const next = dropPictureFromText(text, no || 0, asset.name);
     setText(next);
-    setDirty(true);
     syncEnDropPicture(asset);
-    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    commitPrompt(next);
     // 首帧用的就是它，一起清掉，免得还挂着已删的素材
     if (shot.firstFrame?.type === "asset" && shot.firstFrame.assetId === asset.id) {
       void api.patchShot(project.id, shot.id, { firstFrame: null }).then(onRefresh).catch(toastError);
@@ -1777,28 +2386,51 @@ function ShotInspector({  project,
 
   /** 把某个角色的音色参考加进本镜：subject_definitions 里补一行 <Audio N> 声明 */
   const addVoiceRef = (asset: Asset) => {
+    const existed = audioSlots.find((s) => s.asset?.id === asset.id)?.seat;
+    if (existed) {
+      toast(`「${asset.name}」已经是 <Audio ${existed}> 了，再点一次可以取消`);
+      return;
+    }
     const seat = nextAudioSeat(text);
     const next = appendToSection(text, "subject_definitions", audioLineZh(seat, asset));
     setText(next);
-    setDirty(true);
     if (shot.promptEn) {
       const enSeat = nextAudioSeat(enText);
       const enNext = appendToSection(enText, "subject_definitions", audioLineEn(enSeat, asset));
       setEnText(enNext);
-      later(() => api.patchShot(project.id, shot.id, { promptEn: enNext }));
+      void api.patchShot(project.id, shot.id, { promptEn: enNext }).catch(toastError);
     }
-    later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+    commitPrompt(next);
     toast(`已把「${asset.name}」的音色参考加进本镜（<Audio ${seat}>）`);
+  };
+
+  /** 从本镜摘掉某个角色的音色参考：<Audio N> 声明行整个删，正文里的引用只删 token */
+  const removeVoiceRef = (asset: Asset) => {
+    const zhSeats = audioSlots.filter((s) => s.asset?.id === asset.id).map((s) => s.seat);
+    const enSeats = shot.promptEn ? audioSlotsOf(enText, assets).filter((s) => s.asset?.id === asset.id).map((s) => s.seat) : [];
+    if (!zhSeats.length && !enSeats.length) {
+      toast(`这一镜里没有「${asset.name}」的音色参考`);
+      return;
+    }
+    let next = text;
+    for (const seat of zhSeats) next = dropAudioFromText(next, seat);
+    setText(next);
+    if (shot.promptEn && enSeats.length) {
+      let enNext = enText;
+      for (const seat of enSeats) enNext = dropAudioFromText(enNext, seat);
+      setEnText(enNext);
+      void api.patchShot(project.id, shot.id, { promptEn: enNext }).catch(toastError);
+    }
+    commitPrompt(next);
+    toast(`已从本镜摘掉「${asset.name}」的音色参考`);
   };
 
   /** 从电脑选图直接加进本镜：先建成资产（一张图一个资产），再补进参考图清单 */
   const matInput = useRef<HTMLInputElement | null>(null);
   const [matBusy, setMatBusy] = useState(false);
-  const guessType = (fileName: string): Asset["type"] => {
-    if (/角色|人物|主角|配角|C0?\d|CHAR/i.test(fileName)) return "character";
-    if (/道具|物件|PROP/i.test(fileName)) return "prop";
-    return "scene";
-  };
+  const guessType = guessAssetType;
+  // 预览下方的素材条要增删：挂在 ref 上让它直接改这里的 text，不再另外算一遍提示词
+  matOpsRef.current = { add: addMaterial, remove: removeMaterial, addAudio: addVoiceRef, removeAudio: removeVoiceRef };
   const pickMaterials = async (files: FileList | null) => {
     if (!files || !files.length) return;
     setMatBusy(true);
@@ -1873,18 +2505,59 @@ function ShotInspector({  project,
     else setMention(null);
   };
 
+  /** 从编辑区 DOM 读一遍纯文本送回 state（输入、回车、粘贴、拖拽都走它） */
+  const syncFromEditor = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const value = readEditor(el);
+    const caret = editorCaret(el);
+    if (caret >= 0) caretRef.current = caret;
+    onEdit(value, caret < 0 ? value.length : caret);
+  };
+
+  /** 只有样音、没有图的角色（R01/R02 这种）：@ 它只该插 <Audio N>，别插成 <Picture N> */
+  const isVoiceOnly = (a: Asset) =>
+    a.type === "character" && Boolean(a.voice?.referenceFile) && !(a.variants || []).some((v) => v.url);
+
   const insertMention = (asset: Asset) => {
     if (!mention) return;
-    const el = boxes.current.free;
-    const caret = el?.selectionStart ?? text.length;
+    const caret = editorCaret(editorRef.current);
+    const at = caret >= 0 ? caret : text.length;
+    if (isVoiceOnly(asset)) {
+      const existed = audioSlots.find((s) => s.asset?.id === asset.id)?.seat;
+      const seat = existed || nextAudioSeat(text);
+      const audioToken = `<Audio ${seat}>`;
+      const declared = audioDeclaredFor(text, asset.name);
+      let next = declared
+        ? text.slice(0, mention.start) + audioToken + text.slice(at)
+        : appendToSection(text.slice(0, mention.start) + audioToken + text.slice(at), "subject_definitions", audioLineZh(seat, asset));
+      setText(next);
+      if (shot.promptEn && !audioDeclaredFor(enText, asset.name)) {
+        const enNext = appendToSection(enText, "subject_definitions", audioLineEn(nextAudioSeat(enText), asset));
+        setEnText(enNext);
+        later(() => api.patchShot(project.id, shot.id, { promptEn: enNext }));
+      }
+      setMention(null);
+      later(() => api.patchShot(project.id, shot.id, { prompt: next }));
+      requestAnimationFrame(() => {
+        const el = editorRef.current;
+        if (!el) return;
+        el.focus();
+        placeCaret(el, mention.start + audioToken.length);
+      });
+      toast(declared ? `已插入 <Audio ${seat}>（这个角色的音色参考本来就在本镜里）` : `已插入 <Audio ${seat}>，并在主体定义补了音色参考`);
+      return;
+    }
     const no = pictureNo(asset);
     const token = `<Picture ${no}>`;
-    const bare = text.slice(0, mention.start) + token + text.slice(caret);
+    const bare = text.slice(0, mention.start) + token + text.slice(at);
     // 清单里没有的素材，顺便补进参考图清单，编号才站得住
-    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, asset.name);
+    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, assetFile(asset));
     // @ 一个有音色的角色：顺手把 <Audio N> 声明补进去，不写就只能出静音
+    let audioSeat = 0;
     if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(next, asset.name)) {
-      next = appendToSection(next, "subject_definitions", audioLineZh(nextAudioSeat(next), asset));
+      audioSeat = nextAudioSeat(next);
+      next = appendToSection(next, "subject_definitions", audioLineZh(audioSeat, asset));
     }
     setText(next);
     syncEnAddPicture(asset);
@@ -1896,11 +2569,53 @@ function ShotInspector({  project,
     setMention(null);
     later(() => api.patchShot(project.id, shot.id, { prompt: next }));
     requestAnimationFrame(() => {
-      const target = boxes.current.free;
-      target?.focus();
-      const pos = mention.start + token.length;
-      target?.setSelectionRange(pos, pos);
+      const el = editorRef.current;
+      if (!el) return;
+      el.focus();
+      placeCaret(el, mention.start + token.length);
     });
+    toast(audioSeat ? `已插入 <Picture ${no}>，并在主体定义补了 <Audio ${audioSeat}> 音色参考` : `已插入 <Picture ${no}>`);
+  };
+
+  /** 上次停在哪个光标位（拖拽进来时 textarea 未必有焦点，得记住光标；-1 = 还没点过，就接在末尾） */
+  const caretRef = useRef(-1);
+  /** 拖素材卡进分镜词：在光标处插 <Picture N>；清单里没有就先补清单，角色带参考音再补 <Audio N> */
+  const insertPictureAt = (asset: Asset, at: number) => {
+    const pos = at >= 0 ? Math.min(at, text.length) : text.length;
+    const no = pictureNo(asset);
+    const token = `<Picture ${no}>`;
+    const bare = `${text.slice(0, pos)}${token}${text.slice(pos)}`;
+    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, assetFile(asset));
+    if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(next, asset.name)) {
+      next = appendToSection(next, "subject_definitions", audioLineZh(nextAudioSeat(next), asset));
+    }
+    setText(next);
+    syncEnAddPicture(asset);
+    if (shot.promptEn && asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(enText, asset.name)) {
+      const enNext = appendToSection(enText, "subject_definitions", audioLineEn(nextAudioSeat(enText), asset));
+      setEnText(enNext);
+      later(() => api.patchShot(project.id, shot.id, { promptEn: enNext }));
+    }
+    commitPrompt(next);
+    requestAnimationFrame(() => {
+      const el = editorRef.current;
+      if (!el) return;
+      el.focus();
+      const caret = pos + token.length;
+      placeCaret(el, caret);
+      caretRef.current = caret;
+    });
+    toast(`已在光标处插入 <Picture ${no}>`);
+  };
+
+  /** 从素材卡拖进来的资产 id */
+  const dropAsset = (e: ReactDragEvent) => {
+    const id = e.dataTransfer.getData(ASSET_DND);
+    const asset = id ? assets.find((a) => a.id === id) : null;
+    if (!asset) return false;
+    e.preventDefault();
+    insertPictureAt(asset, caretRef.current);
+    return true;
   };
 
   const patch = async (body: Partial<Shot>) => {
@@ -1931,7 +2646,7 @@ function ShotInspector({  project,
     }
   }, [shot.useTail, prevTail, prevShot?.id]);
 
-  const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+  const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
     if (!mention) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -1976,7 +2691,7 @@ function ShotInspector({  project,
               >
                 {cover?.url ? <img className="thumb" src={cover.url} alt="" /> : <span className="thumb" />}
                 <span className="nm">{a.name}</span>
-                <span className="px">{`<Picture ${no}>`}</span>
+                <span className="px">{isVoiceOnly(a) ? "音色参考" : `<Picture ${no}>`}</span>
                 <span className="ty">{a.type === "character" ? "角色" : a.type === "scene" ? "场景" : "道具"}</span>
                 {a.type === "character" && a.voice?.referenceFile ? <span className="ty">+音色</span> : null}
                 {isUsed(a) ? null : <span className="ty new">新</span>}
@@ -2038,7 +2753,7 @@ function ShotInspector({  project,
         </button>
       </div>
 
-      <div className="insp-section grow">
+      <div className="insp-section third">
         <div className="row" style={{ marginBottom: 8 }}>
           <span className="label">提示词（H3 原文，写什么就存什么）</span>
           <div className="spacer" />
@@ -2048,25 +2763,60 @@ function ShotInspector({  project,
         </div>
 
         <div className="prompt-wrap">
-          <textarea
-            ref={(el) => {
-              boxes.current.free = el;
+          <div
+            ref={editorRef}
+            className="prompt-area tall prompt-rich"
+            contentEditable
+            suppressContentEditableWarning
+            spellCheck={false}
+            role="textbox"
+            aria-multiline
+            data-ph="整段粘贴 / 手写 H3 提示词：段头＋参考图清单＋六段正文。输入 @ 可插入 <Picture N>，也可以把素材卡拖进来。"
+            onInput={syncFromEditor}
+            onKeyDown={(e) => {
+              if (mention && candidates.length && ["Enter", "Tab", "ArrowUp", "ArrowDown", "Escape"].includes(e.key)) {
+                onFieldKeyDown(e);
+                return;
+              }
+              if (e.key === "Enter") {
+                // 回车插纯文本换行，不让浏览器把正文拆成 <div>
+                e.preventDefault();
+                insertAtCaret("\n");
+                syncFromEditor();
+              }
             }}
-            className="prompt-area tall"
-            value={text}
-            placeholder="整段粘贴 / 手写 H3 提示词：段头＋参考图清单＋六段正文。输入 @ 可插入 <Picture N>。"
-            onChange={(e) => onEdit(e.target.value, e.target.selectionStart ?? 0)}
-            onKeyDown={onFieldKeyDown}
+            onKeyUp={() => {
+              const caret = editorCaret(editorRef.current);
+              if (caret >= 0) caretRef.current = caret;
+            }}
+            onMouseUp={() => {
+              const caret = editorCaret(editorRef.current);
+              if (caret >= 0) caretRef.current = caret;
+            }}
+            onPaste={(e) => {
+              const raw = e.clipboardData.getData("text/plain");
+              if (!raw) return;
+              e.preventDefault();
+              insertAtCaret(raw.replace(/\r\n/g, "\n"));
+              syncFromEditor();
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes(ASSET_DND)) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }}
+            onDrop={(e) => {
+              dropAsset(e);
+            }}
             onBlur={() => window.setTimeout(() => setMention(null), 160)}
           />
           {mention && candidates.length > 0 && renderMention()}
         </div>
 
-        <div className="row" style={{ marginTop: 8 }}>
+        <div className="row" style={{ marginTop: 8, flexWrap: "wrap", gap: 6 }}>
           <button className="btn ghost sm" onClick={() => setShowExpanded((v) => !v)}>
             {showExpanded ? "收起合并预览" : "看合并后的提示词"}
           </button>
-          <div className="spacer" />
           {referenced.map((a) => (
             <span key={a.id} className="tag accent">
               {a.name}
@@ -2076,30 +2826,28 @@ function ShotInspector({  project,
 
         {showExpanded && (
           <div className="expanded-hint">
-            {expanded ? highlightExpanded(expanded, assets) : "（空）"}
+            {expanded ? highlightExpanded(expanded, assets, pictureChips, audioChips) : "（空）"}
           </div>
         )}
+      </div>
 
-        {/* 英文版：一键翻译，预览/生产可以直接用英文那版 */}
-        <div className="row" style={{ marginTop: 10 }}>
+      {/* 英文版：占右侧三分之一，和上面中文一样高 */}
+      <div className="insp-section third">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <span className="label">英文版</span>
+          <div className="spacer" />
           <label className="check-row" title="把上面的中文提示词翻成英文（标记与段名原样保留）">
             <input type="checkbox" checked={Boolean(shot.useEnglish)} onChange={(e) => void patch({ useEnglish: e.target.checked })} />
-            出片用英文版
+            出片用英文
           </label>
-          <div className="spacer" />
           <button className="btn ghost sm" disabled={enBusy} onClick={() => void translateToEn()}>
             {enBusy ? "翻译中…" : shot.promptEn ? "重译成英文" : "一键翻译成英文"}
           </button>
-          {shot.promptEn ? (
-            <button className="btn ghost sm" onClick={() => setShowEn((v) => !v)}>
-              {showEn ? "收起英文" : "看英文版"}
-            </button>
-          ) : null}
         </div>
         {enStale && shot.promptEn ? (
           <div className="hint">中文改过了，英文还是旧译文 — 点「重译成英文」才跟上</div>
         ) : null}
-        {showEn && shot.promptEn ? (
+        <div className="prompt-wrap">
           <textarea
             className="prompt-area en"
             value={enText}
@@ -2108,11 +2856,12 @@ function ShotInspector({  project,
               setEnText(next);
               later(() => api.patchShot(project.id, shot.id, { promptEn: next, promptEnSrc: text }));
             }}
-            placeholder="英文版（可直接改）"
+            placeholder="英文版（先点上面的「一键翻译成英文」，也可以直接改）"
           />
-        ) : null}
+        </div>
       </div>
 
+      <div className="insp-rest">
       <div className="insp-section">
         <div className="field">
           <label>首帧参考（图生视频用）</label>
@@ -2409,192 +3158,6 @@ function ShotInspector({  project,
         ) : null}
       </div>
 
-      <div className="insp-section">
-        <div className="row">
-          <span className="label">本镜用到的素材</span>
-          <div className="spacer" />
-          <span className="label">{materials.length + missingPictures.length + (shot.from3d?.rel ? 1 : 0)} 个</span>
-          <select
-            className="select"
-            style={{ width: 108, height: 26, padding: "0 7px" }}
-            value=""
-            title="把已有资产加进这个镜头（补进参考图清单并插入 <Picture N>）"
-            onChange={(e) => {
-              const hit = assets.find((a) => a.id === e.target.value);
-              if (hit) addMaterial(hit);
-              e.target.value = "";
-            }}
-          >
-            <option value="">+ 加素材</option>
-            {assets
-              .filter((a) => !materials.some((m) => m.asset.id === a.id))
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-          </select>
-          <button
-            className="btn ghost sm"
-            title="从电脑里选图片/视频加进本镜（会同时存进资产库）"
-            disabled={matBusy}
-            onClick={() => matInput.current?.click()}
-          >
-            {matBusy ? "导入中…" : "从电脑选"}
-          </button>
-          <input
-            ref={matInput}
-            type="file"
-            multiple
-            accept="image/*,video/*"
-            style={{ display: "none" }}
-            onChange={(e) => void pickMaterials(e.target.files)}
-          />
-        </div>
-        <div className="mat-grid">
-          {materials.map(({ asset, role }) => {
-            const v = asset.variants.find((x) => x.id === asset.cover) || asset.variants[0];
-            return (
-              <div key={asset.id} className="mat-card" title={asset.desc || asset.name}>
-                <div className="mat-img">
-                  {v?.url ? <img src={v.url} alt="" loading="lazy" /> : <div className="ff-empty">无图</div>}
-                  <button
-                    className="mat-del"
-                    title="从本镜摘掉这个素材（删清单条目、<Picture N> 和 @名字）"
-                    onClick={() => removeMaterial(asset)}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div className="mat-cap">
-                  <span>{asset.name}</span>
-                  <span className="mono">{role}</span>
-                </div>
-              </div>
-            );
-          })}
-          {missingPictures.map((m) => (
-            <div
-              key={`miss-${m.no}`}
-              className="mat-card missing"
-              title={`参考图清单里写了 ${m.file}，但资产库里没有对应的资产。去资产库导入这张图，或者把清单里的文件名改成已有资产名。`}
-            >
-              <div className="mat-img">
-                <div className="ff-empty">没导入</div>
-              </div>
-              <div className="mat-cap">
-                <span>{m.file.replace(/\.[a-z0-9]{2,4}$/i, "")}</span>
-                <span className="mono">图{m.no} · 缺资产</span>
-              </div>
-            </div>
-          ))}
-          {shot.from3d?.rel ? (
-            <div className="mat-card" title="3D 台回存的机位截图">
-              <div className="mat-img">
-                <img src={mediaUrl(project.id, shot.from3d.rel)} alt="" loading="lazy" />
-              </div>
-              <div className="mat-cap">
-                <span>机位截图</span>
-                <span className="mono">3D</span>
-              </div>
-            </div>
-          ) : null}
-        </div>
-        {!materials.length && !missingPictures.length && !shot.from3d?.rel && (
-          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6 }}>
-            提示词里 @ 一个资产，这里就会显示它的缩略图。
-          </div>
-        )}
-        {missingPictures.length > 0 && (
-          <div style={{ fontSize: 11, color: "var(--warn, #d3a13f)", marginTop: 6 }}>
-            有 {missingPictures.length} 张参考图在资产库里找不到，去资产库按文件名导入就行。
-          </div>
-        )}
-
-        <div className="row" style={{ marginTop: 10 }}>
-          <span className="label">本镜的声音</span>
-          <div className="spacer" />
-          <span className="label">
-            {audioSlots.filter((s) => s.mode === "reference").length} 个克隆 / {audioSlots.length} 个
-          </span>
-          <select
-            className="select"
-            style={{ width: 118, height: 26, padding: "0 7px" }}
-            value=""
-            title="把某个角色的音色参考加进这个镜头（在 subject_definitions 补一行 <Audio N>）"
-            onChange={(e) => {
-              const hit = assets.find((a) => a.id === e.target.value);
-              if (hit) addVoiceRef(hit);
-              e.target.value = "";
-            }}
-          >
-            <option value="">+ 加音色参考</option>
-            {assets
-              .filter((a) => a.type === "character")
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                  {a.voice?.referenceFile ? "" : "（没绑参考音）"}
-                </option>
-              ))}
-          </select>
-        </div>
-        {voiceReady.length > 0 && (
-          <div className="row" style={{ marginTop: 6, flexWrap: "wrap", gap: 6 }}>
-            <span style={{ fontSize: 11, color: "var(--faint)" }}>已绑参考音、这镜还没用：</span>
-            {voiceReady.map((a) => (
-              <button key={`vr-${a.id}`} className="btn ghost sm" onClick={() => addVoiceRef(a)} title="把这个角色的音色参考补进本镜">
-                + {a.name}
-              </button>
-            ))}
-          </div>
-        )}
-        {audioSlots.length === 0 && (
-          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6, lineHeight: 1.55 }}>
-            这一镜的提示词里还没有 &lt;Audio N&gt; 配音声明，H3 会自己现编声音。
-            从上面的下拉选一个角色，或者点下面带「已绑参考音」的按钮加进来。
-          </div>
-        )}
-        {audioSlots.length > 0 ? (
-          <>
-            {audioSlots.map((slot) => (              <div key={`audio-${slot.seat}`} className="sound-row" style={{ marginTop: 6 }}>
-                <div className="sound-meta">
-                  <span className="mono">A{slot.seat}</span>
-                  <span className="nm">{slot.name}</span>
-                  {slot.mode === "reference" ? (
-                    <span className="tag ok">
-                      克隆{slot.seconds ? ` ${slot.seconds.toFixed(1)}s` : ""}
-                    </span>
-                  ) : (
-                    <span className="tag warn">只有描述，没参考音</span>
-                  )}
-                </div>
-                {slot.url ? (
-                  <audio controls preload="none" src={slot.url} />
-                ) : (
-                  <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.5 }}>
-                    {slot.asset
-                      ? "去资产库给这个角色传一段录音（或生成试音后点「设为参考音」），出片才会真克隆。"
-                      : "资产库里没有这个角色，先导入它。"}
-                  </div>
-                )}
-              </div>
-            ))}
-            {!hasSpeakerLabel && (
-              <div style={{ fontSize: 11, color: "var(--warn, #d3a13f)", marginTop: 6, lineHeight: 1.55 }}>
-                提示词里没写 (S1)/(S2) 这种说话人标记，H3 不会把音色对上去。
-                在台词前面加上「（S1）说：」或「@林澈 说：」这类标记再出片。
-              </div>
-            )}
-          </>
-        ) : null}
-        {audioSlots.length === 0 && (
-          <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 6, lineHeight: 1.55 }}>
-            这镜还没绑音色。点上面「+ 加音色参考」选角色，会在 subject_definitions 里补一行 &lt;Audio N&gt;，出片才按克隆音色说话。
-          </div>
-        )}
-      </div>
-
       {shot.from3d && (
         <div className="insp-section">
           <div className="row">
@@ -2632,23 +3195,60 @@ function ShotInspector({  project,
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
 
-function highlightExpanded(text: string, assets: Asset[]) {
-  if (!assets.length) return text;
-  const names = assets.map((a) => a.name).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!names.length) return text;
-  const re = new RegExp(`(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})：(?=[^\\n]*?)`, "g");
+function highlightExpanded(
+  text: string,
+  assets: Asset[],
+  pics: Map<number, { url?: string; label: string }> = new Map(),
+  audios: Map<number, string> = new Map()
+) {
+  const out: (string | JSX.Element)[] = [];
+  const re = /<(Picture|Audio)\s*(\d+)>/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    if (match.index > last) out.push(...boldNames(text.slice(last, match.index), assets));
+    const no = Number(match[2]);
+    if (match[1] === "Picture") {
+      const info = pics.get(no);
+      out.push(
+        <span className="tok-chip" key={`hp-${no}-${match.index}`} title={info?.label || `图${no}`}>
+          {info?.url ? <img src={info.url} alt="" loading="lazy" /> : <em className="mono">图</em>}
+          <b className="mono">图{no}</b>
+          {info?.label ? <em>{info.label}</em> : null}
+        </span>
+      );
+    } else {
+      out.push(
+        <span className="tok-chip audio" key={`ha-${no}-${match.index}`}>
+          <b className="mono">A{no}</b>
+          <em>{audios.get(no) || ""}</em>
+        </span>
+      );
+    }
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push(...boldNames(text.slice(last), assets));
+  return out;
+}
+
+/** 把「资产名：」加粗（合并预览里认名字用） */
+function boldNames(text: string, assets: Asset[]) {
   const parts: (string | JSX.Element)[] = [];
+  const names = assets.map((a) => a.name).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!names.length) return [text] as (string | JSX.Element)[];
+  const re = new RegExp(`(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})：(?=[^\\n]*?)`, "g");
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text))) {
     if (match.index > last) parts.push(text.slice(last, match.index));
-    parts.push(<b key={`${match.index}-${match[1]}`}>{match[0]}</b>);
+    parts.push(<b key={`bn-${match.index}-${match[1]}`}>{match[0]}</b>);
     last = match.index + match[0].length;
   }
-  parts.push(text.slice(last));
+  if (last < text.length) parts.push(text.slice(last));
   return parts;
 }

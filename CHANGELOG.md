@@ -1,5 +1,25 @@
 # 更新记录
 
+## v1.1.0 — 2026-12-07
+
+双引擎 + 素材画布：tela 专跑 H3 视频，ComfyUI 管图/超分/试音，素材能在画布上二次创作。
+
+- 新增第二引擎 tela（`server/tela.mjs`）：H3 视频专用，比 ComfyUI 快 2–3 倍，但要独占显存。接口 `GET /api/tela/status`、`POST /api/tela/free`（把显存吐回来）。tela 只读状态、不预先拉起，选它出片时才热起 daemon。
+- 新增「引擎模式」一键切（顶栏，`POST /api/engine/mode`）：切 tela 先把 ComfyUI 连进程带端口停干净（`engine.stopAny()`，外部实例按 `netstat` 找 PID 再 `taskkill`）再后台预热 tela；切回先让 tela 释放显存再拉起 ComfyUI。模式落 `data/engine-mode.json`，重启后沿用。
+- 新增素材画布（`src/views/AssetsCanvas.tsx` + `src/assetsCanvas.css`）：角色 / 场景 / 道具按类型排成可拖拽画布，能向上下左右延展画布、就地写二次创作要求。
+- 新增通用图生图（`server/i2i.mjs` + 内置工作流 `h3desk-i2i-qwen`）：一张参考图 + 一句改写要求出一张新图（512–1664，16 对齐），画布的「位置延展 / 二次创作」都走它；接口 `POST /api/projects/:id/assets/:aid/img2img`，产物存成资产新变体，不覆盖母版。
+- 资产落盘抽成 `server/assets.mjs`：HTTP 路由与 MCP 共用一份命名与落盘逻辑（单文件 64MB、单次 200 个）。MCP 新增 `asset_list`、`asset_add`（一次给一批路径或链接，按 sha1 去重，断了直接重试）。
+- 角色卡新增三视图（内置工作流 `charcard-three-minimax`，MiniMax H3 Image，和 tela 展示页那张工作室角色卡同一套模型）：横排三联「正面去头身体 / 180° 背面去头身体 / 正面脸特写」，左右两格不画头只定比例与服装；默认 4608×3072（约 3 分钟），可降到 3840×2560 / 3072×2048 / 2304×1536。四视图仍走 `charcard-fourref`（Qwen-Image 2.1）。造型室下拉可选三视图 / 四视图，尺寸档位与 `server/portrait.mjs` 的 `THREE_VIEW_SIZES` 对齐。
+- 新增设置面板（`src/views/WorkflowSettings.tsx`）：翻译接口与工作流参数绑定集中到一处，可把「提示词 / 宽 / 高 / 帧数 / 采样步数 / 首帧图 / 输出前缀」指到工作流里具体的节点字段；映射用 `PATCH /api/workflows/:key` 保存。
+- 分镜台：分镜词改成 contenteditable，`<Picture N>` / `<Audio N>` 在正文里就地渲染成缩略图 chip，底层仍是纯文本（存库、翻译、出片都不变）；预览下方新增「本镜素材」条（图 + 音色，拖卡片到分镜词插号，× 只从这一镜摘掉不删资产），并把「缺图 / 正文引用了但没入清单 / 清单里有但资产库没有」三种断链都标出来；加图弹窗支持从电脑导入并直接加进本镜。
+- 分镜台出片失败不再只给一句「已排队」：镜头和预览区直接写明上一次失败原因；可以取消正在跑的任务（tela 掐 daemon，ComfyUI 发中断）；一键预览会按当前引擎模式走 tela 或对应 ComfyUI 工作流。
+- 服务断开可见：App 加心跳探测 + SSE `open` 对账，服务进程没了就把「运行中」标成「已断开 · 生产已中止」，不再永远挂着；服务重启后没跑完的任务自动接回队列并提示一次。断线重连时顺手对一次项目产物的账。
+- ComfyUI 报错不再只有一句「Prompt outputs failed validation」：把 `node_errors` 里的节点、输入和原因一起带出来；`comfy.history` 支持自定义超时（大尺寸采样时 HTTP 长时间不应答，8 秒默认超时会误判失败），角色卡生成超时放宽到 20 分钟，并加引擎存活探测——连续查不到又探不到引擎就直说「多半是尺寸太大爆显存」。
+- `comfy.free()`（换引擎前卸模型、还显存）与 `comfy.hasInputFile()`（只读 1 字节判断 ComfyUI 里有没有这张图）。
+- 翻译：译稿把源稿的「参考图清单」整行吞掉时自动补回，避免图号断掉导致这一镜一张参考图都投不进去。
+- 清理：`pruneMissingMedia` 把生产台合并出来的项目级成片（`project.merges`）也纳入缺失文件清理。
+- 仓库：`.gitignore` 补 `.tmp/`、`_probe.json` 与本机私人的 `御米油*` 工程 / 分镜文档；修复末尾那条被写坏编码的 tela 注释。
+
 ## v1.0.8 — 2026-12-01
 
 造型室收口：只留一条。

@@ -20,7 +20,17 @@ async function jsonFetch(url, options = {}, timeoutMs = 8000) {
     }
     if (!res.ok) {
       const detail = data?.error?.message || data?.error || data?.raw || res.statusText;
-      throw new Error(`ComfyUI ${res.status}：${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
+      // ComfyUI 400 的正文只有一句「Prompt outputs failed validation」，真正原因在 node_errors 里
+      // （哪个节点、哪个输入、为什么不过）。不带上它，界面就只剩一句看不出问题的失败。
+      const issues = [];
+      for (const [id, info] of Object.entries(data?.node_errors || {})) {
+        for (const err of info?.errors || []) {
+          const text = [err?.message, err?.details].filter(Boolean).join(" — ");
+          if (text) issues.push(`节点 ${id}（${info?.class_type || "?"}）：${text}`);
+        }
+      }
+      const head = typeof detail === "string" ? detail : JSON.stringify(detail);
+      throw new Error(`ComfyUI ${res.status}：${head}${issues.length ? `｜${issues.slice(0, 4).join("；")}` : ""}`);
     }
     return data;
   } finally {
@@ -59,8 +69,8 @@ export async function submitPrompt(workflow) {
   return data.prompt_id;
 }
 
-export async function history(promptId) {
-  return jsonFetch(`${COMFY_BASE}/history/${encodeURIComponent(promptId)}`, {}, 8000);
+export async function history(promptId, timeoutMs = 8000) {
+  return jsonFetch(`${COMFY_BASE}/history/${encodeURIComponent(promptId)}`, {}, timeoutMs);
 }
 
 /** ComfyUI 当前队列里的 prompt_id 集合（用来判断任务是不是已经不在引擎那边了） */
@@ -78,6 +88,29 @@ export async function queueIds() {
 
 export async function interrupt() {
   return jsonFetch(`${COMFY_BASE}/interrupt`, { method: "POST", body: "{}" }, 5000).catch(() => null);
+}
+
+/** 让 ComfyUI 把模型卸出去、把显存吐回来（换引擎出片前用，进程不动）。 */
+export async function free() {
+  return jsonFetch(
+    `${COMFY_BASE}/free`,
+    { method: "POST", body: JSON.stringify({ unload_models: true, free_memory: true }) },
+    15000
+  ).catch(() => null);
+}
+
+/** ComfyUI 的 input 目录里有没有这个文件（只读 1 个字节，不下整份）。 */
+export async function hasInputFile(fileName) {
+  if (!fileName) return false;
+  try {
+    const url = new URL(`${COMFY_BASE}/view`);
+    url.searchParams.set("filename", String(fileName));
+    url.searchParams.set("type", "input");
+    const res = await fetch(url, { headers: { Range: "bytes=0-0" } });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function uploadImage(buffer, fileName, label = "参考图") {

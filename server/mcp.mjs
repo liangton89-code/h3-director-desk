@@ -66,6 +66,7 @@ async function handle(message) {
       instructions: [
         "这是「H3 导演工作台」的本机能力：出图、跑 ComfyUI 工作流、自己的剪辑时间线、本机 ffmpeg 导出。",
         "不知道 id 就先读：timeline_list → timeline_read，再 timeline_edit；不要自己编 id 或文件名。",
+        "往资产库放图：先 asset_list 看有什么，再 asset_add 一次给一批本地绝对路径；不要一张调一次，也不要传 base64。同内容的图会被 sha1 跳过，断了直接重试。",
         "改时间线走 timeline_edit 的 operations 批，revision 冲突它内部会重取一次。",
         "一次只做用户要的那件事，做完用一两句中文说结果，把产物地址原样给出来。",
         "出图/跑工作流/导出都是重活（几十秒到几分钟），失败先调 engine_status。"

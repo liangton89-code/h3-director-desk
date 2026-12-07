@@ -1,169 +1,69 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
-import type { Job, Project, WorkflowInfo } from "../types";
-import { IconUpload, IconDownload, IconPlay, IconFactory, IconFilm, IconRefresh, IconSpark } from "../icons";
+import type { Job, MediaRef, MergeSource, Project, Shot } from "../types";
+import { IconDownload, IconPlay, IconFilm, IconRefresh, IconSpark } from "../icons";
 
 interface Props {
   project: Project;
   setProject: (project: Project) => void;
-  patchProject: (body: Partial<Project>) => Promise<void>;
   jobs: Job[];
 }
 
-const MAP_FIELDS: { key: string; label: string }[] = [
-  { key: "prompt", label: "提示词" },
-  { key: "width", label: "宽" },
-  { key: "height", label: "高" },
-  { key: "length", label: "帧数（时长）" },
-  { key: "steps", label: "采样步数" },
-  { key: "image", label: "首帧图" },
-  { key: "prefix", label: "输出前缀" }
-];
+/** 生产台勾选的一格产物 */
+type Pick = { key: string; shotId: string; source: MergeSource; label: string };
 
-type Candidate = { path: string; node: string; field: string; cls: string; value: unknown };
+const SOURCE_LABEL: Record<MergeSource, string> = { preview: "预览", final: "成品", upscale: "二采" };
 
-/** 参数绑定：把「提示词/宽高/帧数/步数/首帧」指到工作流里具体的节点字段 */
-function MapEditor({ wfKey, onSaved }: { wfKey: string; onSaved: () => void }) {
-  const [map, setMap] = useState<Record<string, { node: string; field: string }>>({});
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [draft, setDraft] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const data = await api.getWorkflow(wfKey);
-        if (!alive) return;
-        const m = data.workflow.map || {};
-        setMap(m);
-        setCandidates(data.workflow.candidates || []);
-        const next: Record<string, string> = {};
-        for (const f of MAP_FIELDS) next[f.key] = m[f.key] ? `${m[f.key].node}.${m[f.key].field}` : "";
-        setDraft(next);
-      } catch (error) {
-        toastError(error);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [wfKey]);
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      const next: Record<string, { node: string; field: string }> = {};
-      for (const f of MAP_FIELDS) {
-        const raw = String(draft[f.key] || "").trim();
-        if (!raw) continue;
-        const at = raw.indexOf(".");
-        if (at <= 0 || at === raw.length - 1) throw new Error(`「${f.label}」要写成 节点ID.字段名，例如 6.prompt`);
-        next[f.key] = { node: raw.slice(0, at), field: raw.slice(at + 1) };
-      }
-      await api.patchWorkflow(wfKey, { map: next });
-      setMap(next);
-      toast("参数绑定已保存");
-      onSaved();
-    } catch (error) {
-      toastError(error);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="map-editor">
-      {MAP_FIELDS.map((f) => {
-        const listId = `cand-${wfKey}-${f.key}`;
-        const bound = map[f.key];
-        return (
-          <div className="row" key={f.key} style={{ marginTop: 6 }}>
-            <span className="label" style={{ width: 84, flex: "0 0 84px" }}>
-              {f.label}
-            </span>
-            <input
-              className="input mono"
-              style={{ flex: 1, minWidth: 0, fontSize: 11.5 }}
-              list={listId}
-              placeholder="未绑定（节点ID.字段名）"
-              value={draft[f.key] ?? ""}
-              onChange={(e) => setDraft((prev) => ({ ...prev, [f.key]: e.target.value }))}
-            />
-            <datalist id={listId}>
-              {candidates.map((c) => (
-                <option key={c.path} value={c.path}>
-                  {c.cls} = {String(c.value).slice(0, 40)}
-                </option>
-              ))}
-            </datalist>
-            {!bound && <span className="tag">缺</span>}
-          </div>
-        );
-      })}
-      <div className="row" style={{ marginTop: 8 }}>
-        <span className="label">
-          共 {candidates.length} 个可绑字段；改成「节点ID.字段名」，如 6.prompt、61.width
-        </span>
-        <div className="spacer" />
-        <button className="btn sm" disabled={saving} onClick={() => void save()}>
-          {saving ? "保存中…" : "保存绑定"}
-        </button>
-      </div>
-    </div>
-  );
+function refOf(shot: Shot, source: MergeSource): MediaRef | null {
+  return (shot[source] as MediaRef | null | undefined) || null;
 }
 
-export function StudioView({ project, setProject, patchProject, jobs }: Props) {
-  const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
-  const [hot, setHot] = useState(false);
-  const [busy, setBusy] = useState("");
-  const [editing, setEditing] = useState("");
-  const fileRef = useRef<HTMLInputElement | null>(null);
+/** 格子上那行小字：时长 · 分辨率 */
+function refHint(ref: MediaRef): string {
+  const sec = ref.length ? Math.round((ref.length / 24) * 10) / 10 : 0;
+  const size = ref.width && ref.height ? `${ref.width}×${ref.height}` : "";
+  return [sec ? `${sec}s` : "", size].filter(Boolean).join(" · ") || "已出片";
+}
 
-  const reloadWorkflows = useCallback(async () => {
-    try {
-      const data = await api.listWorkflows();
-      setWorkflows(data.workflows);
-    } catch (error) {
-      toastError(error);
-    }
+export function StudioView({ project, setProject, jobs }: Props) {
+  const [busy, setBusy] = useState("");
+  /** 出片引擎：和镜头页共用同一个 localStorage 键，两边切都算数 */
+  const [engine, setEngine] = useState<string>(() => localStorage.getItem("director.engine") || "comfy");
+
+  // 顶栏「引擎模式」切了以后，这里的下拉要跟着变，否则一键生产还按旧引擎走
+  useEffect(() => {
+    const sync = () => setEngine(localStorage.getItem("director.engine") || "comfy");
+    window.addEventListener("director:engine", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("director:engine", sync);
+      window.removeEventListener("storage", sync);
+    };
   }, []);
 
+  // 产物可能是在分镜台、3D 导演台里跑出来的，进这一栏和窗口回焦时都对一次账
+  const reload = useCallback(async () => {
+    try {
+      const data = await api.getProject(project.id);
+      setProject(data.project);
+    } catch {
+      /* 刷新失败不弹错，用户还能手动点刷新 */
+    }
+  }, [project.id, setProject]);
+
   useEffect(() => {
-    void reloadWorkflows();
-  }, [reloadWorkflows]);
-
-  const importFile = useCallback(
-    async (file: File) => {
-      const form = new FormData();
-      form.append("file", file);
-      try {
-        const data = await api.importWorkflow(form);
-        toast(`已导入：${data.workflow.name}`);
-        await reloadWorkflows();
-      } catch (error) {
-        toastError(error);
-      }
-    },
-    [reloadWorkflows]
-  );
-
-  const assign = useCallback(
-    async (slot: "preview" | "production" | "upscale", key: string) => {
-      // 只发改动的那一格：服务端按字段合并，避免用旧快照把另一个槽覆盖掉
-      await patchProject({ workflows: { [slot]: key } as unknown as Project["workflows"] });
-      toast(slot === "preview" ? "已设为预览工作流" : slot === "production" ? "已设为生产工作流" : "已设为超分工作流");
-    },
-    [patchProject, project.workflows]
-  );
+    void reload();
+    const onFocus = () => void reload();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [reload]);
 
   const produceChapter = useCallback(
     async (chapterId: string, onlyMissing: boolean) => {
       setBusy(`p:${chapterId}`);
       try {
-        const data = await api.produceChapter(project.id, chapterId, { onlyMissing });
+        const data = await api.produceChapter(project.id, chapterId, { onlyMissing, engine });
         toast(
           data.jobs.length
             ? `已入队 ${data.jobs.length} 个生产任务`
@@ -214,6 +114,91 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
     [project.id]
   );
 
+  const [picks, setPicks] = useState<Pick[]>([]);
+  const [merging, setMerging] = useState(false);
+
+  // 项目刷新后，把已经不存在的产物从勾选里摘掉
+  useEffect(() => {
+    setPicks((prev) =>
+      prev.filter((pick) => {
+        for (const chapter of project.chapters) {
+          const shot = chapter.shots.find((s) => s.id === pick.shotId);
+          if (shot) return Boolean(refOf(shot, pick.source)?.rel);
+        }
+        return false;
+      })
+    );
+  }, [project]);
+
+  const togglePick = useCallback((shot: Shot, source: MergeSource, label: string) => {
+    const key = `${shot.id}:${source}`;
+    setPicks((prev) =>
+      prev.some((p) => p.key === key)
+        ? prev.filter((p) => p.key !== key)
+        : [...prev, { key, shotId: shot.id, source, label }]
+    );
+  }, []);
+
+  const upscaleOne = useCallback(
+    async (shot: Shot) => {
+      // 二采放大：成品优先，没成品用预览，固定走超分槽
+      const source = shot.final?.rel ? "final" : shot.preview?.rel ? "preview" : "";
+      if (!source) {
+        toast("这条还没有片，先出片再放大");
+        return;
+      }
+      try {
+        await api.upscaleShot(project.id, shot.id, { source });
+        toast(`已排上二采放大（用${source === "final" ? "成品" : "预览"}）`);
+      } catch (error) {
+        toastError(error);
+      }
+    },
+    [project.id]
+  );
+
+  const doMerge = useCallback(async () => {
+    if (picks.length < 2 || merging) return;
+    setMerging(true);
+    try {
+      const data = await api.mergeShots(
+        project.id,
+        picks.map((p) => ({ shotId: p.shotId, source: p.source }))
+      );
+      const fresh = await api.getProject(project.id);
+      setProject(fresh.project);
+      setPicks([]);
+      toast(`已合并 ${data.merge.shots} 条 → ${data.merge.file}`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setMerging(false);
+    }
+  }, [merging, picks, project.id, setProject]);
+
+  const deleteMerge = useCallback(
+    async (mergeId: string) => {
+      try {
+        await api.deleteMerge(project.id, mergeId);
+        const fresh = await api.getProject(project.id);
+        setProject(fresh.project);
+        toast("合并片已删除");
+      } catch (error) {
+        toastError(error);
+      }
+    },
+    [project.id, setProject]
+  );
+
+  const merges = project.merges || [];
+  const shotBusy = (shotId: string) =>
+    jobs.some(
+      (j) =>
+        j.shotId === shotId &&
+        j.kind === "upscale" &&
+        (j.status === "running" || j.status === "queued")
+    );
+
   const myJobs = jobs.filter((j) => j.projectId === project.id);
   const pending = myJobs.filter((j) => j.status === "running" || j.status === "queued").length;
 
@@ -229,184 +214,268 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
   const doneShots = project.chapters.reduce((n, c) => n + c.shots.filter((s) => s.final).length, 0);
 
   return (
-    <div
-      className="produce-layout"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setHot(true);
-      }}
-      onDragLeave={() => setHot(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setHot(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) void importFile(file);
-      }}
-    >
+    <div className="produce-layout">
       <div className="col" style={{ overflow: "auto", minHeight: 0 }}>
         <div className="pane-head">
           <h3>
-            <IconFactory size={14} /> 工作流
+            <IconFilm size={14} /> 节点产出
           </h3>
           <span className="spacer" />
-          <button className="btn ghost sm" onClick={() => void reloadWorkflows()}>
+          <span className="label mono">
+            成品 {doneShots}/{totalShots} · 二采{" "}
+            {project.chapters.reduce((n, c) => n + c.shots.filter((s) => s.upscale?.rel).length, 0)}
+          </span>
+          <select
+            className="input compact"
+            value={engine}
+            title={
+              engine === "tela"
+                ? "tela：H3 视频专用引擎，快 2–3 倍；只出 H3 视频，超分 / 出图 / 试音仍走 ComfyUI"
+                : "ComfyUI：全套能力（超分、出图、试音、序列拼接）"
+            }
+            onChange={(event) => {
+              const next = event.target.value;
+              setEngine(next);
+              localStorage.setItem("director.engine", next);
+              window.dispatchEvent(new Event("director:engine"));
+            }}
+          >
+            <option value="comfy">引擎 · ComfyUI</option>
+            <option value="tela">引擎 · tela</option>
+          </select>
+          <button className="btn ghost sm" onClick={() => void reload()} title="重新读一次项目产物（别的栏目刚跑完也能立刻看到）">
             <IconRefresh size={13} /> 刷新
           </button>
-          <button className="btn sm" onClick={() => fileRef.current?.click()}>
-            <IconUpload size={13} /> 导入工作流
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void importFile(file);
-              e.target.value = "";
-            }}
-          />
         </div>
 
-        <div style={{ padding: "10px 12px 0" }}>
-          <div className="label">
-            要 ComfyUI 里「导出 (API)」拿到的 json；界面版带 nodes 数组会被拒。预览槽放 4 步快档，生产槽放成品档。
-          </div>
-          <div
-            className={`dropzone${hot ? " hot" : ""}`}
-            style={{ marginTop: 10 }}
-            onClick={() => fileRef.current?.click()}
-          >
-            把工作流 json 拖到这里，或点击选择文件
-          </div>
+        <div className="label" style={{ padding: "0 12px 10px" }}>
+          点格子把产物按顺序勾进合并；画布尺寸跟第一条走。
         </div>
 
-        <div style={{ paddingBottom: 12 }}>
-          {workflows.map((wf) => {
-            const isPreview = project.workflows.preview === wf.key;
-            const isProduction = project.workflows.production === wf.key;
-            const isUpscale = project.workflows.upscale === wf.key;
-            return (
-              <div className="wf-item" key={wf.key}>
+        {picks.length > 0 && (
+          <div className="pick-bar">
+            <div className="pick-line">
+              {picks.map((pick, at) => (
+                <button
+                  key={pick.key}
+                  className="pick-chip"
+                  title="点一下从合并里拿掉"
+                  onClick={() =>
+                    setPicks((prev) => prev.filter((p) => p.key !== pick.key))
+                  }
+                >
+                  <b>{at + 1}</b>
+                  {pick.label}
+                </button>
+              ))}
+            </div>
+            <div className="row" style={{ marginTop: 6 }}>
+              <span className="label">共 {picks.length} 条，按编号顺序拼</span>
+              <span className="spacer" />
+              <button className="btn ghost sm" onClick={() => setPicks([])}>
+                清空
+              </button>
+              <button
+                className="btn sm"
+                disabled={merging || picks.length < 2}
+                onClick={() => void doMerge()}
+                title={picks.length < 2 ? "至少勾两条" : "合成一条项目级片"}
+              >
+                {merging ? "合并中…" : `合并这 ${picks.length} 条`}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {project.chapters.map((chapter, chapterIndex) => {
+          const done = chapter.shots.filter((s) => s.final).length;
+          const canUp = chapter.shots.filter((s) => !s.upscale?.rel && (s.preview?.rel || s.final?.rel)).length;
+          return (
+            <div className="prod-chapter" key={chapter.id}>
+              <div className="prod-chapter-head">
                 <div className="nm">
-                  {wf.name}
-                  {wf.builtin && <span className="tag">内置</span>}
-                  <span className="spacer" />
-                  <span className="label mono">{wf.nodeCount ?? "—"} 节点</span>
+                  {chapterIndex + 1}. {chapter.title}
                 </div>
-                <div className="map">
-                  <span className="mono">{wf.key}</span>
-                  <span className="spacer" />
-                  <span className="label">
-                    已绑 {(Object.keys(wf.map || {}) as string[]).length}/7
-                  </span>
-                </div>
-                {editing === wf.key && <MapEditor wfKey={wf.key} onSaved={() => void reloadWorkflows()} />}
-                <div className="row" style={{ marginTop: 8 }}>
-                  <button className={`btn sm${isPreview ? "" : " ghost"}`} onClick={() => void assign("preview", wf.key)}>
-                    {isPreview ? "● 预览槽" : "设为预览"}
-                  </button>
-                  <button className={`btn sm${isProduction ? "" : " ghost"}`} onClick={() => void assign("production", wf.key)}>
-                    {isProduction ? "● 生产槽" : "设为生产"}
-                  </button>
-                  <button className={`btn sm${isUpscale ? "" : " ghost"}`} onClick={() => void assign("upscale", wf.key)}>
-                    {isUpscale ? "● 超分槽" : "设为超分"}
-                  </button>
-                  <button
-                    className="btn ghost sm"
-                    onClick={() => setEditing((prev) => (prev === wf.key ? "" : wf.key))}
-                  >
-                    {editing === wf.key ? "收起参数" : "参数绑定"}
-                  </button>
-                </div>
+                <span className="label mono">
+                  {chapter.shots.length} 镜 · 成品 {done}
+                </span>
+                {chapter.concat?.rel && (
+                  <a className="label" href={mediaUrl(project.id, chapter.concat.rel)} target="_blank" rel="noreferrer">
+                    <IconDownload size={11} /> 整集视频
+                  </a>
+                )}
+                <span className="spacer" />
+                <button
+                  className="btn ghost sm"
+                  disabled={busy === `p:${chapter.id}`}
+                  onClick={() => void produceChapter(chapter.id, true)}
+                  title="只为还没有成品的镜头排任务"
+                >
+                  <IconPlay size={12} /> 只补缺
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={busy === `p:${chapter.id}`}
+                  onClick={() => void produceChapter(chapter.id, false)}
+                  title="本章全部镜头重跑"
+                >
+                  全部重跑
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={busy === `c:${chapter.id}` || !done}
+                  onClick={() => void concatChapter(chapter.id)}
+                  title="把本章成品按顺序拼成一条"
+                >
+                  合成整集
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={busy === `u:${chapter.id}` || !canUp}
+                  onClick={() => void upscaleChapter(chapter.id)}
+                  title={`把本章还没放大的 ${canUp} 个镜头排二采`}
+                >
+                  <IconSpark size={12} /> 全部二采
+                </button>
               </div>
-            );
-          })}
-          {!workflows.length && <div className="empty">还没有工作流</div>}
-        </div>
+              <table className="queue-table prod-shots">
+                <thead>
+                  <tr>
+                    <th>镜号</th>
+                    <th>预览</th>
+                    <th>成品</th>
+                    <th>二采放大</th>
+                    <th style={{ textAlign: "right" }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {chapter.shots.map((shot) => {
+                    const busyUp = shotBusy(shot.id);
+                    const canUp = Boolean(shot.preview?.rel || shot.final?.rel);
+                    return (
+                      <tr key={shot.id}>
+                        <td>
+                          <div style={{ color: "var(--text)" }}>
+                            {shot.no}. {shot.title || "未命名"}
+                          </div>
+                          <div className="label mono">
+                            {shot.length ? `${Math.round((shot.length / 24) * 10) / 10}s` : ""}
+                          </div>
+                        </td>
+                        {(["preview", "final", "upscale"] as MergeSource[]).map((source) => {
+                          const ref = refOf(shot, source);
+                          const key = `${shot.id}:${source}`;
+                          const at = picks.findIndex((p) => p.key === key);
+                          if (!ref?.rel) {
+                            return (
+                              <td className="prod-cell" key={source}>
+                                <span className="label">
+                                  {source === "upscale" && busyUp ? "放大中…" : "—"}
+                                </span>
+                              </td>
+                            );
+                          }
+                          return (
+                            <td className={`prod-cell${at >= 0 ? " picked" : ""}`} key={source}>
+                              <div className="prod-row">
+                                <button
+                                  className="prod-btn"
+                                  title={`勾选进合并（${SOURCE_LABEL[source]}）`}
+                                  onClick={() =>
+                                    togglePick(shot, source, `${chapterIndex + 1}-${shot.no} ${SOURCE_LABEL[source]}`)
+                                  }
+                                >
+                                  <span className="pick-no">{at >= 0 ? at + 1 : "+"}</span>
+                                  <span className="mono" style={{ fontSize: 10.5 }}>
+                                    {refHint(ref)}
+                                  </span>
+                                </button>
+                                <a
+                                  className="prod-play"
+                                  href={mediaUrl(project.id, ref.rel)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title={`播放（${SOURCE_LABEL[source]}）`}
+                                >
+                                  <IconPlay size={10} />
+                                </a>
+                                <a
+                                  className="prod-play"
+                                  href={mediaUrl(project.id, ref.rel)}
+                                  download={ref.file}
+                                  title={`下载（${SOURCE_LABEL[source]}）`}
+                                >
+                                  <IconDownload size={10} />
+                                </a>
+                              </div>
+                            </td>
+                          );
+                        })}
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          <button
+                            className="btn ghost sm"
+                            disabled={!canUp || busyUp}
+                            onClick={() => void upscaleOne(shot)}
+                            title="对这条已有的片子做 2× 放大（成品优先，没成品用预览）"
+                          >
+                            <IconSpark size={12} /> {shot.upscale?.rel ? "重做二采" : "二采放大"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!chapter.shots.length && (
+                    <tr>
+                      <td colSpan={5} className="label" style={{ padding: 16, textAlign: "center" }}>
+                        这一章还没有镜头
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
+        {!project.chapters.length && <div className="empty">先去分镜台建章和镜头</div>}
 
         <div className="divider" />
 
         <div className="pane-head">
           <h3>
-            <IconFilm size={14} /> 章节生产
+            <IconDownload size={14} /> 合并片
           </h3>
           <span className="spacer" />
-          <span className="label mono">
-            成品 {doneShots}/{totalShots}
-          </span>
+          <span className="label mono">{merges.length} 条</span>
         </div>
 
         <table className="queue-table">
-          <thead>
-            <tr>
-              <th>章</th>
-              <th>镜数</th>
-              <th>成品</th>
-              <th style={{ textAlign: "right" }}>操作</th>
-            </tr>
-          </thead>
           <tbody>
-            {project.chapters.map((chapter, index) => {
-              const done = chapter.shots.filter((s) => s.final).length;
-              const canUp = chapter.shots.filter((s) => !s.upscale?.rel && (s.preview?.rel || s.final?.rel)).length;
-              return (
-                <tr key={chapter.id}>
-                  <td>
-                    <div style={{ color: "var(--text)" }}>
-                      {index + 1}. {chapter.title}
-                    </div>
-                    {chapter.concat?.rel && (
-                      <a className="label" href={mediaUrl(project.id, chapter.concat.rel)} target="_blank" rel="noreferrer">
-                        <IconDownload size={11} /> 整集视频
-                      </a>
-                    )}
-                  </td>
-                  <td className="mono">{chapter.shots.length}</td>
-                  <td className="mono">{done}</td>
-                  <td>
-                    <div className="row" style={{ justifyContent: "flex-end" }}>
-                      <button
-                        className="btn ghost sm"
-                        disabled={busy === `p:${chapter.id}`}
-                        onClick={() => void produceChapter(chapter.id, true)}
-                        title="只为还没有成品的镜头排任务"
-                      >
-                        <IconPlay size={12} /> 只补缺
-                      </button>
-                      <button
-                        className="btn ghost sm"
-                        disabled={busy === `p:${chapter.id}`}
-                        onClick={() => void produceChapter(chapter.id, false)}
-                        title="本章全部镜头重跑"
-                      >
-                        全部重跑
-                      </button>
-                      <button
-                        className="btn ghost sm"
-                        disabled={busy === `c:${chapter.id}` || !done}
-                        onClick={() => void concatChapter(chapter.id)}
-                        title="把本章成品按顺序拼成一条"
-                      >
-                        合成整集
-                      </button>
-                      <button
-                        className="btn ghost sm"
-                        disabled={busy === `u:${chapter.id}` || !canUp}
-                        onClick={() => void upscaleChapter(chapter.id)}
-                        title={`把本章还没超分的 ${canUp} 个镜头排 2 倍放大`}
-                      >
-                        <IconSpark size={12} /> 2× 超分
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-            {!project.chapters.length && (
+            {merges.map((merge) => (
+              <tr key={merge.id}>
+                <td>
+                  <div style={{ color: "var(--text)" }}>{merge.file}</div>
+                  <div className="label mono">
+                    {merge.shots} 镜 · {merge.seconds}s · {merge.width}×{merge.height} ·{" "}
+                    {new Date(merge.at).toLocaleString()}
+                  </div>
+                </td>
+                <td style={{ width: 200, textAlign: "right", whiteSpace: "nowrap" }}>
+                  <a className="btn ghost sm" href={mediaUrl(project.id, merge.rel)} target="_blank" rel="noreferrer">
+                    播放
+                  </a>
+                  <a className="btn ghost sm" href={mediaUrl(project.id, merge.rel)} download={merge.file}>
+                    下载
+                  </a>
+                  <button className="btn ghost sm" onClick={() => void deleteMerge(merge.id)}>
+                    删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {!merges.length && (
               <tr>
-                <td colSpan={4} className="label" style={{ padding: 20, textAlign: "center" }}>
-                  先去分镜台建章和镜头
+                <td className="label" style={{ padding: 16, textAlign: "center" }}>
+                  还没合并过。上面勾两条以上的产物试试。
                 </td>
               </tr>
             )}
@@ -428,7 +497,7 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                 <tr key={job.id}>
                   <td>
                     <div style={{ color: "var(--text)" }}>{job.label || job.shotLabel || job.workflowKey}</div>
-                    <div className="label mono">{job.kind} · {job.workflowKey}</div>
+                    <div className="label mono">{job.kind} · {job.engine === "tela" ? "tela" : job.workflowKey}</div>
                     {job.error && <div className="label" style={{ color: "var(--err)" }}>{job.error}</div>}
                     {job.url && (
                       <a className="label" href={job.url} target="_blank" rel="noreferrer">
@@ -471,6 +540,20 @@ export function StudioView({ project, setProject, patchProject, jobs }: Props) {
                         onClick={() => void cancelOne(job)}
                       >
                         取消
+                      </button>
+                    )}
+                    {job.status === "running" && (
+                      <button
+                        className="btn ghost sm"
+                        title={
+                          job.engine === "tela"
+                            ? "杀掉 tela 渲染进程；下一次出片会自动重启"
+                            : "这条已经在 ComfyUI 里跑着了：点这里会中断 ComfyUI 当前任务"
+                        }
+                        style={{ marginTop: 4 }}
+                        onClick={() => void cancelOne(job)}
+                      >
+                        {job.engine === "tela" ? "取消" : "中断"}
                       </button>
                     )}
                   </td>

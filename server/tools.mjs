@@ -6,6 +6,7 @@ import * as gen from "./gen.mjs";
 import * as edits from "./edits.mjs";
 import * as flows from "./flows.mjs";
 import * as refs from "./refs.mjs";
+import * as assets from "./assets.mjs";
 
 const seconds = (frames, fps = 24) => (frames / fps).toFixed(2);
 const clipLine = (clip, fps) =>
@@ -98,6 +99,53 @@ export const TOOLS = [
           desc: { type: "string", description: "改后的一致性描述全文；不改就不传" }
         },
         required: ["projectId", "assetId"],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "asset_list",
+      description:
+        "列出项目的素材（资产库里的角色 / 场景 / 道具）及其变体数。往资产库放图之前先调这个：看是追加到已有资产，还是要新建。",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string", description: "项目 id" },
+          keyword: { type: "string", description: "按名字 / 描述 / 类型过滤，可省" }
+        },
+        required: ["projectId"],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "asset_add",
+      description:
+        "把一批文件存进资产库（角色 / 场景 / 道具的变体），一次可以传几百个 —— 不要一张图调一次。files 每项写本地绝对路径（优先）或 http(s) 链接，绝不传 base64。给了 assetId 就追加到那个资产；否则按 name + type 找同名的，没有就新建。同内容的图按 sha1 跳过，断了直接重试即可。",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string", description: "项目 id" },
+          files: {
+            type: "array",
+            description: "本地绝对路径或 http(s) 链接，最多 200 个",
+            items: { type: "string" }
+          },
+          assetId: { type: "string", description: "追加到已有资产时给它的 id；给了就不用 name / type" },
+          name: { type: "string", description: "资产名；同名同类型已存在就追加变体，否则新建" },
+          type: {
+            type: "string",
+            enum: ["character", "scene", "prop"],
+            description: "资产类型，默认 character"
+          },
+          desc: { type: "string", description: "一致性描述；新建时写入，追加时给了就覆盖" },
+          label: { type: "string", description: "这批变体的名字，默认用文件名" }
+        },
+        required: ["projectId", "files"],
         additionalProperties: false
       }
     }
@@ -273,6 +321,38 @@ export async function runTool(name, args = {}, emit, ctx) {
     const urls = data.run.files.map((f) => f.url).join(" ");
     const left = data.run.unused?.length ? `（这几个参数没认出来，没生效：${data.run.unused.join("、")}）` : "";
     return `跑完了（${data.run.seconds}s）：${urls}${left}`;
+  }
+
+  if (name === "asset_list") {
+    const data = await assets.listAssets(args.projectId, args.keyword);
+    if (!data.total) return `项目「${data.title}」的资产库是空的。`;
+    if (!data.assets.length) return `项目「${data.title}」有 ${data.total} 个资产，没有匹配「${args.keyword}」的。`;
+    return [
+      `项目「${data.title}」（${data.projectId}）共 ${data.total} 个资产：`,
+      ...data.assets.map(
+        (a) =>
+          `${a.id} ｜ ${a.name} ｜ ${a.type} ｜ ${a.variants} 个变体｜ ${String(a.desc || "").slice(0, 40) || "（无描述）"}`
+      )
+    ].join("\n");
+  }
+
+  if (name === "asset_add") {
+    const data = await assets.addAsset({
+      projectId: args.projectId,
+      assetId: args.assetId,
+      name: args.name,
+      type: args.type,
+      desc: args.desc,
+      label: args.label,
+      files: args.files
+    });
+    const lines = [
+      `「${data.assetName}」（${data.assetId}）现在 ${data.variants} 个变体，这次存进 ${data.added.length} 个。`
+    ];
+    if (data.added.length) lines.push(...data.added.map((v) => `+ ${v.url}`));
+    if (data.skipped.length) lines.push(`跳过 ${data.skipped.length} 个（已经存过同样的内容）`);
+    if (data.failed.length) lines.push(...data.failed.map((f) => `失败 ${f.source}：${f.error}`));
+    return lines.join("\n");
   }
 
   if (name === "timeline_list") {
