@@ -242,6 +242,42 @@ export function ShotsView({
     return data.project;
   };
 
+  /* 整片级的两个批量动作：作用范围是整个项目所有章、所有镜头 */
+  const [bulk, setBulk] = useState<"" | "preview" | "produce">("");
+  const [bulkTip, setBulkTip] = useState("");
+
+  /** 一键排队：整片一次排完，只排还没有结果的那些（和章级按钮的 onlyMissing 一致） */
+  const queueAll = async (kind: "preview" | "produce") => {
+    if (bulk) return;
+    setBulk(kind);
+    try {
+      await promptFlush.current();
+      const fresh = await refresh();
+      let queued = 0;
+      let skipped = 0;
+      for (const c of fresh.chapters) {
+        setBulkTip(`${c.title} ${queued + 1}`);
+        const res =
+          kind === "preview"
+            ? await api.previewChapter(project.id, c.id, { onlyMissing: true })
+            : await api.produceChapter(project.id, c.id, { onlyMissing: true });
+        queued += res.jobs.length;
+        skipped += (res as { skipped?: number }).skipped ?? 0;
+      }
+      await refresh();
+      if (!queued) {
+        toast(kind === "preview" ? "每一镜都已经有预览了" : "每一镜都已经有成品了");
+        return;
+      }
+      toast(`${queued} 个${kind === "preview" ? "预览" : "生产"}任务已进队列${skipped ? `，跳过已有的 ${skipped} 个` : ""}`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBulkTip("");
+      setBulk("");
+    }
+  };
+
   const addChapter = async () => {
     try {
       const data = await api.addChapter(project.id);
@@ -351,6 +387,24 @@ export function ShotsView({
             <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>
               {project.chapters.reduce((n, c) => n + c.shots.length, 0)} 镜
             </span>
+          </div>
+          <div className="row" style={{ marginTop: 6, flexWrap: "wrap" }}>
+            <button
+              className="btn sm"
+              disabled={!!bulk}
+              onClick={() => void queueAll("preview")}
+              title="整个项目：把还没有预览的镜头一次排进队列"
+            >
+              {bulk === "preview" ? bulkTip || "排队中…" : "全排预览"}
+            </button>
+            <button
+              className="btn sm"
+              disabled={!!bulk}
+              onClick={() => void queueAll("produce")}
+              title="整个项目：把还没有成品的镜头一次排进生产队列"
+            >
+              {bulk === "produce" ? bulkTip || "排队中…" : "全排生产"}
+            </button>
           </div>
         </div>
 
@@ -603,20 +657,10 @@ function Stage({
   /** 输入框里正在敲的原文（不受 clamp 干扰，敲完再归一） */
   const [lengthText, setLengthText] = useState(String(shot.length || 124));
   const [busy, setBusy] = useState(false);
-  /** 出片引擎：comfy（默认，全套能力）或 tela（H3 视频专用，快 2–3 倍，但要独占显存） */
-  const [engine, setEngine] = useState<string>(() => localStorage.getItem("director.engine") || "comfy");
-
-  // 顶栏「引擎模式」切了以后这里要跟着变，否则一键预览还按旧引擎走
-  useEffect(() => {
-    const sync = () => setEngine(localStorage.getItem("director.engine") || "comfy");
-    window.addEventListener("director:engine", sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener("director:engine", sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
+  /** 出片引擎：只有 tela 一条链路 */
+  const engine = "tela";
   const [bgBusy, setBgBusy] = useState(false);
+  /** 「AI 出词」：按流程调大模型重写本镜分镜词，几十秒 */
   /** 素材弹窗：从资产库挑图（含电脑导入）/ 挑角色的音色参考 */
   const [matPick, setMatPick] = useState(false);
   const [matTab, setMatTab] = useState<"pic" | "audio">("pic");
@@ -656,13 +700,13 @@ function Stage({
   const lastShotJob = jobs.find((j) => j.shotId === shot.id && (j.kind === "preview" || j.kind === "final"));
   const failedJob = !previewJob && !finalJob && lastShotJob?.status === "error" ? lastShotJob : undefined;
 
-  /** 取消正在跑的这一条（tela 掐 daemon，ComfyUI 发中断） */
+  /** 取消正在跑的这一条（tela 掐 daemon） */
   const cancelRunning = async () => {
     const job = previewJob || finalJob;
     if (!job) return;
     try {
       await api.cancelJob(job.id);
-      toast(job.engine === "tela" ? "已取消，tela 渲染进程已终止" : "已请求中断 ComfyUI 当前任务");
+      toast("已取消，tela 渲染进程已终止");
     } catch (error) {
       toastError(error);
     }
@@ -709,7 +753,7 @@ function Stage({
       // 先把提示词存最新的，再拿去跑（不然刚改的字还没落盘，跑的还是上一版）
       await beforePreview();
       await api.previewShot(project.id, shot.id, { engine });
-      toast(engine === "tela" ? "预览已排队（tela · H3 视频）" : `预览已排队（${project.workflows?.preview || "h3-sequence-api"}）`);
+      toast("预览已排队（tela · H3 视频）");
     } catch (error) {
       toastError(error);
     } finally {
@@ -772,7 +816,7 @@ function Stage({
   // 预览下方那一栏：本镜用到的图 + 音色，跟着当前镜头走
   const stageAssets = project.assets;
   const stagePrompt = shot.prompt || "";
-  const stagePictures = assetPictureMap(pictureListText(stagePrompt), stageAssets);
+  const stagePictures = linkedPictureMap(stagePrompt, shot, stageAssets);
   /** 正文引用了、清单里却没有的号：素材条也要占一格，不然提示词里的 <Picture N> 在条上凭空消失 */
   const stageListedNos = new Set([...stagePictures.map.values(), ...stagePictures.missing.map((m) => m.no)]);
   const stageBodyOnly = [...new Set([...stagePrompt.matchAll(/<Picture\s*(\d+)>/g)].map((m) => Number(m[1])))]
@@ -928,11 +972,7 @@ function Stage({
               </div>
               <button
                 className="btn ghost sm"
-                title={
-                  (previewJob || finalJob)!.engine === "tela"
-                    ? "杀掉 tela 渲染进程；下一次出片会自动重启"
-                    : "中断 ComfyUI 当前任务"
-                }
+                title="杀掉 tela 渲染进程；下一次出片会自动重启"
                 onClick={() => void cancelRunning()}
               >
                 取消
@@ -941,7 +981,7 @@ function Stage({
             <div className="frame">
               <div className="placeholder">
                 <IconSpark size={22} />
-                <div>{(previewJob || finalJob)!.engine === "tela" ? "tela 正在出片，完成后自动播放" : "ComfyUI 正在跑，出片后自动播放"}</div>
+                <div>出片中，完成后自动播放</div>
               </div>
             </div>
           </div>
@@ -1179,7 +1219,7 @@ function Stage({
                 <IconFilm size={24} />
                 <div>这个镜头还没出片</div>
                 <div style={{ fontSize: 11.5 }}>
-                写提示词 → 一键预览（{engine === "tela" ? "tela · H3 视频" : project.workflows?.preview || "h3-sequence-api"}）
+                写提示词 → 一键预览（tela · H3 视频）
               </div>
               </div>
             )}
@@ -1319,24 +1359,6 @@ function Stage({
         <button className="btn" title="把右侧提示词立刻存进这一镜" onClick={() => void savePrompt()}>
           保存分镜提示词
         </button>
-        <select
-          className="input compact"
-          value={engine}
-          title={
-            engine === "tela"
-              ? "tela：H3 视频专用引擎，比 ComfyUI 快 2–3 倍；选它时顶栏「引擎模式」切到 tela 会自动停掉 ComfyUI"
-              : "ComfyUI：默认引擎，图 / 视频 / 超分 / 试音全都能跑"
-          }
-           onChange={(e) => {
-             const next = e.target.value;
-             setEngine(next);
-             localStorage.setItem("director.engine", next);
-             window.dispatchEvent(new Event("director:engine"));
-           }}
-        >
-          <option value="comfy">ComfyUI</option>
-          <option value="tela">tela</option>
-        </select>
         <button className="btn primary" onClick={() => void runPreview()} disabled={busy || !!previewJob}>
           <IconPlay size={13} /> {previewJob ? "预览中…" : "一键预览"}
         </button>
@@ -1391,7 +1413,7 @@ function Stage({
           </a>
         ) : null}
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}
-        {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给 ComfyUI 的是英文版">用英文版</span> : null}
+        {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给模型的是英文版">用英文版</span> : null}
       </div>
 
       {matPick && (
@@ -1657,6 +1679,75 @@ function assetPictureMap(
   return { map, missing };
 }
 
+/**
+ * 本镜的参考图映射：先认提示词里的「参考图清单」，再并上出词时钉死的 refPlan
+ * （AI 出词生成的词常常不带清单，只用正文描述）；两处都没有时按正文里点名的
+ * 资产兜底（长名优先、最多 5 张，和服务端出片时按名字认图一致）。
+ */
+function linkedPictureMap(
+  text: string,
+  shot: { refPlan?: { no: number; assetId: string }[] },
+  assets: Asset[]
+): { map: Map<string, number>; missing: { no: number; file: string }[] } {
+  const index = assetPictureMap(pictureListText(text), assets);
+  const plan = Array.isArray(shot.refPlan) ? shot.refPlan : [];
+  for (const item of plan) {
+    const asset = assets.find((a) => a.id === item.assetId);
+    if (!asset || index.map.has(asset.id)) continue;
+    const no = Number(item.no);
+    if (Number.isFinite(no) && no > 0) index.map.set(asset.id, no);
+  }
+  // 清单 / refPlan 没覆盖到的 <Picture N>：按紧跟其后的名字认回来
+  // （旧提示词没有清单，或者加新图时只补了一条新清单，其余图的编号还在正文里）
+  const takenAssets = new Set(index.map.keys());
+  const takenNos = new Set(index.map.values());
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const hits = [...line.matchAll(/<Picture\s*(\d+)>/g)];
+    for (let i = 0; i < hits.length; i++) {
+      const no = Number(hits[i][1]);
+      if (!no || takenNos.has(no)) continue;
+      const start = (hits[i].index || 0) + hits[i][0].length;
+      const end = i + 1 < hits.length ? hits[i + 1].index! : line.length;
+      const tail = line.slice(start, end);
+      const best = assets
+        .filter((a) => {
+          const name = String(a.name || "").trim();
+          return (
+            name.length >= 2 &&
+            !/^(image|img|figure|picture|photo)$/i.test(name) &&
+            !takenAssets.has(a.id) &&
+            tail.includes(name)
+          );
+        })
+        .sort((a, b) => String(b.name).length - String(a.name).length)[0];
+      if (best) {
+        index.map.set(best.id, no);
+        takenAssets.add(best.id);
+        takenNos.add(no);
+      }
+    }
+  }
+  if (index.map.size) return index;
+  const listed = parsePictureList(text);
+  let next = (listed.length ? Math.max(...listed.map((i) => i.no)) : 0) + 1;
+  let rest = String(text || "");
+  const sorted = [...assets]
+    .filter((a) => {
+      const name = String(a.name || "").trim();
+      const hasImage = (a.variants || []).some((v) => v && (v.url || v.file));
+      return hasImage && name.length >= 2 && !/^(image|img|figure|picture|photo)$/i.test(name);
+    })
+    .sort((a, b) => String(b.name).length - String(a.name).length);
+  for (const asset of sorted) {
+    const name = String(asset.name || "").trim();
+    if (!rest.includes(name)) continue;
+    index.map.set(asset.id, next++);
+    rest = rest.split(name).join("　");
+    if (index.map.size >= 5) break;
+  }
+  return index;
+}
+
 /** 往段头的参考图清单里补一条；没有清单行就在段头下面新起一行 */
 function ensurePictureInPreamble(preamble: string, no: number, name: string): string {
   const line = `图${no}=${name}.png`;
@@ -1685,6 +1776,30 @@ function ensurePictureInText(text: string, no: number, name: string): string {
   }
   const head = lines.findIndex((l) => l.trim().startsWith("【"));
   lines.splice(head >= 0 ? head + 1 : 0, 0, `参考图清单：${line}。`);
+  return lines.join("\n");
+}
+
+/** 把若干参考图条目一次补进「参考图清单」行（按编号去重；没有清单行就新起一行） */
+function ensurePicturesInText(text: string, entries: { no: number; file: string }[]): string {
+  const lines = (text || "").split("\n");
+  const idx = lines.findIndex((l) => l.includes("参考图清单"));
+  const enStyle = idx >= 0 && /<Picture\s*\d+>/.test(lines[idx]);
+  const fmt = (e: { no: number; file: string }) => (enStyle ? `<Picture ${e.no}>=${e.file}.png` : `图${e.no}=${e.file}.png`);
+  const have = idx >= 0 ? lines[idx] : "";
+  const seen = new Set<number>();
+  for (const m of have.matchAll(/(?:图|<Picture)\s*(\d+)\s*>?\s*[=＝:：]/g)) seen.add(Number(m[1]));
+  const items = entries
+    .filter((e) => Number.isFinite(e.no) && e.no > 0 && e.file && !seen.has(e.no))
+    .sort((a, b) => a.no - b.no)
+    .map(fmt);
+  if (!items.length) return text;
+  if (idx >= 0) {
+    const l = lines[idx].replace(/[。.]\s*$/, "");
+    lines[idx] = /[；;]\s*$/.test(l) ? `${l}${items.join("；")}。` : `${l}；${items.join("；")}。`;
+    return lines.join("\n");
+  }
+  const head = lines.findIndex((l) => l.trim().startsWith("【"));
+  lines.splice(head >= 0 ? head + 1 : 0, 0, `参考图清单：${items.join("；")}。`);
   return lines.join("\n");
 }
 
@@ -2217,12 +2332,8 @@ function ShotInspector({  project,
   const editorRef = useRef<HTMLDivElement | null>(null);
   const timer = useRef<number>(0);
   const [dirty, setDirty] = useState(false);
-  const [enBusy, setEnBusy] = useState(false);
-  const [showEn, setShowEn] = useState(false);
   const [enText, setEnText] = useState(shot.promptEn || "");
-  /** 中文改过、英文还是旧译文 */
-  const enStale = Boolean(shot.promptEn) && shot.promptEnSrc !== text;
-
+  const [enBusy, setEnBusy] = useState(false);
   useEffect(() => {
     setText(shot.prompt);
     setMention(null);
@@ -2231,6 +2342,7 @@ function ShotInspector({  project,
   }, [shot.id, shot.prompt, shot.promptEn]);
 
   const source = text;
+  const enStale = Boolean(shot.promptEn) && shot.promptEnSrc !== text;
 
   const segments = shot.segments || [];
   const segTotal = segments.reduce((sum, seg) => sum + (Number(seg.seconds) || 0), 0);
@@ -2244,17 +2356,7 @@ function ShotInspector({  project,
     timer.current = window.setTimeout(() => void fn().catch(toastError), 600);
   };
 
-  /** 立即落盘当前文本（不等防抖）；手动保存和预览前都走它 */
-  const flush = async () => {
-    window.clearTimeout(timer.current);
-    if (text === shot.prompt && !dirty) return;
-    await api.patchShot(project.id, shot.id, { prompt: text });
-    setDirty(false);
-    await onRefresh();
-  };
-  flushRef.current = flush;
-
-  /** 一键翻译：先把中文存好，再译，再把英文存进这一镜 */
+  /** 一键翻译走右侧 AI 副驾：译完直接填入英文版 */
   const translateToEn = async () => {
     const src = text.trim();
     if (!src) {
@@ -2265,13 +2367,23 @@ function ShotInspector({  project,
     try {
       window.clearTimeout(timer.current);
       if (text !== shot.prompt) await api.patchShot(project.id, shot.id, { prompt: text });
-      const { en } = await api.translate(src);
-      await api.patchShot(project.id, shot.id, { promptEn: en, promptEnSrc: src, useEnglish: true });
+      const agentKey = localStorage.getItem("h3desk:copilot:agent") || "";
+      const sessionKey = agentKey ? `h3desk:copilot:session:${agentKey}` : "h3desk:copilot:session";
+      const sessionId = localStorage.getItem(sessionKey) || "";
+      const { en } = await api.copilotTranslate({
+        text: src,
+        agentKey,
+        sessionId,
+        projectId: project.id,
+        projectTitle: project.title
+      });
+      if (!en || /__KEEP_\d+__/.test(en)) {
+        toastError(new Error("译稿不完整，请重试"));
+        return;
+      }
       setEnText(en);
-      setShowEn(true);
-      setDirty(false);
-      await onRefresh();
-      toast("英文版好了，预览和出片都用它");
+      await patch({ promptEn: en, promptEnSrc: src, useEnglish: true });
+      toast("英文版已经填入");
     } catch (error) {
       toastError(error);
     } finally {
@@ -2279,10 +2391,20 @@ function ShotInspector({  project,
     }
   };
 
+  /** 立即落盘当前文本（不等防抖）；手动保存和预览前都走它 */
+  const flush = async () => {
+    window.clearTimeout(timer.current);
+    if (text === shot.prompt && !dirty) return;
+    await api.patchShot(project.id, shot.id, { prompt: text });
+    setDirty(false);
+    await onRefresh();
+  };
+  flushRef.current = flush;
+
   const assets = project.assets;
 
   // 参考图清单（段头里的 图N=文件名）→ 资产到 <Picture N> 的映射
-  const pictureIndex = assetPictureMap(pictureListText(text), assets);
+  const pictureIndex = linkedPictureMap(text, shot, assets);
   const pictureMap = pictureIndex.map;
   const audioSlots = audioSlotsOf(text, assets);
   // 正文里的 <Picture N>/<Audio N> 就地渲染成缩略图 chip 用
@@ -2318,13 +2440,30 @@ function ShotInspector({  project,
     return (used.length ? Math.max(...used) : 0) + 1;
   };
 
+  /** 当前这镜已知的全部图号（清单 + refPlan + 正文兜底）；加新图时一起写全，旧图才不会丢 */
+  const allPictureEntries = (extra?: { no: number; asset: Asset }) => {
+    const out: { no: number; file: string }[] = [];
+    pictureMap.forEach((no, assetId) => {
+      const a = assets.find((x) => x.id === assetId);
+      if (a) out.push({ no, file: assetFile(a) });
+    });
+    if (extra && !out.some((e) => e.no === extra.no)) out.push({ no: extra.no, file: assetFile(extra.asset) });
+    return out;
+  };
+
   /** 把资产同步补进英文本子（出片实际用的是它）：清单条目 + 正文 <Picture N> */
   const syncEnAddPicture = (asset: Asset) => {
     if (!shot.promptEn) return;
     const items = parsePictureList(enText);
     const known = items.find((i) => matchScore(i.file, asset.name) > 0);
     const no = known ? known.no : enPictureNo(enText, asset.name);
-    let next = known ? enText : ensurePictureInText(enText, no, assetFile(asset));
+    const entries: { no: number; file: string }[] = [];
+    linkedPictureMap(enText, shot, assets).map.forEach((n, assetId) => {
+      const a = assets.find((x) => x.id === assetId);
+      if (a) entries.push({ no: n, file: assetFile(a) });
+    });
+    if (!entries.some((e) => e.no === no)) entries.push({ no, file: assetFile(asset) });
+    let next = ensurePicturesInText(enText, entries);
     if (!bodyUsesPicture(next, no)) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     if (next === enText) return;
     setEnText(next);
@@ -2357,7 +2496,7 @@ function ShotInspector({  project,
     }
     const no = pictureNo(asset);
     const already = new RegExp(`<Picture\\s*${no}>`).test(text);
-    let next = ensurePictureInText(text, no, assetFile(asset));
+    let next = ensurePicturesInText(text, allPictureEntries({ no, asset }));
     if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     setText(next);
     syncEnAddPicture(asset);
@@ -2367,10 +2506,10 @@ function ShotInspector({  project,
 
   /** 从本镜摘掉：删清单条目、<Picture N> 和 @名字 */
   const removeMaterial = (asset: Asset) => {
-    const no = pictureMap.get(asset.id);
+    const no = assetPictureMap(pictureListText(text), assets).map.get(asset.id);
     const atHit = atRegexp(asset).test(text);
     if (!no && !atHit) {
-      toast("这镜只是在正文里提到了它，提示词里没有引用，不用删");
+      toast(pictureMap.has(asset.id) ? "这镜是按正文名字或出词结果自动关联的，改正文名字即可取消" : "这镜只是在正文里提到了它，提示词里没有引用，不用删");
       return;
     }
     const next = dropPictureFromText(text, no || 0, asset.name);
@@ -2552,7 +2691,7 @@ function ShotInspector({  project,
     const token = `<Picture ${no}>`;
     const bare = text.slice(0, mention.start) + token + text.slice(at);
     // 清单里没有的素材，顺便补进参考图清单，编号才站得住
-    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, assetFile(asset));
+    let next = pictureMap.has(asset.id) ? bare : ensurePicturesInText(bare, allPictureEntries({ no, asset }));
     // @ 一个有音色的角色：顺手把 <Audio N> 声明补进去，不写就只能出静音
     let audioSeat = 0;
     if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(next, asset.name)) {
@@ -2585,7 +2724,7 @@ function ShotInspector({  project,
     const no = pictureNo(asset);
     const token = `<Picture ${no}>`;
     const bare = `${text.slice(0, pos)}${token}${text.slice(pos)}`;
-    let next = pictureMap.has(asset.id) ? bare : ensurePictureInText(bare, no, assetFile(asset));
+    let next = pictureMap.has(asset.id) ? bare : ensurePicturesInText(bare, allPictureEntries({ no, asset }));
     if (asset.type === "character" && asset.voice?.referenceFile && !audioDeclaredFor(next, asset.name)) {
       next = appendToSection(next, "subject_definitions", audioLineZh(nextAudioSeat(next), asset));
     }
@@ -2856,7 +2995,7 @@ function ShotInspector({  project,
               setEnText(next);
               later(() => api.patchShot(project.id, shot.id, { promptEn: next, promptEnSrc: text }));
             }}
-            placeholder="英文版（先点上面的「一键翻译成英文」，也可以直接改）"
+            placeholder="英文版（可直接填写或修改）"
           />
         </div>
       </div>

@@ -1,12 +1,10 @@
-// 自己出图：直接把原生工作流提交给 ComfyUI（/prompt + /history + /view），不经过任何别的软件的接口。
-// 只依赖 D:\ComfyUI\models 里的权重与本机 8188。
+// 自己出图：走 tela 的 /v1/images/generations（与出片共用同一套 H3 权重），只依赖本机。
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as comfy from "./comfy.mjs";
-import { BUILTIN_WF_DIR, DATA_DIR, newId } from "./store.mjs";
+import * as tela from "./tela.mjs";
+import { DATA_DIR, newId } from "./store.mjs";
 
 export const OUT_DIR = path.join(DATA_DIR, "out");
-const TEMPLATE = "h3desk-t2i-qwen.json";
 const SIZES = {
   "1:1": [1024, 1024],
   "16:9": [1344, 768],
@@ -17,68 +15,23 @@ const SIZES = {
   "2:3": [832, 1216]
 };
 
-async function template() {
-  const text = await fs.readFile(path.join(BUILTIN_WF_DIR, TEMPLATE), "utf8");
-  return JSON.parse(text);
-}
-
-function params(api, { prompt, negative, width, height, seed, steps }) {
-  const next = JSON.parse(JSON.stringify(api));
-  for (const node of Object.values(next)) {
-    const inputs = node?.inputs || {};
-    if ("prompt" in inputs && typeof inputs.prompt === "string") inputs.prompt = prompt;
-    if ("negative_prompt" in inputs && typeof inputs.negative_prompt === "string") {
-      inputs.negative_prompt = negative;
-    }
-    if (node.class_type === "EmptyLatentImage") {
-      inputs.width = width;
-      inputs.height = height;
-    }
-    if (node.class_type === "KSampler") {
-      inputs.seed = seed;
-      if (steps) inputs.steps = steps;
-    }
-    if (node.class_type === "SaveImage") inputs.filename_prefix = "h3desk";
-  }
-  return next;
-}
-
-const DONE = new Set(["success", "error"]);
-
 /** 出一张图，等到落盘，返回 {file, abs, url, width, height, seconds}。 */
 export async function image({ prompt, aspect = "16:9", negative = "", seed, steps } = {}) {
   const text = String(prompt || "").trim();
   if (!text) throw new Error("提示词是空的");
   const [width, height] = SIZES[aspect] || SIZES["16:9"];
-  const api = params(await template(), {
-    prompt: text,
-    negative: String(negative || "文字，水印，模糊，低画质，变形"),
-    width,
-    height,
-    seed: Number.isFinite(seed) ? seed & 0xffffffff : Math.floor(Math.random() * 1e9),
-    steps: Number(steps) || 0
-  });
-
+  const useSeed = Number.isFinite(seed) ? seed & 0xffffffff : Math.floor(Math.random() * 1e9);
   const started = Date.now();
-  const promptId = await comfy.submitPrompt(api);
-  let entry = null;
-  for (;;) {
-    if (Date.now() - started > 10 * 60 * 1000) throw new Error("出图超过 10 分钟还没结束");
-    const history = await comfy.history(promptId);
-    entry = history?.[promptId];
-    if (entry && DONE.has(String(entry.status?.status_str || ""))) break;
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-  }
-  if (String(entry.status?.status_str) === "error") {
-    const message = entry.status?.messages?.find((item) => item?.[0] === "execution_error")?.[1];
-    throw new Error(`ComfyUI 报错：${message?.exception_message || "未知错误"}`);
-  }
 
   await fs.mkdir(OUT_DIR, { recursive: true });
   const id = newId("img");
   const file = `${id}.png`;
   const abs = path.join(OUT_DIR, file);
-  await comfy.downloadOutput(entry.outputs, abs);
+
+  // tela 没有 negative_prompt 字段，负向词只能并进正向提示词里
+  const merged = String(negative || "").trim() ? `${text}。不要：${String(negative).trim()}` : text;
+  await tela.image({ prompt: merged, width, height, seed: useSeed, steps: Number(steps) || 0, out: abs });
+
   return {
     file,
     abs,

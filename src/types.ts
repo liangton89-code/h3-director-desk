@@ -37,7 +37,8 @@ export interface AssetSound {
   url?: string;
   bytes?: number;
   seconds?: number;
-  source?: "comfy" | "upload";
+  /** 生成这条变体的引擎：tela / upload（旧数据可能记成 comfy） */
+  source?: "comfy" | "upload" | "tela";
   workflowKey?: string;
   seed?: number;
   createdAt: string;
@@ -55,6 +56,10 @@ export interface Asset {
   sounds?: AssetSound[];
   /** 资产库画布上每张图的位置（按变体 id 存），拖动即保存 */
   canvas?: AssetCanvas | null;
+  /** 定妆出图提示词（智能分析 / 补全信息写的，出定妆图时用） */
+  prompt?: string;
+  /** 锁住这条：不再被「补全信息 / 生成全部图」动，也不允许删 */
+  locked?: boolean;
   createdAt: string;
 }
 
@@ -74,7 +79,7 @@ export interface MediaRef {
   rel: string;
   file: string;
   workflowKey: string;
-  /** 出片引擎：不填按 comfy 算（老数据没有这个字段） */
+  /** 出片引擎：不填由服务端判定（统一走 tela） */
   engine?: string;
   at: string;
   bytes?: number;
@@ -159,6 +164,9 @@ export interface Shot {
   no: number;
   title: string;
   prompt: string;
+  /** 出词时钉死的参考图清单（no 为图号） */
+  refPlan?: { no: number; assetId: string; name: string; category: string }[];
+  refBase?: number;
   fields?: ShotFields | null;
   aspect: Aspect | null;
   length: number;
@@ -195,6 +203,8 @@ export interface Chapter {
   id: string;
   title: string;
   shots: Shot[];
+  /** 这一场的剧本正文（01–04 落章节时写进来，拆分镜表用它当输入） */
+  script?: string;
   concat?: MediaRef | null;
 }
 
@@ -229,6 +239,155 @@ export interface Project {
   /** 生产台合成出来的片子（新的在前，最多 30 条） */
   merges?: MergeRecord[];
   assets: Asset[];
+  /** 01–04 四步 skill 的产物：选题 → 大纲 → 分集剧本 → 审核 */
+  story?: StoryData;
+  /** 资产页点过「标记完成 / 确认完成」的时间（空 = 还没确认） */
+  assetsDone?: string;
+}
+
+/** ① 选题配置（字段与导演大师「选题」页一致） */
+export interface StoryTopic {
+  title?: string;
+  genres?: string[];
+  audience?: string;
+  tone?: string;
+  style?: string;
+  ending?: string;
+  totalEpisodes?: number;
+  episodeDuration?: string;
+  language?: string;
+  notes?: string;
+  supplements?: { title: string; body: string }[];
+}
+
+/** ② 创作大纲 */
+export interface StoryOutline {
+  characters: { name: string; role: string; description: string }[];
+  setting?: Record<string, string>;
+  logline?: string;
+  coreConflict?: string;
+  synopsis?: string;
+  want?: string;
+  need?: string;
+  flaw?: string;
+  worldRules?: string;
+  acts?: Record<string, { range?: string; events?: string; relations?: string; turning?: string; ending?: string }>;
+  rhythm?: Record<string, string>;
+  satisfaction?: string;
+  endingDesign?: { type?: string; main?: string; romance?: string; payoffs?: string };
+  emotionAnchor?: string;
+  episodes: { number: number; title: string; synopsis: string; logline: string }[];
+  paywalls: { episode: string; type: string; suspense: string }[];
+}
+
+/** ③ 分集剧本：一行只做一件事 */
+export interface StoryLine {
+  type: "action" | "voiceover" | "dialogue";
+  speaker: string;
+  text: string;
+  emotion: string;
+}
+
+export interface StoryScene {
+  number: number;
+  heading: string;
+  durationSec: number;
+  lines: StoryLine[];
+}
+
+export interface StoryPlace {
+  name: string;
+  description: string;
+  lighting: string;
+  landmarks: string;
+  styleNotes: string;
+}
+
+export interface StoryProp {
+  name: string;
+  description: string;
+  material: string;
+  sizeNote: string;
+  styleNotes: string;
+}
+
+/** ④ 审核：只报错，不另写情节 */
+export interface StoryIssue {
+  item: string;
+  where: string;
+  problem: string;
+  evidence: string;
+  suggestion: string;
+}
+
+export interface StoryReview {
+  needsRevision: boolean;
+  summary: string;
+  issues: StoryIssue[];
+  at?: string;
+}
+
+export interface StoryEpisode {
+  number: number;
+  title: string;
+  scenes: StoryScene[];
+  places: StoryPlace[];
+  props: StoryProp[];
+  review?: StoryReview;
+  updatedAt?: string;
+}
+
+export interface StoryData {
+  topic: StoryTopic | null;
+  outline: StoryOutline | null;
+  episodes: Record<string, StoryEpisode>;
+  source?: StorySource | null;
+  updatedAt: string;
+}
+
+/** 导入的剧本原文：只返回元信息，正文留在服务端 */
+export interface StorySource {
+  name: string;
+  chars: number;
+  sections: { number: number; title: string; chars: number }[];
+  updatedAt: string;
+}
+
+/** 链路槽位：每个 AI 环节一个槽位，默认吃 chain 模板或 pack 原生技能，可以换绑 */
+export interface SkillSlot {
+  slot: string;
+  label: string;
+  group: string;
+  default: { group: SkillGroup; key: string } | null;
+  effective: { group: SkillGroup; key: string; bound: boolean };
+  chars: number;
+}
+
+/** 技能包仓库里的一条（导演大师的 80 个 skill） */
+export interface SkillItem {
+  key: string;
+  name: string;
+  stage: string;
+  description: string;
+  chars: number;
+}
+
+export interface SkillChainItem {
+  key: string;
+  slot: string;
+  label: string;
+  file: string;
+  chars: number;
+}
+
+export type SkillGroup = "pack" | "chain";
+
+export interface SkillCatalog {
+  slots: SkillSlot[];
+  groups: string[];
+  pack: SkillItem[];
+  chain: SkillChainItem[];
+  bindings: Record<string, { group: SkillGroup; key: string }>;
 }
 
 export interface ProjectSummary {
@@ -257,8 +416,8 @@ export interface Job {
   assetId: string;
   chapterTitle: string;
   workflowKey: string;
-  /** 出片引擎：不填按 comfy 算（老数据没有这个字段） */
-  engine?: "comfy" | "tela";
+  /** 出片引擎：只剩 tela */
+  engine?: "tela";
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -279,16 +438,6 @@ export interface WorkflowInfo {
   note?: string;
   /** 角色卡类工作流：靠 card_state 吃角色信息，造型室要按这种模式填 */
   card?: boolean;
-}
-
-export interface ComfyStatus {
-  ok?: boolean;
-  gpu?: string;
-  vramTotalGb?: number;
-  vramFreeGb?: number;
-  queueRunning?: number;
-  queuePending?: number;
-  error?: string;
 }
 
 
@@ -322,18 +471,6 @@ export interface FvClipSource {
 
 
 /* ---------------- 工作台自己的出图 / 剪辑（/api/gen、/api/edits） ---------------- */
-
-/** 本机 ComfyUI 的状态（/api/gen/status 里的 comfy 字段） */
-export interface GenStatus {
-  ok: boolean;
-  base?: string;
-  error?: string;
-  gpu?: string;
-  vramTotalGb?: number;
-  vramFreeGb?: number;
-  queueRunning?: number;
-  queuePending?: number;
-}
 
 /** 一张原生出的图（POST /api/gen/image 的返回） */
 export interface GenImage {
@@ -415,56 +552,7 @@ export interface OwnExport {
 
 
 
-/* ---------------- 工作流栏目（自己的 workflows/*.json） ---------------- */
-
-export interface FlowParam {
-  path: string;
-  node: string;
-  key: string;
-  label: string;
-  kind: "text" | "number" | "seed" | "string";
-  value: string | number;
-  class: string;
-}
-
-export interface FlowItem {
-  file: string;
-  name: string;
-  nodes: number;
-  params: FlowParam[];
-  outputs: string[];
-}
-
-export interface FlowRunFile {
-  file: string;
-  url: string;
-  kind: string;
-  bytes: number;
-}
-
-export interface FlowRun {
-  promptId: string;
-  files: FlowRunFile[];
-  seconds: number;
-}
-/* ---------------- 引擎托管（工作台顺手拉起 ComfyUI） ---------------- */
-
-export interface EngineStatus {
-  ok: boolean;
-  managed: boolean;
-  owner: "self" | "external" | null;
-  pid: number | null;
-  starting: boolean;
-  disabled: boolean;
-  dir: string;
-  python: string;
-  port: number;
-  log: string;
-  gpu: string;
-  vramTotalGb: number;
-  vramFreeGb: number;
-  error: string;
-}/* ---------------- tela（第二引擎：H3 视频专用，独占显存） ---------------- */
+/* ---------------- tela（第二引擎：H3 视频专用，独占显存） ---------------- */
 
 export interface TelaStatus {
   ok: boolean;
@@ -496,8 +584,10 @@ export interface AgentInfo {
 export type AgentLinkState = "unconfigured" | "offline" | "online";
 
 export interface AgentLinkClient {
+  key: string;
   pid: number;
   name: string;
+  label: string;
   tools: number;
   lastSeen: number;
   ageSec: number;
@@ -510,6 +600,54 @@ export interface AgentLinkStatus {
   clients: AgentLinkClient[];
   lastSeen: number;
   offlineMs: number;
+}
+
+/** tela 更新与模型补齐（/api/tela/update*） */
+export interface TelaUpdateModel {
+  rel: string;
+  repo: string;
+  path: string;
+  bytes: number;
+  have: number;
+  present: boolean;
+  url: string;
+  urls?: string[];
+}
+
+export interface TelaUpdateState {
+  running: boolean;
+  done: boolean;
+  error: string;
+  phase: string;
+  message: string;
+  percent: number;
+  startedAt: number;
+  finishedAt: number;
+  log: string[];
+}
+
+export interface TelaUpdateInfo {
+  ok: boolean;
+  local: { exists: boolean; version: string; abi: number; cuda: string; gpu: string; vramGb: number; exe?: string };
+  latest: { tag: string; version: string; asset: string; assetBytes: number; assetFound: boolean } | null;
+  latestError: string;
+  updateAvailable: boolean;
+  models: TelaUpdateModel[];
+  missingModels: number;
+  state: TelaUpdateState;
+}
+
+/** POST /api/tela/scan：扫描本机硬件并自动匹配 tela 构建与模型权重 */
+export interface TelaScanResult {
+  ok: boolean;
+  hardware: { gpu: string; vramGb: number; cuda: string; driver: string; source: string };
+  before: { checkpoint: string; lora: string; vramBudget: string };
+  after: { checkpoint: string; lora: string; vramBudget: string };
+  changed: boolean;
+  tela: { exists: boolean; version: string; asset: string };
+  models: TelaUpdateModel[];
+  missingModels: number;
+  notes: string[];
 }
 
 /** 启动自检的一项 */

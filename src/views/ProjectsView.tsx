@@ -6,10 +6,11 @@ import { IconPlus, IconTrash } from "../icons";
 
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "4:3"];
 
-/** 新建项目时就定下的三个工作流槽位 */
+/** 新建项目时就定下的三个工作流槽位（现在只有 tela 一条链路，可选键就这几个） */
+const TELA_KEYS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow", "relayvsr-upscale"]);
 const SLOTS: { key: "preview" | "production" | "upscale"; label: string; hint: string; fallback: string }[] = [
   { key: "preview", label: "预览", hint: "一键预览用这条，要快", fallback: "h3-sequence-api" },
-  { key: "production", label: "生产", hint: "出成品用这条", fallback: "aicg3d-dmad-4step" },
+  { key: "production", label: "生产", hint: "出成品用这条", fallback: "h3-sequence-api" },
   { key: "upscale", label: "超分", hint: "2× 放大修复", fallback: "relayvsr-upscale" }
 ];
 
@@ -48,7 +49,7 @@ export function ProjectsView({
         setPicked((prev) => ({
           preview: prev.preview || data.workflows.find((w) => w.key === "h3-sequence-api")?.key || data.workflows[0]?.key || "",
           production:
-            prev.production || data.workflows.find((w) => w.key === "aicg3d-dmad-4step")?.key || data.workflows[0]?.key || "",
+            prev.production || data.workflows.find((w) => w.key === "h3-sequence-api")?.key || data.workflows[0]?.key || "",
           upscale:
             prev.upscale || data.workflows.find((w) => w.key === "relayvsr-upscale")?.key || data.workflows[0]?.key || ""
         }));
@@ -197,6 +198,7 @@ export function ProjectsView({
                     >
                       <option value="">{`（不设）`}</option>
                       {[...workflows]
+                        .filter((w) => TELA_KEYS.has(w.key))
                         .sort((a, b) => Number(Boolean(b.builtin)) - Number(Boolean(a.builtin)))
                         .map((w) => (
                         <option key={w.key} value={w.key}>

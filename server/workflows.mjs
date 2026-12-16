@@ -1,4 +1,4 @@
-// 工作流导入与参数映射：任何 ComfyUI「导出(API)」的 json 都能被识别出提示词/宽高/时长/步数/首帧/输出前缀。
+// 工作流导入与参数映射：API 格式的工作流 json 都能被识别出提示词/宽高/时长/步数/首帧/输出前缀。
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { BUILTIN_WF_DIR, IMPORTED_WF_DIR, httpError, readJson, safeName, writeJson } from "./store.mjs";
@@ -18,7 +18,7 @@ const probe = {
 export function normalizeApiWorkflow(raw) {
   if (raw && raw.prompt && typeof raw.prompt === "object") return raw.prompt;
   if (raw && raw.nodes && Array.isArray(raw.nodes)) {
-    throw httpError(400, "这是界面版工作流（含 nodes 数组）。请在 ComfyUI 里用「导出 (API)」再导入。");
+    throw httpError(400, "这是界面版工作流（含 nodes 数组）。请导入 API 格式的工作流 JSON。");
   }
   if (!raw || typeof raw !== "object") throw httpError(400, "不是合法的 API 工作流 JSON");
   const keys = Object.keys(raw);
@@ -107,10 +107,6 @@ export function listCandidates(api) {
 
 
 const BUILTIN_NAMES = {
-  "aicg3d-dmad-4step": "AICG3D 无限分段（DMAD 四步）",
-  "aicg3d-zhengpian-25step": "AICG3D 正片档（int8 25 步）",
-  "spark-tts": "SparkTTS 试音",
-  "charcard-fourref": "四视图角色卡（带原图 · 正脸/后脑/去头正背 一张图）",
   "h3-ref2va-hyperflow": "H3 参考生视频（HyperFlow 6 步，吃参考图）",
   "h3-sequence-api": "AICG3D 无限分段（序列 Pika 加速版）",
   "relayvsr-upscale": "视频超分修复（RelayVSR 2×）"
@@ -129,7 +125,7 @@ export async function listWorkflows() {
       const key = entry.name.replace(/\.json$/, "");
       const meta = (await readJson(file.replace(/\.json$/, ".meta.json"))) || {};
 
-      // 内置工作流没有 meta：就地解析一次拿节点数与参数映射（4 个文件，代价可忽略）
+      // 内置工作流没有 meta：就地解析一次拿节点数与参数映射（3 个文件，代价可忽略）
       let map = meta.map;
       let nodeCount = meta.nodeCount;
       let card = meta.card;

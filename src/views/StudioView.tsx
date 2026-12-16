@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
-import type { Job, MediaRef, MergeSource, Project, Shot } from "../types";
+import type { Chapter, Job, MediaRef, MergeSource, Project, Shot } from "../types";
 import { IconDownload, IconPlay, IconFilm, IconRefresh, IconSpark } from "../icons";
 
 interface Props {
@@ -19,6 +19,37 @@ function refOf(shot: Shot, source: MergeSource): MediaRef | null {
   return (shot[source] as MediaRef | null | undefined) || null;
 }
 
+/** 全集连播的一条：一条镜头里挑出来的那版产物 */
+type ShowClip = { key: string; label: string; rel: string; source: MergeSource };
+
+/** 全集连播取哪一版：best = 每镜成品 → 二采 → 预览取最好的一条 */
+type ShowMode = "best" | "preview" | "final" | "upscale";
+
+const SHOW_MODE_LABEL: Record<ShowMode, string> = {
+  best: "自动（成品优先）",
+  preview: "只看预览",
+  final: "只看成品",
+  upscale: "只看二采"
+};
+
+/** 本章按镜号取产物；mode=best 时每镜取最好的一条，其余只取指定版本，不合成 */
+function clipsOf(chapter: Chapter, mode: ShowMode): ShowClip[] {
+  const order: MergeSource[] = mode === "best" ? ["final", "upscale", "preview"] : [mode];
+  const clips: ShowClip[] = [];
+  for (const shot of chapter.shots) {
+    const source = order.find((s) => Boolean(refOf(shot, s)?.rel));
+    const ref = source ? refOf(shot, source) : null;
+    if (!source || !ref?.rel) continue;
+    clips.push({
+      key: `${shot.id}:${source}`,
+      label: `${shot.no}. ${shot.title || "未命名"}`,
+      rel: ref.rel,
+      source
+    });
+  }
+  return clips;
+}
+
 /** 格子上那行小字：时长 · 分辨率 */
 function refHint(ref: MediaRef): string {
   const sec = ref.length ? Math.round((ref.length / 24) * 10) / 10 : 0;
@@ -28,19 +59,8 @@ function refHint(ref: MediaRef): string {
 
 export function StudioView({ project, setProject, jobs }: Props) {
   const [busy, setBusy] = useState("");
-  /** 出片引擎：和镜头页共用同一个 localStorage 键，两边切都算数 */
-  const [engine, setEngine] = useState<string>(() => localStorage.getItem("director.engine") || "comfy");
-
-  // 顶栏「引擎模式」切了以后，这里的下拉要跟着变，否则一键生产还按旧引擎走
-  useEffect(() => {
-    const sync = () => setEngine(localStorage.getItem("director.engine") || "comfy");
-    window.addEventListener("director:engine", sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener("director:engine", sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
+  /** 出片引擎：只有 tela 一条链路 */
+  const engine = "tela";
 
   // 产物可能是在分镜台、3D 导演台里跑出来的，进这一栏和窗口回焦时都对一次账
   const reload = useCallback(async () => {
@@ -82,10 +102,15 @@ export function StudioView({ project, setProject, jobs }: Props) {
     async (chapterId: string) => {
       setBusy(`c:${chapterId}`);
       try {
-        await api.concatChapter(project.id, chapterId);
+        const data = await api.concatChapter(project.id, chapterId);
         const fresh = await api.getProject(project.id);
         setProject(fresh.project);
-        toast("整集已合成");
+        const parts = [
+          data.sources?.final ? `成品 ${data.sources.final}` : "",
+          data.sources?.upscale ? `二采 ${data.sources.upscale}` : "",
+          data.sources?.preview ? `预览 ${data.sources.preview}` : ""
+        ].filter(Boolean);
+        toast(parts.length ? `整集已合成：${parts.join(" · ")}` : "整集已合成");
       } catch (error) {
         toastError(error);
       } finally {
@@ -176,6 +201,23 @@ export function StudioView({ project, setProject, jobs }: Props) {
     }
   }, [merging, picks, project.id, setProject]);
 
+  /** 全集连播：弹层里按镜号一条接一条播，不用先合成整集；可以切「只看预览」等版本 */
+  const [showing, setShowing] = useState<{ title: string; chapter: Chapter } | null>(null);
+  const [showMode, setShowMode] = useState<ShowMode>("best");
+  const [showAt, setShowAt] = useState(0);
+  const showClips = showing ? clipsOf(showing.chapter, showMode) : [];
+  const showClip = showClips[showAt] || null;
+
+  const playChapter = useCallback((chapter: Chapter) => {
+    if (!clipsOf(chapter, "best").length) {
+      toast("这一章还没有任何片，先去生产");
+      return;
+    }
+    setShowing({ title: chapter.title, chapter });
+    setShowMode("best");
+    setShowAt(0);
+  }, []);
+
   const deleteMerge = useCallback(
     async (mergeId: string) => {
       try {
@@ -225,24 +267,6 @@ export function StudioView({ project, setProject, jobs }: Props) {
             成品 {doneShots}/{totalShots} · 二采{" "}
             {project.chapters.reduce((n, c) => n + c.shots.filter((s) => s.upscale?.rel).length, 0)}
           </span>
-          <select
-            className="input compact"
-            value={engine}
-            title={
-              engine === "tela"
-                ? "tela：H3 视频专用引擎，快 2–3 倍；只出 H3 视频，超分 / 出图 / 试音仍走 ComfyUI"
-                : "ComfyUI：全套能力（超分、出图、试音、序列拼接）"
-            }
-            onChange={(event) => {
-              const next = event.target.value;
-              setEngine(next);
-              localStorage.setItem("director.engine", next);
-              window.dispatchEvent(new Event("director:engine"));
-            }}
-          >
-            <option value="comfy">引擎 · ComfyUI</option>
-            <option value="tela">引擎 · tela</option>
-          </select>
           <button className="btn ghost sm" onClick={() => void reload()} title="重新读一次项目产物（别的栏目刚跑完也能立刻看到）">
             <IconRefresh size={13} /> 刷新
           </button>
@@ -289,6 +313,7 @@ export function StudioView({ project, setProject, jobs }: Props) {
 
         {project.chapters.map((chapter, chapterIndex) => {
           const done = chapter.shots.filter((s) => s.final).length;
+          const ready = chapter.shots.filter((s) => s.final?.rel || s.upscale?.rel || s.preview?.rel).length;
           const canUp = chapter.shots.filter((s) => !s.upscale?.rel && (s.preview?.rel || s.final?.rel)).length;
           return (
             <div className="prod-chapter" key={chapter.id}>
@@ -323,9 +348,25 @@ export function StudioView({ project, setProject, jobs }: Props) {
                 </button>
                 <button
                   className="btn ghost sm"
-                  disabled={busy === `c:${chapter.id}` || !done}
+                  disabled={!ready}
+                  onClick={() => playChapter(chapter)}
+                  title={
+                    ready
+                      ? "本章每镜按 成品 → 二采 → 预览 取一条，按镜号连播整集（不用先合成）"
+                      : "这一章还没有任何片，先去生产"
+                  }
+                >
+                  <IconPlay size={12} /> 全集播放
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={busy === `c:${chapter.id}` || !ready}
                   onClick={() => void concatChapter(chapter.id)}
-                  title="把本章成品按顺序拼成一条"
+                  title={
+                    ready
+                      ? "本章每镜按 成品 → 二采 → 预览 取最好的一条，按镜号顺序拼成一条"
+                      : "这一章还没有任何片，先去生产"
+                  }
                 >
                   合成整集
                 </button>
@@ -545,11 +586,7 @@ export function StudioView({ project, setProject, jobs }: Props) {
                     {job.status === "running" && (
                       <button
                         className="btn ghost sm"
-                        title={
-                          job.engine === "tela"
-                            ? "杀掉 tela 渲染进程；下一次出片会自动重启"
-                            : "这条已经在 ComfyUI 里跑着了：点这里会中断 ComfyUI 当前任务"
-                        }
+                        title="杀掉 tela 渲染进程；下一次出片会自动重启"
                         style={{ marginTop: 4 }}
                         onClick={() => void cancelOne(job)}
                       >
@@ -570,6 +607,100 @@ export function StudioView({ project, setProject, jobs }: Props) {
           </table>
         </div>
       </div>
+
+      {showing && showClip && (
+        <div className="overlay" onClick={() => setShowing(null)}>
+          <div
+            className="modal"
+            style={{ width: "min(1080px, 96vw)" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h3>
+                <IconFilm size={14} /> 全集播放 · {showing.title}
+              </h3>
+              <span className="label mono">
+                {showAt + 1}/{showClips.length}
+              </span>
+              <span className="spacer" />
+              <button className="btn ghost sm" onClick={() => setShowing(null)}>
+                关闭
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="row">
+                <span className="label">播放版本</span>
+                {(Object.keys(SHOW_MODE_LABEL) as ShowMode[]).map((mode) => {
+                  const count = clipsOf(showing.chapter, mode).length;
+                  return (
+                    <button
+                      key={mode}
+                      className={mode === showMode ? "btn sm" : "btn ghost sm"}
+                      disabled={!count}
+                      title={`${SHOW_MODE_LABEL[mode]}：${count} 镜有片`}
+                      onClick={() => {
+                        setShowMode(mode);
+                        setShowAt(0);
+                      }}
+                    >
+                      {SHOW_MODE_LABEL[mode]} {count}
+                    </button>
+                  );
+                })}
+                <span className="spacer" />
+                <span className="label mono">
+                  {showClips.length}/{showing.chapter.shots.length} 镜
+                </span>
+              </div>
+              <video
+                key={showClip.rel}
+                src={mediaUrl(project.id, showClip.rel)}
+                controls
+                autoPlay
+                playsInline
+                style={{ width: "100%", maxHeight: "66vh", background: "#000", borderRadius: 8 }}
+                onEnded={() => {
+                  if (showAt + 1 < showClips.length) setShowAt(showAt + 1);
+                }}
+              />
+              <div className="row">
+                <button
+                  className="btn ghost sm"
+                  disabled={showAt === 0}
+                  onClick={() => setShowAt(Math.max(0, showAt - 1))}
+                >
+                  上一镜
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={showAt + 1 >= showClips.length}
+                  onClick={() => setShowAt(Math.min(showClips.length - 1, showAt + 1))}
+                >
+                  下一镜
+                </button>
+                <span className="label">
+                  {showClip.label} · {SOURCE_LABEL[showClip.source]}
+                </span>
+                <span className="spacer" />
+                <span className="label">播完自动接下一镜</span>
+              </div>
+              <div className="pick-line">
+                {showClips.map((clip, at) => (
+                  <button
+                    key={clip.key}
+                    className="pick-chip"
+                    title={`播 ${clip.label}`}
+                    onClick={() => setShowAt(at)}
+                  >
+                    <b>{at + 1}</b>
+                    {clip.label} {SOURCE_LABEL[clip.source]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

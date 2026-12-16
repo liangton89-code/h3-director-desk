@@ -70,7 +70,7 @@ export function stripCaptionMeta(text) {
 }
 
 /**
- * 对整张 ComfyUI API 图做兜底字幕清洗：只洗「会被送进模型的文本输入字段」，
+ * 对整张工作流 API 图做兜底字幕清洗：只洗「会被送进模型的文本输入字段」，
  * 不碰结构、连线、数值、文件名。字段白名单覆盖常见提示词字段名。
  */
 export function stripCaptionInWorkflow(api) {

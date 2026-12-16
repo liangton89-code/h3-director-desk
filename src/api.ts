@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, ComfyStatus, EngineStatus, FlowItem, FlowRun, GenImage, GenLibraryItem, GenStatus, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, TelaStatus, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryData, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -22,9 +22,7 @@ const json = (body: unknown): RequestInit => ({
 export const api = {
   precheck: (refresh = false) =>
     request<PrecheckResult>(`/api/precheck${refresh ? "?refresh=1" : ""}`),
-  health: () => request<{ ok: boolean; dataDir: string; comfy: string; has3d: boolean }>("/api/health"),
-  comfyStatus: () => request<ComfyStatus>("/api/comfy/status"),
-  interrupt: () => request<{ ok: boolean }>("/api/comfy/interrupt", { method: "POST" }),
+  health: () => request<{ ok: boolean; dataDir: string; tela: string; has3d: boolean }>("/api/health"),
 
   listProjects: () => request<{ projects: ProjectSummary[] }>("/api/projects"),
   getProject: (id: string) => request<{ project: Project }>(`/api/projects/${id}`),
@@ -55,13 +53,41 @@ export const api = {
   addShot: (pid: string, cid: string, title?: string) => request<{ shot: Shot }>(`/api/projects/${pid}/chapters/${cid}/shots`, json({ title })),
   patchShot: (pid: string, sid: string, body: Partial<Shot>) =>
     request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}`, { ...json(body), method: "PATCH" }),
+  copilotTranslate: (body: { text: string; agentKey?: string; sessionId?: string; projectId?: string; projectTitle?: string }) =>
+    request<{ ok: boolean; en: string }>("/api/copilot/translate", json(body)),
   deleteShot: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/shots/${sid}`, { method: "DELETE" }),
   duplicateShot: (pid: string, sid: string) => request<{ shot: Shot }>(`/api/projects/${pid}/shots/${sid}/duplicate`, { method: "POST" }),
+
+  /* 01–04：选题 → 大纲 → 剧本 → 审核 */  story: (pid: string) =>
+    request<{ ok: boolean; story: StoryData; source: StorySource | null; episodeSeconds: number; title: string }>(`/api/projects/${pid}/story`),
+  /** 从剧本创作：导入原文 → 导演大师 pack 技能定选题 / 大纲 / 分集剧本 */
+  storySource: (pid: string, body: { text: string; name?: string }) =>
+    request<{ ok: boolean; source: StorySource; project: Project }>(`/api/projects/${pid}/story/source`, { method: "POST", ...json(body) }),
+  storyTopicSave: (pid: string, body: { topic: StoryTopic }) =>
+    request<{ ok: boolean; topic: StoryTopic; project: Project }>(`/api/projects/${pid}/story/topic-save`, { method: "POST", ...json(body) }),
+  storyApply: (pid: string, body: { number: number; replace?: boolean }) =>
+    request<{ ok: boolean; chapters: Chapter[]; project: Project }>(`/api/projects/${pid}/story/apply`, { method: "POST", ...json(body) }),
+
+  /* 技能包仓库：80 个 skill 原文 + 六条链路模板，可改可换绑 */
+  skills: () => request<{ ok: boolean } & SkillCatalog>("/api/skills"),
+  skillRead: (group: SkillGroup, key: string) =>
+    request<{ ok: boolean; group: SkillGroup; key: string; content: string }>(`/api/skills/${group}/${encodeURIComponent(key)}`),
+  skillSave: (group: SkillGroup, key: string, content: string) =>
+    request<{ ok: boolean; chars: number }>(`/api/skills/${group}/${encodeURIComponent(key)}`, { method: "PUT", ...json({ content }) }),
+  skillBind: (body: { slot: string; group?: SkillGroup; key?: string }) =>
+    request<{ ok: boolean; bindings: SkillCatalog["bindings"] }>("/api/skills/bind", { method: "POST", ...json(body) }),
 
   addAsset: (pid: string, form: FormData) => request<{ asset: Asset }>(`/api/projects/${pid}/assets`, { method: "POST", body: form }),
   patchAsset: (pid: string, aid: string, body: Partial<Asset>) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}`, { ...json(body), method: "PATCH" }),
   deleteAsset: (pid: string, aid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/assets/${aid}`, { method: "DELETE" }),
+  /* 资产页「定妆 · 人设卡」：待出图清单 / 单条出图 / 复制资产 */
+  assetPending: (pid: string) =>
+    request<{ pending: { id: string; name: string; type: string }[] }>(`/api/projects/${pid}/assets/pending`),
+  makeCard: (pid: string, aid: string, style?: string) =>
+    request<{ asset: Asset; variant: Variant; seconds: number }>(`/api/projects/${pid}/assets/${aid}/card`, { method: "POST", ...json(style ? { style } : {}) }),
+  duplicateAsset: (pid: string, aid: string) =>
+    request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/duplicate`, { method: "POST", ...json({}) }),
   addVariant: (pid: string, aid: string, form: FormData) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/variants`, { method: "POST", body: form }),
   setCover: (pid: string, aid: string, vid: string) =>
@@ -94,10 +120,13 @@ export const api = {
     aid: string,
     body: { text: string; label?: string; workflowKey?: string; seed?: number; count?: number }
   ) =>
-    request<{ job: Job; jobs: Job[]; count: number }>(`/api/projects/${pid}/assets/${aid}/sound`, {
-      ...json(body),
-      method: "POST"
-    }),
+    request<{ ok: boolean; sounds: AssetSound[]; bound: boolean; candidates: boolean }>(
+      `/api/projects/${pid}/assets/${aid}/sound`,
+      {
+        ...json(body),
+        method: "POST"
+      }
+    ),
   deleteSound: (pid: string, aid: string, sid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}`, { method: "DELETE" }),
   uploadVoice: (pid: string, aid: string, form: FormData) =>
@@ -137,7 +166,12 @@ export const api = {
   produceChapter: (pid: string, cid: string, body: { workflowKey?: string; onlyMissing?: boolean; engine?: string }) =>
     request<{ jobs: Job[] }>(`/api/projects/${pid}/chapters/${cid}/produce`, json(body)),
   concatChapter: (pid: string, cid: string) =>
-    request<{ ok: boolean; url: string; shots: number }>(`/api/projects/${pid}/chapters/${cid}/concat`, { method: "POST" }),
+    request<{
+      ok: boolean;
+      url: string;
+      shots: number;
+      sources?: { final: number; upscale: number; preview: number };
+    }>(`/api/projects/${pid}/chapters/${cid}/concat`, { method: "POST" }),
 
   /** 生产台：按勾选顺序把几条产物合成一条项目级片（不改章节） */
   mergeShots: (pid: string, items: { shotId: string; source: MergeSource }[]) =>
@@ -223,16 +257,6 @@ export const api = {
   /** 取消还在排队、没开跑的任务 */
   cancelJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`, { method: "DELETE" }),
 
-  /** 设置（翻译接口） */
-  getSettings: () =>
-    request<{ settings: { translate: { baseUrl: string; model: string; hasKey: boolean; keyTail: string } } }>("/api/settings"),
-  patchSettings: (body: { translate?: { baseUrl?: string; model?: string; apiKey?: string } }) =>
-    request<{ settings: { translate: { baseUrl: string; model: string; hasKey: boolean; keyTail: string } } }>(
-      "/api/settings",
-      { ...json(body), method: "PATCH" }
-    ),
-  /** 把分镜提示词翻成英文 */
-  translate: (text: string) => request<{ en: string }>("/api/translate", json({ text })),
   /** 造型室：拿这张资产的原图出一张四视图角色卡（一张图四格：正脸/后脑/去头正背） */
   fourView: (pid: string, aid: string, form: FormData) =>
     request<{ asset: Asset; variant: { id: string; label: string; url: string; file: string }; seconds: number }>(
@@ -253,11 +277,11 @@ export const api = {
     )
 };
 
-/* ---------------- 工作台自己的出图（/api/gen，本机 ComfyUI 原生工作流） ---------------- */
+/* ---------------- 工作台自己的出图（/api/gen，tela 引擎） ---------------- */
 
 export const gen = {
-  /** ComfyUI 是否可达；comfy.ok=false 时 comfy.error 里写着原因 */
-  status: () => request<{ ok: boolean; comfy: GenStatus }>("/api/gen/status"),
+  /** tela 是否可达；没起来时 tela.error 里写着原因 */
+  status: () => request<{ ok: boolean; tela: TelaStatus }>("/api/gen/status"),
   /** 出一张图：同步等落盘，约 30 秒后直接拿结果，没有任务 id 要轮询 */
   image: (body: { prompt: string; aspect?: string; negative?: string; seed?: number; steps?: number }) =>
     request<{ ok: boolean; image: GenImage }>("/api/gen/image", json(body)),
@@ -298,39 +322,19 @@ export const edits = {
   }
 };
 
-/* ---------------- 工作流栏目（/api/flows，自己列 workflows、自己跑） ---------------- */
-
-export const flow = {
-  list: () => request<{ ok: boolean; items: FlowItem[] }>("/api/flows"),
-  one: (file: string) => request<{ ok: boolean; item: FlowItem }>("/api/flows/one?file=" + encodeURIComponent(file)),
-  run: (file: string, values: Record<string, string | number>) =>
-    request<{ ok: boolean; run: FlowRun }>("/api/flows/run", json({ file, values })),
-  status: () => request<{ ok: boolean; comfy: GenStatus }>("/api/gen/status")
-};
-
-/* ---------------- 引擎托管（/api/engine） ---------------- */
-
-export const engine = {
-  status: () => request<EngineStatus>("/api/engine"),
-  start: () => request<EngineStatus>("/api/engine/start", { method: "POST" }),
-  stop: () => request<EngineStatus>("/api/engine/stop", { method: "POST" }),
-  /** 一键切引擎模式：一张卡同时只能跑一个引擎 */
-  mode: (mode: "comfy" | "tela") =>
-    request<{ ok: boolean; mode: string; comfy: EngineStatus; tela: TelaStatus | null }>("/api/engine/mode", {
-      method: "POST",
-      ...json({ mode })
-    })
-};
-
 /* ---------------- tela（第二引擎，H3 视频专用） ---------------- */
 
 export const tela = {
   status: () => request<TelaStatus>("/api/tela/status"),
-  free: () => request<{ ok: boolean }>("/api/tela/free", { method: "POST" })
+  free: () => request<{ ok: boolean }>("/api/tela/free", { method: "POST" }),
+  updateInfo: () => request<TelaUpdateInfo>("/api/tela/update/info"),
+  updateStart: () => request<{ ok: boolean; state: TelaUpdateState }>("/api/tela/update", { method: "POST", ...json({}) }),
+  updateStatus: () => request<{ ok: boolean; state: TelaUpdateState }>("/api/tela/update/status"),
+  scan: () => request<TelaScanResult>("/api/tela/scan", { method: "POST", ...json({}) })
 };
 
 
-/* ---------------- 从照片出四视图（/api/photoviews，本机 Qwen-Image 2.1 图生图） ---------------- */
+/* ---------------- 从照片出四视图（/api/photoviews，本机 MiniMax H3 Image 图生图） ---------------- */
 
 export const photoviews = {
   /** 出一张视图；photo 必带，front 还要 face，side/back 还要 face + front */

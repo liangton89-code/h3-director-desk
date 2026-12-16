@@ -206,13 +206,26 @@ export function AssetsCanvas({
   const [sizeKey, setSizeKey] = useState("auto");
   const [extendDir, setExtendDir] = useState<ExtendDir>("none");
   const [extendFactor, setExtendFactor] = useState(1.5);
+  /* 卡片悬浮条上的延伸方向：先点箭头选方向，再点「确认延伸」才真出图（防误点直接跑 GPU） */
+  const [pick, setPick] = useState<{ vid: string; dir: Exclude<ExtendDir, "none"> } | null>(null);
   const [srcSize, setSrcSize] = useState({ w: 0, h: 0 });
   const [busy, setBusy] = useState(false);
+  // 向右箭头现在是「出三视图」：跑的时候单独记着哪张在出，并在卡片上显示已用时
+  const [threeBusy, setThreeBusy] = useState("");
+  const [threeSince, setThreeSince] = useState(0);
+  const [, setThreeTick] = useState(0);
   const [ttsText, setTtsText] = useState("");
   const [ttsBusy, setTtsBusy] = useState(false);
   const [upBusy, setUpBusy] = useState(false);
 
   const { placed, frames, sections } = useMemo(() => buildLayout(project.assets), [project.assets]);
+
+  // 三视图要跑 1-3 分钟：每秒重渲染一次，卡片上一直显示「出三视图 …已用 Ns」
+  useEffect(() => {
+    if (!threeSince) return;
+    const timer = window.setInterval(() => setThreeTick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [threeSince]);
 
   const effective = useMemo(
     () =>
@@ -476,6 +489,7 @@ export function AssetsCanvas({
       return;
     }
     if (e.button !== 0) return;
+    setPick(null);
     const w = toWorld(e.clientX, e.clientY);
     dragRef.current = { mode: "box", x1: w.x, y1: w.y };
     setBox({ x1: w.x, y1: w.y, x2: w.x, y2: w.y });
@@ -521,14 +535,67 @@ export function AssetsCanvas({
     setView({ k, x: (rect.width - w * k) / 2 - minX * k, y: (rect.height - h * k) / 2 - minY * k });
   };
 
-  /* 第一次进来（或资产从无到有）：把整块画布先装进视野 */
+  /* 刚出的一张：先亮边，2.6 秒后自己退掉 */
+  const [fresh, setFresh] = useState("");
+  useEffect(() => {
+    if (!fresh) return;
+    const timer = window.setTimeout(() => setFresh(""), 2600);
+    return () => window.clearTimeout(timer);
+  }, [fresh]);
+
+  /* 第一次进来：直接落在最新出图的那一簇上；一张图都没有才退回整块适配 */
   const fittedRef = useRef(false);
   useEffect(() => {
     if (fittedRef.current || !effective.length) return;
     fittedRef.current = true;
-    const timer = window.setTimeout(fit, 30);
+    const newest = effective.reduce((best, p) =>
+      (p.variant.createdAt || "") > (best.variant.createdAt || "") ? p : best
+    );
+    const el = wrapRef.current;
+    const frame = frames.find((f) => f.asset.id === newest.asset.id);
+    if (!el || !frame) {
+      const timer = window.setTimeout(fit, 30);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => {
+      const rect = el.getBoundingClientRect();
+      const k = Math.min(1.1, Math.max(0.5, Math.min(rect.width / (frame.w + 220), rect.height / (frame.h + 220))));
+      setView({ k, x: rect.width / 2 - (frame.x + frame.w / 2) * k, y: rect.height / 2 - (frame.y + frame.h / 2) * k });
+      setFresh(newest.variant.id);
+    }, 30);
     return () => window.clearTimeout(timer);
   }, [effective.length]);
+
+  /* 新出的图自己飞到眼前：盯着变体 id 清单，多出来的那张就居中对齐 */
+  const knownIdsRef = useRef<Set<string> | null>(null);
+  const [flyTo, setFlyTo] = useState("");
+
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const asset of project.assets) for (const variant of asset.variants) ids.add(variant.id);
+    const known = knownIdsRef.current;
+    knownIdsRef.current = ids;
+    if (!known) return;
+    let fresh = "";
+    for (const id of ids) if (!known.has(id)) fresh = id;
+    if (fresh) setFlyTo(fresh);
+  }, [project.assets]);
+
+  useEffect(() => {
+    if (!flyTo) return;
+    const el = wrapRef.current;
+    const card = effective.find((p) => p.variant.id === flyTo);
+    if (!el || !card) return;
+    const rect = el.getBoundingClientRect();
+    const k = Math.min(viewRef.current.k, 1);
+    setView({
+      k,
+      x: rect.width / 2 - (card.x + CARD_W / 2) * k,
+      y: rect.height / 2 - (card.y + CARD_H / 2) * k
+    });
+    setFresh(flyTo);
+    setFlyTo("");
+  }, [flyTo, effective]);
 
   const dims = useMemo(() => {
     const fitLong = (w: number, h: number) => {
@@ -548,6 +615,30 @@ export function AssetsCanvas({
   }, [sizeKey, srcSize]);
 
   /** 从某张图往外延伸（右键 / 悬浮工具条 / 右侧面板都走这里） */
+  /** 用这张图当 <Picture 1> 出角色三视图（tela 横排三联），默认 3072×2048 那档 */
+  const makeThreeView = async (p: Placed) => {
+    if (!p.variant.url) {
+      toast("这张图没有源文件，出不了三视图");
+      return;
+    }
+    setThreeBusy(p.variant.id);
+    setThreeSince(Date.now());
+    try {
+      const form = new FormData();
+      form.set("variantId", p.variant.id);
+      form.set("layout", "three");
+      const out = await api.cardViews(project.id, p.asset.id, form);
+      await onRefresh();
+      onSelect(p.asset.id, out.variant.id);
+      toast(`三视图出完了（${out.seconds} 秒），已存成新变体`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setThreeBusy("");
+      setThreeSince(0);
+    }
+  };
+
   const generateExtend = async (p: Placed, dir: Exclude<ExtendDir, "none">, text: string) => {
     if (!p.variant.url) {
       toast("这张图没有源文件，延伸不了");
@@ -631,7 +722,8 @@ export function AssetsCanvas({
         label: ttsText.trim().slice(0, 14),
         count: 1
       });
-      toast("已排队配音，出音后点这行「绑定」挂到这张图上");
+      await onRefresh();
+      toast("配音已合成，点这行「绑定」挂到这张图上");
       setTtsText("");
     } catch (error) {
       toastError(error);
@@ -1012,10 +1104,13 @@ export function AssetsCanvas({
               key={v.id}
               className={`cv-card${isPrimary ? " sel" : ""}${isSel ? " multi" : ""}${isDim ? " dim" : ""}${
                 hoverId === v.id && !dragPos ? " hover" : ""
-              }`}
+              }${fresh === v.id ? " fresh" : ""}`}
               style={{ left: p.x, top: p.y, width: CARD_W }}
               onPointerDown={(e) => startCard(e, p)}
-              onPointerEnter={() => setHoverId(v.id)}
+              onPointerEnter={() => {
+                setHoverId(v.id);
+                setPick((prev) => (prev && prev.vid !== v.id ? null : prev));
+              }}
               onPointerLeave={() => setHoverId((prev) => (prev === v.id ? "" : prev))}
               onDoubleClick={() => onOpenInspector(v.id)}
               onContextMenu={(e) => openMenu(e, "card", p)}
@@ -1029,22 +1124,55 @@ export function AssetsCanvas({
               {isVideo ? (
                 <video src={v.url} muted loop playsInline />
               ) : v.url ? (
-                <img src={v.url} alt={v.label} loading="lazy" draggable={false} />
+                <img src={v.url} alt={v.label} loading={fresh === v.id ? "eager" : "lazy"} draggable={false} />
               ) : (
                 <div className="cv-ph">无图</div>
+              )}
+              {threeBusy === v.id && (
+                <div className="cv-busy">
+                  <span className="spin" />
+                  出三视图 {threeSince ? `${Math.round((Date.now() - threeSince) / 1000)}s` : ""}
+                </div>
               )}
               <div className="cv-cap">
                 <span title={v.label}>{v.label || "变体"}</span>
               </div>
               <div className="cv-tools" onPointerDown={(e) => e.stopPropagation()}>
-                {(["left", "right", "up", "down"] as const).map((dir) => (
+                {pick && pick.vid === v.id && (
                   <button
-                    key={dir}
-                    title={`向${DIR_TEXT[dir]}延伸`}
-                    disabled={busy}
+                    className="confirm"
+                    disabled={busy || !!threeBusy}
+                    title={`确认向${DIR_TEXT[pick.dir]}延伸出图`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      const dir = pick.dir;
+                      setPick(null);
                       void generateExtend(p, dir, prompt.trim() || EXTEND_PROMPT[dir]);
+                    }}
+                  >
+                    ✓ 确认
+                  </button>
+                )}
+                <button
+                  key="three"
+                  title="出三视图（tela 同款角色卡 · 正/背去头身体 + 脸特写）"
+                  disabled={busy || !!threeBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void makeThreeView(p);
+                  }}
+                >
+                  {threeBusy === v.id ? "…" : DIR_GLYPH.right}
+                </button>
+                {(["left", "up", "down"] as const).map((dir) => (
+                  <button
+                    key={dir}
+                    className={pick && pick.vid === v.id && pick.dir === dir ? "pick" : undefined}
+                    title={`向${DIR_TEXT[dir]}延伸（先选方向，再点 ✓ 确认）`}
+                    disabled={busy || !!threeBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPick((prev) => (prev && prev.vid === v.id && prev.dir === dir ? null : { vid: v.id, dir }));
                     }}
                   >
                     {DIR_GLYPH[dir]}

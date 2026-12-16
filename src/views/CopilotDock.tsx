@@ -1,6 +1,5 @@
-// 全局右侧 AI 副驾：无论在哪一栏，都能让 AI 直接操作引擎（出图、改时间线、导出）。
-// 也能用 @ 引用当前项目里的分镜词 / 素材 / 产出视频，改文字时先给差异预览，点「应用」才落盘。
-// 后端 /api/copilot/chat 用 NDJSON 流把「工具调用 → 结果 → 说话」逐条推回来。
+// 右侧 AI 副驾：面板只管对话，实际执行交给当前已接入的外部 agent（由服务端转发）。
+// 输入 @ 可以引用左边屏幕里的分镜词 / 素材 / 产出视频；改写文字时先给差异预览，点「应用」才落盘。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, agent as agentApi } from "../api";
 import { linkDetail, linkText } from "../agentLink";
@@ -8,9 +7,7 @@ import { toast, toastError } from "../toast";
 import type { AgentLinkStatus, Project } from "../types";
 import { IconSpark, IconX } from "../icons";
 
-const STORE_KEY = "h3desk:copilot";
-
-type ToolChip = { name: string; state: "run" | "ok" | "err"; output?: string };
+type ToolChip = { callId: string; name: string; state: "run" | "ok" | "err"; detail?: string };
 
 type ProposalChange = { field: string; fieldLabel: string; before: string; after: string };
 
@@ -25,57 +22,35 @@ type Proposal = {
   state?: "pending" | "applied" | "ignored" | "err";
 };
 
-type Bubble = {
+interface Bubble {
   id: string;
   role: "user" | "ai";
   text: string;
   tools?: ToolChip[];
   proposals?: Proposal[];
   failed?: boolean;
-};
+}
 
 /** 输入框里 @ 到的一个对象 */
 type Picked = { key: string; kind: "shot" | "asset" | "video"; id: string; view?: "preview" | "final"; label: string; token: string };
 
 type Candidate = Picked & { sub: string };
 
-const TOOL_LABEL: Record<string, string> = {
-  timeline_list: "读时间线列表",
-  timeline_read: "读时间线",
-  timeline_create: "建时间线",
-  timeline_edit: "改时间线",
-  timeline_export: "导出成片",
-  image_generate: "出图",
-  workflow_list: "列工作流",
-  workflow_run: "跑工作流",
-  engine_status: "看引擎",
-  shot_prompt_edit: "改分镜词",
-  asset_text_edit: "改素材文字"
-};
+const STORE_KEY = "h3desk:copilot:v2";
+const SESSION_KEY = "h3desk:copilot:session";
+const AGENT_KEY = "h3desk:copilot:agent";
+const sessionStoreKey = (key: string) => (key ? `${SESSION_KEY}:${key}` : SESSION_KEY);
 
 const KIND_LABEL: Record<Picked["kind"], string> = { shot: "分镜词", asset: "素材", video: "产出视频" };
 
-const loadBubbles = (): Bubble[] => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((row) => row && typeof row.text === "string")
-      .slice(-40)
-      .map((row, index) => ({
-        id: String(row.id || `old-${index}`),
-        role: row.role === "user" ? "user" : "ai",
-        text: row.text,
-        tools: undefined,
-        proposals: undefined,
-        failed: false
-      }));
-  } catch {
-    return [];
-  }
-};
+const SUGGEST = [
+  "把当前项目的分镜表拆出来",
+  "帮我审核这一集的剧本",
+  "给当前项目补全角色、道具和场景设定",
+  "看看当前项目有哪些资产"
+];
 
-const SUGGEST = ["把最后一段画面裁到 3 秒", "出一条雨夜灯笼的横图", "把这条时间线导出成 MP4"];
+const toolLabel = (name: string) => name.replace(/^mcp__[^_]+__/, "");
 
 const secsText = (frames?: number) => `${(Number(frames || 0) / 24).toFixed(1)}s`;
 
@@ -122,27 +97,65 @@ function buildCandidates(project: Project | null): Candidate[] {
   return out.sort((a, b) => order[a.kind] - order[b.kind]);
 }
 
-export default function CopilotDock({
+function findShotLabel(project: Project | null, shotId: string): string {
+  for (const chapter of project?.chapters || []) {
+    const shot = (chapter.shots || []).find((row) => row.id === shotId);
+    if (shot) return `${chapter.title} / 第${shot.no}镜 ${shot.title}`;
+  }
+  return "";
+}
+
+function loadBubbles(): Bubble[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+export function CopilotDock({
   open,
   onClose,
   project,
-  onApplied
+  onApplied,
+  scope
 }: {
   open: boolean;
   onClose: () => void;
   project: Project | null;
   /** 改动应用成功后让外面重新拉一次项目，左边屏幕立刻是新内容 */
   onApplied?: () => void;
+  /** 当前界面选中的对象：没 @ 任何东西时，它就是这轮的修改目标 */
+  scope?: { kind: "shot" | "asset"; id: string; view?: string } | null;
 }) {
   const [bubbles, setBubbles] = useState<Bubble[]>(loadBubbles);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  // 接入状态：副驾面板顶部常驻显示，不用打开「接入」弹窗也能看到 agent 连没连上
   const [link, setLink] = useState<AgentLinkStatus | null>(null);
+  const [agentKey, setAgentKey] = useState<string>(() => localStorage.getItem(AGENT_KEY) || "");
+  const [sessionId, setSessionId] = useState<string>(() => {
+    const picked = localStorage.getItem(AGENT_KEY) || "";
+    return localStorage.getItem(sessionStoreKey(picked)) || "";
+  });
   const [picked, setPicked] = useState<Picked[]>([]);
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const allClients = link?.clients || [];
+  // 同一个 agent 可能有很多个历史 pid（每次重开 MCP 都会变），下拉里按名字合并成一项
+  const agentOptions = (() => {
+    const pickedAgents = new Map<string, (typeof allClients)[number]>();
+    for (const row of allClients) {
+      const name = row.label || row.name || row.key;
+      const prev = pickedAgents.get(name);
+      const score = (item: typeof row) => (item.online ? 1e15 : 0) + item.lastSeen;
+      if (!prev || score(row) > score(prev)) pickedAgents.set(name, row);
+    }
+    return [...pickedAgents.values()].sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeen - a.lastSeen);
+  })();
+  const selectedAgent =
+    allClients.find((row) => row.key === agentKey) || agentOptions.find((row) => row.online) || agentOptions[0] || null;
 
   const candidates = useMemo(() => {
     const all = buildCandidates(project);
@@ -152,11 +165,15 @@ export default function CopilotDock({
     return all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q));
   }, [mention, project]);
 
+  const pickAgent = useCallback((key: string) => {
+    setAgentKey(key);
+    if (key) localStorage.setItem(AGENT_KEY, key);
+    else localStorage.removeItem(AGENT_KEY);
+    setSessionId(localStorage.getItem(sessionStoreKey(key)) || "");
+  }, []);
+
   useEffect(() => {
-    const keep = bubbles
-      .filter((row) => row.role === "user" || row.text)
-      .slice(-40)
-      .map((row) => ({ id: row.id, role: row.role, text: row.text }));
+    const keep = bubbles.filter((row) => row.role === "user" || row.text || row.tools?.length || row.proposals?.length).slice(-40);
     localStorage.setItem(STORE_KEY, JSON.stringify(keep));
   }, [bubbles]);
 
@@ -177,6 +194,26 @@ export default function CopilotDock({
       window.clearInterval(timer);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!link) return;
+    const clients = link.clients || [];
+    if (!clients.length) return;
+    const current = clients.find((row) => row.key === agentKey);
+    if (current && !current.online) {
+      const same = clients.find(
+        (row) => row.online && (row.label || row.name) === (current.label || current.name)
+      );
+      if (same) {
+        pickAgent(same.key);
+        return;
+      }
+    }
+    if (!current) {
+      const next = clients.find((row) => row.online) || clients[0];
+      if (next) pickAgent(next.key);
+    }
+  }, [link, agentKey, pickAgent]);
 
   useEffect(() => {
     if (!open) return;
@@ -213,14 +250,21 @@ export default function CopilotDock({
     const next = input.slice(0, start) + token + input.slice(caret);
     setInput(next);
     setMention(null);
-    setPicked((prev) => (prev.some((p) => p.key === cand.key) ? prev : [...prev, {
-      key: cand.key,
-      kind: cand.kind,
-      id: cand.id,
-      view: cand.view,
-      label: cand.label,
-      token: cand.token
-    }]));
+    setPicked((prev) =>
+      prev.some((p) => p.key === cand.key)
+        ? prev
+        : [
+            ...prev,
+            {
+              key: cand.key,
+              kind: cand.kind,
+              id: cand.id,
+              view: cand.view,
+              label: cand.label,
+              token: cand.token
+            }
+          ]
+    );
     requestAnimationFrame(() => {
       const el = inputRef.current;
       el?.focus();
@@ -236,27 +280,22 @@ export default function CopilotDock({
       setInput("");
       setMention(null);
       const refs = picked.map((p) => ({ kind: p.kind, id: p.id, view: p.view }));
+      const scopeBody = scope || undefined;
       setPicked([]);
-      const history = [...bubbles, { id: `u-${Date.now()}`, role: "user" as const, text }];
       const aiId = `a-${Date.now()}`;
-      setBubbles([...history, { id: aiId, role: "ai", text: "", tools: [] }]);
+      setBubbles((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text }, { id: aiId, role: "ai", text: "", tools: [] }]);
       setBusy(true);
 
-      const payload = history
-        .filter((row) => row.role === "user" || row.text)
-        .slice(-20)
-        .map((row) => ({ role: row.role === "user" ? "user" : "assistant", content: row.text }));
-
-      const addTool = (name: string, state: ToolChip["state"], output?: string) => {
+      const addTool = (callId: string, name: string, state: ToolChip["state"], detail?: string) => {
         patch(aiId, (row) => {
           const tools = [...(row.tools || [])];
-          if (state === "run") tools.push({ name, state, output });
-          else {
-            const last = [...tools].reverse().find((tool) => tool.name === name && tool.state === "run");
-            if (last) {
-              last.state = state;
-              last.output = output;
-            } else tools.push({ name, state, output });
+          const hit = tools.find((tool) => tool.callId === callId);
+          if (hit) {
+            hit.name = name || hit.name;
+            hit.state = state;
+            if (detail !== undefined) hit.detail = detail;
+          } else {
+            tools.push({ callId, name, state, detail });
           }
           return { ...row, tools };
         });
@@ -266,11 +305,25 @@ export default function CopilotDock({
         const res = await fetch("/api/copilot/chat", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ messages: payload, projectId: project?.id || "", refs })
+          body: JSON.stringify({
+            message: text,
+            sessionId,
+            projectId: project?.id || "",
+            projectTitle: project?.title || "",
+            agentKey: selectedAgent?.key || "",
+            refs,
+            scope: scopeBody
+          })
         });
         if (!res.ok || !res.body) {
-          const detail = await res.text();
-          throw new Error(detail.slice(0, 200) || `HTTP ${res.status}`);
+          let detail = "";
+          try {
+            const data = await res.json();
+            detail = String(data?.error || "");
+          } catch {
+            detail = "";
+          }
+          throw new Error(detail || `HTTP ${res.status}`);
         }
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -285,25 +338,42 @@ export default function CopilotDock({
             buffer = buffer.slice(cut + 1);
             cut = buffer.indexOf("\n");
             if (!line) continue;
-            let event: Record<string, unknown>;
+            let event: Record<string, any>;
             try {
               event = JSON.parse(line);
             } catch {
               continue;
             }
-            if (event.type === "tool") {
-              addTool(String(event.name || ""), "run");
-            } else if (event.type === "tool_done") {
-              addTool(String(event.name || ""), event.ok ? "ok" : "err", String(event.output || ""));
+            if (event.type === "session" && event.sessionId) {
+              const next = String(event.sessionId);
+              setSessionId(next);
+              localStorage.setItem(sessionStoreKey(selectedAgent?.key || ""), next);
+            } else if (event.type === "tool_call") {
+              addTool(String(event.callId || `c-${Date.now()}`), String(event.tool || "工具"), "run");
+            } else if (event.type === "tool_result") {
+              addTool(
+                String(event.callId || ""),
+                "",
+                event.status === "completed" ? "ok" : "err",
+                typeof event.result === "string" ? event.result.slice(0, 2000) : ""
+              );
             } else if (event.type === "proposal") {
               const proposal = event.proposal as Proposal | undefined;
               if (proposal?.changes?.length) {
                 patch(aiId, (row) => ({ ...row, proposals: [...(row.proposals || []), { ...proposal, state: "pending" }] }));
               }
             } else if (event.type === "text") {
-              patch(aiId, (row) => ({ ...row, text: `${row.text}${row.text ? "\n" : ""}${String(event.text || "")}` }));
+              const piece = String(event.text || "");
+              if (piece) patch(aiId, (row) => ({ ...row, text: row.text ? `${row.text}\n${piece}` : piece }));
+            } else if (event.type === "final") {
+              const piece = String(event.text || "");
+              if (piece) patch(aiId, (row) => ({ ...row, text: row.text || piece }));
             } else if (event.type === "error") {
-              patch(aiId, (row) => ({ ...row, text: `${row.text ? `${row.text}\n` : ""}出错：${String(event.message || "")}`, failed: true }));
+              patch(aiId, (row) => ({
+                ...row,
+                text: `${row.text ? `${row.text}\n` : ""}出错：${String(event.message || "")}`,
+                failed: true
+              }));
             }
           }
         }
@@ -314,10 +384,11 @@ export default function CopilotDock({
           failed: true
         }));
       } finally {
+        onApplied?.();
         setBusy(false);
       }
     },
-    [bubbles, busy, input, patch, picked, project?.id]
+    [busy, input, onApplied, patch, picked, project?.id, project?.title, scope, selectedAgent, sessionId]
   );
 
   const setProposalState = (bubbleId: string, proposalId: string, state: Proposal["state"]) =>
@@ -344,6 +415,9 @@ export default function CopilotDock({
   const clear = () => {
     setBubbles([]);
     localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem(SESSION_KEY);
+    if (agentKey) localStorage.removeItem(sessionStoreKey(agentKey));
+    setSessionId("");
   };
 
   const pickerOpen = Boolean(mention) && candidates.length > 0;
@@ -355,6 +429,30 @@ export default function CopilotDock({
           <i className="engine-dot" />
           {linkText(link)}
         </span>
+        <select
+          className="dock-agent-select"
+          aria-label="选择要对话的 agent"
+          title="选择要与哪个已接入的 agent 对话"
+          value={selectedAgent?.key || ""}
+          onChange={(event) => pickAgent(event.target.value)}
+        >
+          {agentOptions.length ? (
+            agentOptions.map((row) => (
+              <option key={row.key} value={row.key}>
+                {row.label}
+                {row.online
+                  ? row.pid
+                    ? ` · pid ${row.pid}`
+                    : " · 在线"
+                  : /豆包|doubao/i.test(row.name || "")
+                    ? " · 桌面端"
+                    : "（离线）"}
+              </option>
+            ))
+          ) : (
+            <option value="">本机 DSH（自动启动）</option>
+          )}
+        </select>
       </div>
 
       <div className="dock-head">
@@ -372,8 +470,11 @@ export default function CopilotDock({
       <div className="dock-list" ref={listRef}>
         {bubbles.length === 0 && (
           <div className="dock-empty">
-            <p>在这里说话，我直接动手：出图、裁片、改分镜词、改素材描述、导出成片。</p>
-            <p className="dock-hint">输入 @ 可以引用左边屏幕里的分镜词、素材、产出的视频；改文字会先给你看差异，点「应用」才真正改。</p>
+            <p>在这里说话，交给当前接入的 AI 副驾直接动手：读剧本、拆分镜、改提示词、补资产、导出时间线。</p>
+            <p className="dock-hint">
+              输入 @ 可以引用左边屏幕里的分镜词、素材、产出视频；当前选中的分镜也会自动作为修改目标，改文字会先给你看差异，点「应用」才真正改。当前项目：
+              {project ? project.title : "未选择"}。
+            </p>
             <div className="dock-suggest">
               {SUGGEST.map((line) => (
                 <button key={line} className="dock-chip" onClick={() => void send(line)}>
@@ -387,14 +488,10 @@ export default function CopilotDock({
           <div key={row.id} className={`dock-msg ${row.role}${row.failed ? " err" : ""}`}>
             {row.tools && row.tools.length > 0 && (
               <div className="dock-tools">
-                {row.tools.map((tool, index) => (
-                  <span
-                    key={`${tool.name}-${index}`}
-                    className={`dock-tool ${tool.state}`}
-                    title={tool.output || ""}
-                  >
+                {row.tools.map((tool) => (
+                  <span key={tool.callId} className={`dock-tool ${tool.state}`} title={tool.detail || ""}>
                     <i />
-                    {TOOL_LABEL[tool.name] || tool.name}
+                    {toolLabel(tool.name)}
                   </span>
                 ))}
               </div>
@@ -403,7 +500,9 @@ export default function CopilotDock({
               <div key={proposal.id} className={`dock-proposal ${proposal.state || "pending"}`}>
                 <div className="dock-proposal-head">
                   <span className="dock-proposal-tag">改动预览</span>
-                  <span className="dock-proposal-label" title={proposal.label}>{proposal.label}</span>
+                  <span className="dock-proposal-label" title={proposal.label}>
+                    {proposal.label}
+                  </span>
                 </div>
                 {proposal.changes.map((change) => (
                   <div key={change.field} className="dock-proposal-change">
@@ -430,7 +529,7 @@ export default function CopilotDock({
                 {proposal.state === "err" && <div className="dock-proposal-note err">写入失败，看下面的错误</div>}
               </div>
             ))}
-            {row.text ? <p>{row.text}</p> : row.role === "ai" && busy ? <p className="dock-thinking">在想…</p> : null}
+            {row.text ? <p>{row.text}</p> : row.role === "ai" && busy ? <p className="dock-thinking">思考中…</p> : null}
           </div>
         ))}
       </div>
@@ -456,8 +555,14 @@ export default function CopilotDock({
           </div>
         )}
 
-        {picked.length > 0 && (
+        {(picked.length > 0 || scope?.kind === "shot") && (
           <div className="dock-refs">
+            {scope?.kind === "shot" && picked.length === 0 && (
+              <span className="dock-ref shot" title="当前选中的镜头会自动作为这轮的修改目标">
+                <b>当前镜头</b>
+                {findShotLabel(project, scope.id) || scope.id}
+              </span>
+            )}
             {picked.map((ref) => (
               <span key={ref.key} className={`dock-ref ${ref.kind}`} title={ref.label}>
                 <b>{KIND_LABEL[ref.kind]}</b>
@@ -478,36 +583,40 @@ export default function CopilotDock({
           ref={inputRef}
           rows={2}
           value={input}
-          placeholder="让 AI 干活。输入 @ 引用分镜词 / 素材 / 产出视频"
-          onChange={(event) => onInputChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
-          onKeyDown={(event) => {
+          placeholder={
+            selectedAgent
+              ? `对 ${selectedAgent.label} 说点什么…（输入 @ 引用分镜词 / 素材 / 产出视频）`
+              : "直接说要做什么（输入 @ 引用分镜词 / 素材 / 产出视频）"
+          }
+          onChange={(e) => onInputChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+          onKeyDown={(e) => {
             if (pickerOpen) {
               const total = candidates.length;
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const dir = event.key === "ArrowDown" ? 1 : -1;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                const dir = e.key === "ArrowDown" ? 1 : -1;
                 setMention((m) => (m ? { ...m, index: (m.index + dir + total) % total } : m));
                 return;
               }
-              if (event.key === "Enter" || event.key === "Tab") {
-                event.preventDefault();
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
                 insertPick(candidates[Math.min(mention?.index || 0, total - 1)]);
                 return;
               }
-              if (event.key === "Escape") {
-                event.preventDefault();
+              if (e.key === "Escape") {
+                e.preventDefault();
                 setMention(null);
                 return;
               }
             }
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
               void send();
             }
           }}
         />
         <button className="btn primary sm" disabled={busy || !input.trim()} onClick={() => void send()}>
-          {busy ? "干活中" : "发送"}
+          {busy ? "执行中…" : "发送"}
         </button>
       </div>
     </aside>

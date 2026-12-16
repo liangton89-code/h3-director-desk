@@ -64,9 +64,79 @@ export function compactPictureNumbers(text, mapping) {
  * 把提示词里点名的图，按图号顺序换成资产图片。
  * 资产库里没有的图（或没有图片的）跳过——它们本来也进不了模型。
  */
-export async function picturePlan(project, promptText, limit = 9) {
+/**
+ * 清单缺失时的兜底：正文里点名的资产（人物/场景/道具）直接当参考图。
+ * 名字长的先匹配并就地吃掉，避免「侯伯 / 侯刚」这类互相包含的名字重复命中。
+ */
+function guessPictureItems(project, promptText, limit = 5) {
+  let text = String(promptText || "");
+  if (!text) return [];
+  const assets = [...(project.assets || [])]
+    .filter((asset) => String(asset.name || "").trim().length >= 2)
+    .sort((a, b) => String(b.name).length - String(a.name).length);
+  const items = [];
+  for (const asset of assets) {
+    const name = String(asset.name).trim();
+    if (/^(image|img|figure|picture|photo)$/i.test(name)) continue;
+    if (!text.includes(name)) continue;
+    items.push({ no: items.length + 1, file: name });
+    text = text.split(name).join("　");
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+export async function picturePlan(project, promptText, limit = 9, refPlan = null, delta = 0) {
+  // 出词时钉下来的清单优先：那是模型写词时看到的那一套编号，不再靠名字猜
+  if (Array.isArray(refPlan) && refPlan.length) {
+    const pinned = await planFromRefList(project, promptText, refPlan, limit, delta);
+    if (pinned.images.length) return pinned;
+  }
   const items = parsePictureList(promptText);
-  if (!items.length) return { images: [], mapping: new Map(), text: promptText };
+  if (!items.length) {
+    const guessed = guessPictureItems(project, promptText);
+    if (!guessed.length) return { images: [], mapping: new Map(), text: promptText };
+    return picturePlanByItems(project, guessed, promptText, limit);
+  }
+  return picturePlanByItems(project, items, promptText, limit);
+}
+
+/**
+ * 按 shot.refPlan（出词时钉死的参考清单）取图。refPlan 的 no 是当时承诺的槽位号；
+ * delta = 首帧槽位的实际变化（出词时有尾帧、出片时没有，或反过来），整体平移。
+ */
+export async function planFromRefList(project, promptText, refPlan, limit = 9, delta = 0) {
+  const byId = new Map((project.assets || []).map((asset) => [asset.id, asset]));
+  const slotOf = new Map();
+  const picked = [];
+  const mapping = new Map();
+  for (const item of [...refPlan].sort((a, b) => Number(a.no) - Number(b.no))) {
+    const asset = byId.get(item.assetId);
+    if (!asset) continue;
+    let slot = slotOf.get(asset.id);
+    if (!slot) {
+      const next = picked.length + 1 + delta;
+      if (next < 1) continue;
+      const variant = asset.variants?.find((v) => v.id === asset.cover) || asset.variants?.find((v) => v.file) || null;
+      if (!variant?.file) continue;
+      const abs = store.assetPath(project.id, asset.id, variant.file);
+      if (!fs.existsSync(abs)) continue;
+      slot = next;
+      slotOf.set(asset.id, slot);
+      picked.push({
+        no: Number(item.no),
+        slot,
+        name: `${String(slot).padStart(2, "0")}_${asset.name}.png`.replace(/[\\/:*?"<>|\s]/g, "_"),
+        buffer: await fsp.readFile(abs)
+      });
+      if (picked.length >= limit) break;
+    }
+    mapping.set(Number(item.no), slot);
+  }
+  return { images: picked, mapping, text: compactPictureNumbers(promptText, mapping) };
+}
+
+async function picturePlanByItems(project, items, promptText, limit) {
   const assets = [...(project.assets || [])].sort((a, b) => String(b.name).length - String(a.name).length);
   const taken = new Set();
   const picked = [];

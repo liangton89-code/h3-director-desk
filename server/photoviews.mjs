@@ -1,20 +1,15 @@
 // 从一张照片出四视图（脸部特写 / 正面 / 侧面 / 背面）。
 // 逻辑与提示词搬自 FreeVideo 的 cast_generate.js photoPlan：
 //   脸部特写只用原照片 → 正面用「原照片 + 脸部特写」→ 侧面/背面用「原照片 + 脸部特写 + 正面」。
-// 出图走本机 ComfyUI 的 Qwen-Image 2.1 图生图（TextEncodeQwenImage21，最多 16 张参考图），
-// 不经过任何外部软件的接口。
+// 出图走 tela 的 H3 Image（/v1/images/generations，refs 按顺序对应 <Picture 1..N>）。
 import fs from "node:fs/promises";
 import path from "node:path";
-import crypto from "node:crypto";
-import * as comfy from "./comfy.mjs";
+import * as tela from "./tela.mjs";
 import { newId } from "./store.mjs";
 import { OUT_DIR } from "./gen.mjs";
 
-const UNET = "qwen\\qwen_image_2.1_int8_convrot.safetensors";
-const CLIP = "qwen3vl_8b_int8_convrot.safetensors";
-const VAE = "qwen_image_2.1_vae_bf16.safetensors";
-const STEPS = 25;
-const REF_RESOLUTION = 1024;
+// steps=0 交给 tela 用默认步数（H3 Image 是蒸馏权重，手写 25 步反而慢且发糊）
+const STEPS = 0;
 
 /** 屏幕顺序：特写 → 正面 → 侧面 → 背面 */
 export const VIEWS = ["face", "front", "side", "back"];
@@ -65,55 +60,6 @@ export function plan(view) {
   return { view, refs: ["photo", "face", "front"], prompt: fill(PROMPTS[view], { who: WHO_AND_FRONT }) };
 }
 
-/** 拼 ComfyUI API 图：只挂这一张图用得上的参考图节点。 */
-function graph({ refNames, prompt, width, height, seed, steps }) {
-  const api = {
-    "1": { class_type: "UNETLoader", inputs: { unet_name: UNET, weight_dtype: "default" } },
-    "2": { class_type: "CLIPLoader", inputs: { clip_name: CLIP, type: "qwen_image", device: "default" } },
-    "3": { class_type: "VAELoader", inputs: { vae_name: VAE } }
-  };
-  const encode = {
-    clip: ["2", 0],
-    prompt,
-    negative_prompt: "",
-    resolution: REF_RESOLUTION,
-    vae: ["3", 0]
-  };
-  refNames.forEach((name, index) => {
-    const id = `10${index + 1}`;
-    api[id] = { class_type: "LoadImage", inputs: { image: name } };
-    encode[`images.image_${index + 1}`] = [id, 0];
-  });
-  api["20"] = { class_type: "TextEncodeQwenImage21", inputs: encode };
-  api["21"] = { class_type: "EmptyLatentImage", inputs: { width, height, batch_size: 1 } };
-  api["22"] = {
-    class_type: "KSampler",
-    inputs: {
-      model: ["1", 0],
-      seed,
-      steps,
-      cfg: 1,
-      sampler_name: "euler",
-      scheduler: "simple",
-      positive: ["20", 0],
-      negative: ["20", 1],
-      latent_image: ["21", 0],
-      denoise: 1
-    }
-  };
-  api["23"] = { class_type: "VAEDecode", inputs: { samples: ["22", 0], vae: ["3", 0] } };
-  api["24"] = { class_type: "SaveImage", inputs: { images: ["23", 0], filename_prefix: "h3desk/photoview" } };
-  return api;
-}
-
-const DONE = new Set(["success", "error"]);
-
-async function uploadOne(buffer, name) {
-  const hash = crypto.createHash("sha1").update(buffer).digest("hex").slice(0, 12);
-  const ext = (String(name || "").match(/\.[a-z0-9]+$/i) || [".png"])[0].toLowerCase();
-  return comfy.uploadImage(buffer, `pv_${hash}${ext}`, "参考图");
-}
-
 /**
  * 出一张视图。
  * files: { photo, face?, front? } —— 都是 { buffer, name }
@@ -121,41 +67,27 @@ async function uploadOne(buffer, name) {
  */
 export async function run({ view, files, seed, steps = STEPS }) {
   const job = plan(view);
-  const refNames = [];
+  const refs = [];
   for (const role of job.refs) {
     const item = files?.[role];
     if (!item?.buffer) throw new Error(`出「${VIEW_TITLES[view]}」还缺参考图：${role}`);
-    refNames.push(await uploadOne(item.buffer, item.name));
+    refs.push(await tela.stageInput(item.buffer, `${role}.png`));
   }
   const [width, height] = SIZES[view];
-  const api = graph({
-    refNames,
+  await fs.mkdir(OUT_DIR, { recursive: true });
+  const file = `pv_${newId("v")}.png`;
+  const abs = path.join(OUT_DIR, file);
+
+  const started = Date.now();
+  await tela.image({
     prompt: job.prompt,
     width,
     height,
     seed: Number.isFinite(seed) ? Math.abs(Math.floor(seed)) & 0x7fffffff : Math.floor(Math.random() * 1e9),
-    steps: Number(steps) || STEPS
+    steps: Number(steps) || 0,
+    refs,
+    out: abs
   });
-
-  const started = Date.now();
-  const promptId = await comfy.submitPrompt(api);
-  let entry = null;
-  for (;;) {
-    if (Date.now() - started > 10 * 60 * 1000) throw new Error(`出「${VIEW_TITLES[view]}」超过 10 分钟还没结束`);
-    const history = await comfy.history(promptId);
-    entry = history?.[promptId];
-    if (entry && DONE.has(String(entry.status?.status_str || ""))) break;
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-  }
-  if (String(entry.status?.status_str) === "error") {
-    const message = entry.status?.messages?.find((item) => item?.[0] === "execution_error")?.[1];
-    throw new Error(`ComfyUI 报错：${message?.exception_message || "未知错误"}`);
-  }
-
-  await fs.mkdir(OUT_DIR, { recursive: true });
-  const file = `pv_${newId("v")}.png`;
-  const abs = path.join(OUT_DIR, file);
-  await comfy.downloadOutput(entry.outputs, abs);
   return {
     view,
     file,
@@ -164,6 +96,7 @@ export async function run({ view, files, seed, steps = STEPS }) {
     width,
     height,
     prompt: job.prompt,
+    source: "tela",
     seconds: Math.round((Date.now() - started) / 100) / 10
   };
 }

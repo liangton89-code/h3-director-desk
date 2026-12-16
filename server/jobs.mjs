@@ -2,13 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import fsp from "node:fs/promises";
-import * as comfy from "./comfy.mjs";
 import * as tela from "./tela.mjs";
-import * as engine from "./engine.mjs";
-import { applyParams, keepRefSlots, loadWorkflow, refImageNodes, seedInputs } from "./workflows.mjs";
-import { buildShotWorkflow } from "./sequence.mjs";
+import { loadWorkflow } from "./workflows.mjs";
 import { assetPath, DATA_DIR, findShot, loadProject, mediaAbsPath, newId, projectDir, saveProject, shotDir, toMediaUrl } from "./store.mjs";
 import { extractTail, probeSize } from "./ffmpeg.mjs";
+import { audioRefEntries, audioRefNames, rewriteAudioTags } from "./audioRefs.mjs";
 
 const jobs = new Map();
 const queue = [];
@@ -53,7 +51,7 @@ function serializableJob(job) {
     assetId: job.assetId || "",
     label: job.label || "",
     workflowKey: job.workflowKey,
-    engine: job.engine || "comfy",
+    engine: job.engine || "tela",
     params: job.params || null,
     seed: job.seed === undefined ? null : job.seed,
     soundLabel: job.soundLabel || "",
@@ -236,7 +234,7 @@ export function snapshot(job) {
     assetId: job.assetId || "",
     chapterTitle: job.chapterTitle,
     workflowKey: job.workflowKey,
-    engine: job.engine || "comfy",
+    engine: job.engine || "tela",
     queuedAt: job.queuedAt,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
@@ -267,7 +265,7 @@ export function queueState() {
   };
 }
 
-/** 取消还没开跑的排队任务（运行中的请去 ComfyUI 里中断） */
+/** 取消还没开跑的排队任务（运行中的直接把 tela 的渲染进程抑掉） */
 export function cancelJob(id) {
   const job = jobs.get(String(id || ""));
   if (!job) throw Object.assign(new Error("任务不存在"), { status: 404 });
@@ -286,16 +284,14 @@ export function cancelJob(id) {
       void tela.killDaemon().catch(() => {});
       return snapshot(job);
     }
-    // ComfyUI 这一侧没有单任务取消：队列是单并发的，中断就是中断「正在跑的这条」
     job.cancelRequested = true;
     job.status = "canceled";
-    job.error = "已取消（已请求中断 ComfyUI 当前任务）";
+    job.error = "已取消";
     job.finishedAt = new Date().toISOString();
     job.firstFrame = null;
     job.refImages = [];
     persist();
     broadcast(job);
-    void comfy.interrupt().catch(() => {});
     return snapshot(job);
   }
   if (job.status !== "queued") {
@@ -314,9 +310,7 @@ export function cancelJob(id) {
 }
 
 export async function enqueue(input) {
-  if (queue.length >= 8) {
-    throw Object.assign(new Error("队列已满（8 条待跑），等一会再排"), { status: 429 });
-  }
+  // 不设队列上限：整片一次全排（几百条也只是排队，真正开跑永远只有一条）
   const job = {
     id: newId("job"),
     kind: input.kind,
@@ -331,8 +325,8 @@ export async function enqueue(input) {
     assetId: input.asset?.id || "",
     label: input.label || input.shot?.title || input.asset?.name || input.kind,
     workflowKey: input.workflowKey,
-    // 出片引擎：comfy（默认，走 ComfyUI 图工作流）/ tela（H3 视频的第二条链路）
-    engine: input.engine === "tela" ? "tela" : "comfy",
+    // 全工作台只有一个引擎：tela
+    engine: pickEngine(input.workflowKey, input.engine),
     params: input.params,
     firstFrame: input.firstFrameBuffer ? { buffer: input.firstFrameBuffer, name: input.firstFrameName } : null,
     // 序列型工作流（buildSequencePrompt）只认 guideFrame；入队方一律传 firstFrameBuffer，
@@ -382,99 +376,21 @@ async function pump() {
   }
 }
 
-function isSequenceWorkflow(api) {
-  return Object.values(api || {}).some((node) => node?.class_type === "AICG3D_H3SequenceSegment");
-}
+/** tela 能接的工作流（H3 视频的预览 / 生产链） */
+export const TELA_WORKFLOWS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow"]);
 
-function isUpscaleWorkflow(api) {
-  return Object.values(api || {}).some((node) => node?.class_type === "RelayVSRConditioning");
-}
-
-/** 超分/修复工作流：只要把源视频、细节保留度、输出前缀三处填上。 */
-function buildUpscalePrompt(api, params) {
-  const out = JSON.parse(JSON.stringify(api));
-  for (const node of Object.values(out)) {
-    if (node.class_type === "LoadVideo") node.inputs.file = String(params.videoFile || "");
-    if (node.class_type === "VSRDecode" && params.detail !== undefined) node.inputs.detail = Number(params.detail);
-    if (node.class_type === "SaveVideo" && params.prefix) node.inputs.filename_prefix = String(params.prefix);
+/** 工作台只有 tela 一个引擎，定下任务走哪条链；非 H3 工作流直接拒。 */
+export function pickEngine(workflowKey, requested) {
+  if (requested && requested !== "tela") {
+    throw Object.assign(new Error(`工作台只跑 tela，不支持「${requested}」引擎`), { status: 400 });
   }
-  return { api: out };
-}
-
-/**
- * voice_state 里的 reference 必须是 ComfyUI input 目录里的文件。
- * 正常上传流程会写成 h3desk_voice_* 并且已经传进 input；但脚本生成的工程可能直接写裸文件名，
- * 此时 ComfyUI 只会报「Prompt outputs failed validation」，看不出是哪段音频没了。
- * 这里在提交前先把每个参考音落到 input：本地有源文件就重传（覆盖），找不到就明确报错不生产。
- */
-async function prepareVoiceRefs(job, params) {
-  const state = params.voiceState;
-  if (!state?.roles?.length) return;
-  const project = await loadProject(job.projectId);
-  const assets = (project.assets || []).filter((a) => a.type === "character");
-  for (const role of state.roles) {
-    const ref = String(role.reference || "").trim();
-    if (!ref) continue;
-    const asset =
-      assets.find((a) => a.name === role.name) ||
-      assets.find((a) => a.name && role.name && (a.name.includes(role.name) || role.name.includes(a.name))) ||
-      assets.find((a) => a.voice?.referenceFile === ref);
-
-    // 源文件位置：优先按资产里登记的那段样音，其次按 reference 本身的文件名猜
-    const sound = (asset?.sounds || []).find((s) => s.id === asset?.voice?.referenceSoundId && s.file);
-    const candidates = [];
-    if (asset && sound?.file) candidates.push(assetPath(project.id, asset.id, sound.file));
-    if (asset) candidates.push(assetPath(project.id, asset.id, ref));
-    const abs = candidates.find((item) => item && fs.existsSync(item));
-
-    if (!abs) {
-      if (await comfy.hasInputFile(ref)) continue; // input 里已经有这份音频，直接用
-      throw new Error(
-        `角色「${role.name || role.id}」的参考音 ${ref} 在本机找不到，这条不生产。` +
-          `请到造型室重新上传参考音，或取消参考音只用文字描述。`
-      );
-    }
-    const buffer = await fsp.readFile(abs);
-    const ext = (abs.match(/\.[a-z0-9]+$/i) || [".wav"])[0].toLowerCase();
-    role.reference = await comfy.uploadImage(
-      buffer,
-      `h3desk_voice_${project.id}_${asset?.id || role.id}_${role.seat}${ext}`,
-      "参考音"
+  if (!TELA_WORKFLOWS.has(String(workflowKey || ""))) {
+    throw Object.assign(
+      new Error(`「${workflowKey || "未指定"}」不是 tela 能跑的 H3 视频工作流`),
+      { status: 400 }
     );
   }
-}
-
-/** 序列型工作流（界面版序列节点插件）：整段参数由 buildShotWorkflow 重新拼，不走 applyParams。 */
-async function buildSequencePrompt(job, api, params) {
-  await prepareVoiceRefs(job, params);
-  const images = [];
-  for (const item of job.refImages || []) {
-    if (!item?.buffer) continue;
-    const uploaded = await comfy.uploadImage(item.buffer, item.name || "ref.png", "参考图");
-    images.push({ filename: uploaded });
-  }
-  job.refUsed = images.length;
-  let guideImage = "";
-  if (job.guideFrame?.buffer) {
-    guideImage = await comfy.uploadImage(job.guideFrame.buffer, job.guideFrame.name || "guide.png", "首帧参考");
-    job.guideUsed = guideImage;
-  }
-  const built = buildShotWorkflow(api, {
-    prompt: String(params.prompt || ""),
-    seconds: Number(params.seconds) || 5,
-    aspect: params.aspect,
-    resolution: params.resolution,
-    steps: params.steps,
-    seed: Number.isInteger(params.seed) ? params.seed : job.seed,
-    // 即使一张参考图都没有也要写：模板自带的 media_state 指向模板作者那边的图，
-    // 本机没有这些文件，ComfyUI 会直接校验失败（Media Loader cannot find input file）
-    mediaState: { images, audios: [], videos: [] },
-    voiceState: params.voiceState,
-    guideImage,
-    prefix: params.prefix
-  });
-  for (const warning of built.warnings || []) console.warn(`[${job.id}] ${warning}`);
-  return { api: built.api };
+  return "tela";
 }
 
 async function run(job) {
@@ -482,176 +398,15 @@ async function run(job) {
   job.startedAt = new Date().toISOString();
   broadcast(job);
 
+  if (job.engine === "tela" && job.kind === "upscale") return runTelaUpscale(job);
   if (job.engine === "tela") return runTela(job);
 
-  const { api, map } = await loadWorkflow(job.workflowKey);
-  const params = { ...job.params };
-
-  if (job.firstFrame?.buffer) {
-    params.image = await comfy.uploadImage(job.firstFrame.buffer, job.firstFrame.name || "first-frame.png");
-  }
-
-  // 参考图（ref2va）：按槽位顺序上传，逐槽塞进对应的 LoadImage 节点；用不到的槽删掉
-  if (job.refImages?.length) {
-    const slots = refImageNodes(api);
-    keepRefSlots(api, Math.min(job.refImages.length, slots.length));
-    const extra = { ...(params.extra || {}) };
-    for (let i = 0; i < job.refImages.length && i < slots.length; i++) {
-      const item = job.refImages[i];
-      if (!item?.buffer) continue;
-      const uploaded = await comfy.uploadImage(item.buffer, item.name || `ref-${i}.png`, "参考图");
-      extra[slots[i]] = { ...(extra[slots[i]] || {}), image: uploaded };
-    }
-    params.extra = extra;
-    job.refSlots = slots.length;
-    job.refUsed = Math.min(job.refImages.length, slots.length);
-  }
-
-  // 种子：调用方指定了（比如造型室按角色固定）就用指定的，否则每次随机换一张脸
-  const seeds = seedInputs(api);
-  if (seeds.length) {
-    const fixed = Number.isInteger(params.seed) ? params.seed : job.seed;
-    const base = Number.isInteger(fixed) && fixed >= 0 ? fixed : Math.floor(Math.random() * 2 ** 31);
-    const extra = { ...(params.extra || {}) };
-    seeds.forEach((hit, index) => {
-      extra[hit.node] = { ...(extra[hit.node] || {}), [hit.field]: base + index };
-    });
-    params.extra = extra;
-    job.seedUsed = base;
-  }
-
-  const built = isSequenceWorkflow(api)
-    ? await buildSequencePrompt(job, api, params)
-    : isUpscaleWorkflow(api)
-      ? buildUpscalePrompt(api, params)
-      : applyParams(api, map, params);
-  const promptApi = built.api;
-  const promptId = await comfy.submitPrompt(promptApi);
-  job.promptId = promptId;
-  broadcast(job);
-
-  const started = Date.now();
-  let entry = null;
-  // 掉队检测：引擎重启过 / 队列被清掉时，这条 prompt 在 ComfyUI 那边已经不存在了，
-  // 老代码会一直等到 30 分钟超时，界面就卡在「运行中」。连续怀疑 40 次（约 60 秒）就判死。
-  let missing = 0;
-  while (Date.now() - started < 30 * 60 * 1000) {
-    await sleep(1500);
-    const hist = await comfy.history(promptId).catch(() => null);
-    const record = hist?.[promptId];
-    if (!record) {
-      const ids = await comfy.queueIds().catch(() => null);
-      if (ids && !ids.has(promptId)) {
-        if (++missing >= 40) {
-          throw new Error(
-            "这条任务在 ComfyUI 那边已经不见了（引擎大概重启过，或者队列被清空），请重新提交。"
-          );
-        }
-      } else if (ids) {
-        missing = 0;
-      }
-      continue;
-    }
-    missing = 0;
-    if (record.status?.status_str === "error") {
-      const messages = (record.status?.messages || []).map((m) => JSON.stringify(m)).join(" ");
-      throw new Error(`ComfyUI 执行报错：${messages.slice(0, 500)}`);
-    }
-    if (record.outputs && Object.keys(record.outputs).length) {
-      entry = record;
-      break;
-    }
-  }
-  if (!entry) throw new Error("等待超时（30 分钟没出结果）");
-
-  const project = await loadProject(job.projectId);
-
-  // 试音 → 存成该资产下的声音素材（mp3/flac 由 SaveAudio 决定扩展名）
-  if (job.kind === "sound" && job.assetId) {
-    const asset = (project.assets || []).find((a) => a.id === job.assetId);
-    if (!asset) throw new Error("资产已被删除，结果丢弃");
-    const soundId = newId("snd");
-    let absPath = "";
-    const info = await comfy.downloadOutput(
-      entry.outputs,
-      (picked) => {
-        const ext = (String(picked.filename).match(/\.[a-z0-9]+$/i) || [".mp3"])[0].toLowerCase();
-        absPath = assetPath(project.id, asset.id, `${soundId}${ext}`);
-        return absPath;
-      },
-      { prefer: "audio" }
-    );
-    asset.sounds = asset.sounds || [];
-    asset.sounds.push({
-      id: soundId,
-      label: job.soundLabel || "试音",
-      text: job.soundText || "",
-      source: "comfy",
-      file: path.basename(absPath),
-      url: toMediaUrl(project.id, absPath),
-      voice: job.voiceUsed || {},
-      seed: job.soundSeed || 0,
-      workflowKey: job.workflowKey,
-      bytes: info.bytes,
-      createdAt: new Date().toISOString()
-    });
-    await saveProject(project);
-    job.url = toMediaUrl(project.id, absPath);
-    job.file = info.file;
-    broadcast(job);
-    return;
-  }
-
-  // 造型室出图 → 存成该资产下的新变体
-  if (job.assetId) {
-    const asset = (project.assets || []).find((a) => a.id === job.assetId);
-    if (!asset) throw new Error("资产已被删除，结果丢弃");
-    const probeDir = shotDir(project.id, `_probe_${job.id}`);
-    const probe = path.join(probeDir, "probe.bin");
-    const info = await comfy.downloadOutput(entry.outputs, probe);
-    const raw = await fsp.readFile(probe);
-    await fsp.rm(probeDir, { recursive: true, force: true }).catch(() => {});
-    const ext = (info.file.match(/\.[a-z0-9]+$/i) || [".png"])[0].toLowerCase();
-    const variantId = newId("var");
-    const abs = assetPath(project.id, asset.id, `${variantId}${ext}`);
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
-    await fsp.writeFile(abs, raw);
-    asset.variants.push({
-      id: variantId,
-      label: job.params?.variantLabel || "造型室出图",
-      note: "",
-      source: "comfy",
-      workflowKey: job.workflowKey,
-      prompt: job.params?.prompt || "",
-      file: `${variantId}${ext}`,
-      url: toMediaUrl(project.id, abs),
-      createdAt: new Date().toISOString()
-    });
-    if (!asset.cover) asset.cover = variantId;
-    await saveProject(project);
-    job.url = toMediaUrl(project.id, abs);
-    job.file = info.file;
-    broadcast(job);
-    return;
-  }
-
-  const dir = shotDir(project.id, job.shotId);
-  await fsp.mkdir(dir, { recursive: true });
-  // 预览每次另存一份，旧的不覆盖，方便前后版本对比；分段抽卡按段号存
-  const fileName =
-    job.kind === "preview"
-      ? `preview-${job.id}.mp4`
-      : job.kind === "segment"
-        ? `seg-${job.segmentId}.mp4`
-        : `${job.kind}.mp4`;
-  const abs = path.join(dir, fileName);
-  const info = await comfy.downloadOutput(entry.outputs, abs);
-  await recordShotVideo(job, project, abs, info);
+  // 工作台只跑 tela，非 tela 的任务一律拒掉
+  throw new Error(`这条任务（${job.workflowKey} / ${job.engine}）工作台接不了：出片链路只剩 tela`);
 }
 
 /**
  * 镜头级出片后的统一记账：写 preview / final / segment 记录、维护 12 个预览版本、抽尾帧。
- * ComfyUI 与 tela 两条链路共用，避免两边各写一份导致行为漂移。
  */
 async function recordShotVideo(job, project, abs, info) {
   const dir = path.dirname(abs);
@@ -665,7 +420,7 @@ async function recordShotVideo(job, project, abs, info) {
       rel,
       file: info.file,
       workflowKey: job.workflowKey,
-      engine: job.engine || "comfy",
+      engine: job.engine || "tela",
       at: new Date().toISOString(),
       bytes: info.bytes,
       length: Number(info.length) || Number(job.params?.length) || 0,
@@ -716,7 +471,7 @@ async function recordShotVideo(job, project, abs, info) {
   broadcast(job);
 }
 
-/** 声音册里这个角色绑的参考音在本机的位置（referenceFile 是 ComfyUI input 名，得翻回资产里的音频文件） */
+/** 声音册里这个角色绑的参考音在本机的位置（referenceFile 存在资产里，得翻回音频文件路径） */
 function voiceAudioAbs(project, role) {
   const assets = (project.assets || []).filter((a) => a.type === "character");
   const ref = String(role.reference || "").trim();
@@ -749,44 +504,47 @@ function voiceAudioAbs(project, role) {
  * → <Picture 3>=C01_主持人.png。voiceState 在英文提示词下会把 <Audio N> 后面的 "reference" 当角色名
  * （voice.mjs 的解析只认中文写法），所以这里不复用它，直接按这三步对。
  */
-function audioRefsFromPrompt(project, promptText) {
-  const text = String(promptText || "");
-  const pictureNo = new Map();
-  for (const hit of text.matchAll(/(?:<Picture\s*(\d+)>|图\s*(\d+))\s*=\s*([^\s；;，,、。<]+)/g)) {
-    pictureNo.set(Number(hit[1] || hit[2]), hit[3]);
-  }
-  const subjectPicture = new Map();
-  for (const hit of text.matchAll(/<Subject\s*(\d+)[^\n]*?<Picture\s*(\d+)>/g)) {
-    subjectPicture.set(Number(hit[1]), Number(hit[2]));
-  }
-  const audioSubject = new Map();
-  for (const hit of text.matchAll(/<Audio\s*(\d+)[^\n]*?<Subject\s*(\d+)>/g)) {
-    if (!audioSubject.has(Number(hit[1]))) audioSubject.set(Number(hit[1]), Number(hit[2]));
-  }
-
-  const characters = (project.assets || []).filter((a) => a.type === "character");
-  const assetByName = (file) => {
-    const name = String(file).replace(/\.[^.]+$/, "");
-    return (
-      characters.find((a) => a.name === name) ||
-      characters.find((a) => name.includes(a.name) || a.name.includes(name)) ||
-      null
-    );
-  };
+export function audioRefsFromPrompt(project, promptText) {
   const out = [];
-  for (const audioNo of [...audioSubject.keys()].sort((a, b) => a - b)) {
-    const picNo = subjectPicture.get(audioSubject.get(audioNo));
-    const asset = picNo ? assetByName(pictureNo.get(picNo) || "") : null;
-    const abs = asset ? voiceAudioAbs(project, { name: asset.name }) : "";
+  for (const name of audioRefNames(project, promptText)) {
+    const abs = voiceAudioAbs(project, { name });
     if (abs) out.push(abs);
   }
   return out;
 }
 
 /**
+ * 往前找最近一条已出片的预览（最多回看 40 镜），抽它的尾帧当这一镜的首帧。
+ * 只给 tela 用。
+ */
+async function chainFrameFromPrev(project, job) {
+  const shots = (project.chapters || []).flatMap((chapter) => chapter.shots || []);
+  const index = shots.findIndex((shot) => shot.id === job.shotId);
+  if (index <= 0) return null;
+  const dir = shotDir(project.id, job.shotId);
+  await fsp.mkdir(dir, { recursive: true });
+  for (let i = index - 1; i >= 0 && i >= index - 40; i -= 1) {
+    const prev = shots[i];
+    const rel = prev?.preview?.rel;
+    if (!rel) continue;
+    const abs = mediaAbsPath(project.id, rel);
+    if (!fs.existsSync(abs)) continue;
+    const out = path.join(dir, `chain-${prev.id}.jpg`);
+    try {
+      await extractTail(abs, out);
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(out)) continue;
+    return { buffer: await fsp.readFile(out), name: `chain_${prev.id}.jpg`, from: prev.title || prev.id };
+  }
+  return null;
+}
+
+/**
  * tela 出片：tela 没有队列，/render 阻塞到出片为止，所以这里不做轮询，只做
  * 「落 refs → 起 daemon → 一次同步渲染 → 写盘 → 老记账」。
- * 只服务镜头级视频（预览 / 生产），造型室出图、超分、试音仍走 ComfyUI。
+ * 只服务镜头级视频（预览 / 生产）。
  */
 async function runTela(job) {
   const params = { ...job.params };
@@ -795,7 +553,7 @@ async function runTela(job) {
   // tela 只有 H3 视频这一条链。项目里选的是超分 / 出图 / 试音时不能静默出一段视频
   const wf = await loadWorkflow(job.workflowKey).catch(() => null);
   if (wf && !Object.values(wf.api || {}).some((node) => /H3|MiniMax/i.test(String(node?.class_type || "")))) {
-    throw new Error(`「${job.workflowKey}」不是 H3 视频工作流，tela 出不了这个；要出这一镜请把引擎切回 ComfyUI`);
+    throw new Error(`「${job.workflowKey}」不是 H3 视频工作流，tela 出不了这个`);
   }
   const dir = shotDir(project.id, job.shotId);
   await fsp.mkdir(dir, { recursive: true });
@@ -810,23 +568,42 @@ async function runTela(job) {
   for (const item of job.refImages || []) {
     if (item?.buffer) refs.push(await tela.stageInput(item.buffer, item.name || "ref.png", { size: "0.92mp" }));
   }
+  // 没有参考图的镜（后面那些 AI 生成的分镜词没写「参考图清单」）：拿上一镜已出片的尾帧当首帧，
+  // 既不空镜、又能接住前后镜的画风。只看前 3 镜，中间有断档也能跨过去。
+  if (!refs.length) {
+    const chained = await chainFrameFromPrev(project, job);
+    if (chained) {
+      refs.push(await tela.stageInput(chained.buffer, chained.name, { size: "0.92mp" }));
+      job.tailError = `这一镜没有参考图，用「${chained.from}」的尾帧当首帧（tela 必须带图）`;
+    }
+  }
   if (!refs.length) throw new Error("tela 出片至少要一张参考图（Ref2VA 没有参考图会退化成空镜）");
 
-  // 声音册：角色绑了参考音的，把那段音频也交进去（tela 按扩展名认音频 ref），尽量锁住音色。
-  // 注意：tela 的 /render 只收一个音频 ref（源码 serve.cpp 里 `out.audio = ref.path`，后一个覆盖前一个），
-  // 传两条不会双音色，只会变成最后一条——所以只给第一条，并在镜头上说明。
-  const audioRefs = audioRefsFromPrompt(project, params.prompt);
-  if (audioRefs.length > 1) {
-    job.tailError = `tela 一次只能带一个音色参考（这条取了第一个），其余角色按文字描述生成；要双音色请把这条切回 ComfyUI`;
+  // 声音册：角色绑了参考音的，把每段音频都交进去（tela 按扩展名认音频 ref）。
+  // tela 0.5.20 的 /v1/videos 支持多条音频 ref（--audio generate 多说话人），这里全部带上，
+  // 对应提示词里的 <Audio N>；不会再只取第一条。
+  const audioEntries = audioRefEntries(project, params.prompt);
+  const audioNames = new Map(audioEntries.map((item) => [item.no, item.name]));
+  const audioMap = new Map();
+  const audioPaths = [];
+  for (const item of audioEntries) {
+    const absAudio = voiceAudioAbs(project, { name: item.name });
+    if (absAudio) {
+      audioPaths.push(absAudio);
+      audioMap.set(item.no, audioPaths.length);
+    } else {
+      audioMap.set(item.no, null);
+    }
   }
-  if (audioRefs.length) refs.push(audioRefs[0]);
+  const audioPrompt = audioEntries.length ? rewriteAudioTags(params.prompt, audioMap, audioNames) : String(params.prompt || "");
+  if (audioPaths.length) refs.push(...audioPaths);
 
   const seconds = Number(params.seconds) || (Number(params.length) || 124) / 24;
   // 画幅跟项目走。不能写 size:"0.92mp"，那是「跟随第一张参考图比例」，角色卡是方图时整条片子就成正方形了。
   // 出片分辨率保持 1312x736（16:9，0.97 MP），这是用户定的规格；别再降档。
   const shotSize = tela.sizeFor(params.aspect || project.aspect || "16:9");
   const body = {
-    prompt: String(params.prompt || ""),
+    prompt: audioPrompt,
     out: abs,
     refs,
     width: shotSize.width,
@@ -847,23 +624,14 @@ async function runTela(job) {
     () => {}
   );
 
-  // 显存互斥：tela 自己已经常驻就不用查；没常驻时先确认 ComfyUI 没在出片，并让它把模型吐出来
+  // 显存互斥：tela 自己已经常驻就不用查；没常驻时先看显存够不够，不够就把 tela 旧 daemon 抑掉
   const before = await tela.status();
   if (!(before.ok && before.ready)) {
-    const comfyState = await comfy.status();
-    if (comfyState.ok && comfyState.queueRunning > 0) {
-      throw new Error("ComfyUI 还有活儿在跑，等它出来或点顶栏「中断」再切 tela（一张卡一次只能跑一个引擎）");
-    }
-    // ComfyUI 常驻会把卡占住，tela 只能用低驻留模式（实测慢 3 倍以上）。
-    // 所以不论它报多少空闲显存，起 tela 前一律让它把模型吐出来。
-    if (comfyState.ok) {
-      await comfy.free();
-      await sleep(3000);
-      // /free 有时只卸模型不归还进程占的显存；tela 模式下直接把 ComfyUI 停掉，一张卡只跑一个引擎。
-      if (engine.getMode() === "tela") {
-        const left = await freeVramGb();
-        if (left !== null && left < 6) await engine.stopAny();
-      }
+    const left = await freeVramGb();
+    if (left !== null && left < 4) {
+      // 卡被别人占着：先把 tela 自己残留的 daemon 清干净再起，否则只能跑低驻留模式（实测慢 3 倍）
+      await tela.killDaemon().catch(() => {});
+      await sleep(1500);
     }
   }
 
@@ -888,6 +656,43 @@ async function runTela(job) {
   }
 }
 
+/** tela 原生超分：本地 CLI（--upscaler）跑完直接落盘成 shot.upscale */
+async function runTelaUpscale(job) {
+  const project = await loadProject(job.projectId);
+  const found = findShot(project, job.shotId);
+  if (!found) throw new Error("镜头不存在");
+  const srcRel = String(job.params?.srcRel || "");
+  const srcAbs = srcRel ? mediaAbsPath(project.id, srcRel) : "";
+  if (!srcAbs || !fs.existsSync(srcAbs)) throw new Error("源视频不在了");
+  const dir = shotDir(project.id, job.shotId);
+  await fsp.mkdir(dir, { recursive: true });
+  const abs = path.join(dir, "upscale.mp4");
+  job.label = job.label || `${found.shot.title} · 超分`;
+  broadcast(job);
+
+  // 一张卡只跑一个引擎：serve daemon 先放掉显存，再起 CLI
+  await tela.killDaemon();
+  if (job.cancelRequested) throw new Error("已取消");
+  const result = await tela.upscale(srcAbs, abs, {
+    scale: job.params?.scale || 2,
+    detail: job.params?.detail,
+    upscaler: job.params?.upscaler || "relayvsr",
+    onProgress: (line) => {
+      job.progressLine = line;
+      broadcast(job);
+    }
+  });
+  job.renderMs = Math.round(result.wallSec * 1000);
+  const prev = found.shot.preview || found.shot.final || {};
+  await recordShotVideo(job, project, abs, {
+    file: "upscale.mp4",
+    bytes: result.bytes,
+    length: Number(prev.length) || 0,
+    width: Number(prev.width) || 0,
+    height: Number(prev.height) || 0
+  });
+}
+
 /**
  * tela 的快档成片再走一遍 RelayVSR 2×。失败不影响已经出好的成片，只在任务上留一句提示。
  */
@@ -900,25 +705,15 @@ async function chainUpscale(job) {
     const srcAbs = rel ? mediaAbsPath(project.id, rel) : "";
     if (!srcAbs || !fs.existsSync(srcAbs)) return null;
 
-    await tela.killDaemon();
-    await engine.ensure();
-    const videoFile = await comfy.uploadImage(
-      await fsp.readFile(srcAbs),
-      `h3desk_up_${project.id.slice(-6)}_${found.shot.id.slice(-6)}_${newId("up")}.mp4`,
-      "视频"
-    );
     return enqueue({
       project,
       chapter: found.chapter,
       shot: found.shot,
       kind: "upscale",
+      engine: "tela",
       workflowKey: project.workflows?.upscale || "relayvsr-upscale",
       label: `${found.shot.title} · 超分`,
-      params: {
-        videoFile,
-        detail: 1.0,
-        prefix: `h3desk/${project.id}/${found.shot.id}/upscale`
-      }
+      params: { srcRel: rel, scale: 2, upscaler: "relayvsr" }
     });
   } catch (error) {
     job.tailError = `成片已出，但自动超分没起来：${error?.message || error}`;
@@ -937,7 +732,7 @@ async function freeVramGb() {
     execFile(
       "nvidia-smi",
       ["--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-      { timeout: 4000 },
+      { timeout: 4000, windowsHide: true },
       (error, stdout) => {
         if (error) return resolve(null);
         const mb = Number(String(stdout).trim().split(/\r?\n/)[0]);

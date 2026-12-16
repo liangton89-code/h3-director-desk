@@ -34,11 +34,19 @@ export function resolveRefs(project, refs) {
   return out;
 }
 
-/** 给模型的一段上下文：谁、在哪、现在是什么内容、能不能改。 */
-export function refContext(project, refs) {
+/** 当前界面自动锁定的目标：前端传来 {kind:"shot"|"asset", id}，不合法就返回 null。 */
+export function resolveScope(scope) {
+  const kind = String(scope?.kind || "");
+  const id = String(scope?.id || "");
+  if (!id || (kind !== "shot" && kind !== "asset")) return null;
+  return { kind, id };
+}
+
+/** 给模型的一段上下文：谁、在哪、现在是什么内容、能不能改。header 可换成「当前界面」那套说法。 */
+export function refContext(project, refs, header) {
   const items = resolveRefs(project, refs);
   if (!items.length) return "";
-  const lines = [`【用户 @ 到的内容】（项目 ${project.id}；分镜词与素材可改，产出视频只读）`];
+  const lines = [header || `【用户 @ 到的内容】（项目 ${project.id}；分镜词与素材可改，产出视频只读）`];
   items.forEach((item, index) => {
     const n = index + 1;
     if (item.kind === "shot") {

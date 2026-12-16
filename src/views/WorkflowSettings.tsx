@@ -202,7 +202,7 @@ export default function WorkflowSettings({ project, patchProject }: Props) {
       </div>
 
       <div className="label" style={{ marginTop: 8 }}>
-        要 ComfyUI 里「导出 (API)」拿到的 json；界面版带 nodes 数组会被拒。预览槽放 4 步快档，生产槽放成品档。
+        要 API 格式的工作流 json；带 nodes 数组的界面版会被拒。预览槽放快档，生产槽放成品档。
       </div>
       <div className={`dropzone${hot ? " hot" : ""}`} style={{ marginTop: 10 }} onClick={() => fileRef.current?.click()}>
         把工作流 json 拖到这里，或点击选择文件

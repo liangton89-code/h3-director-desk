@@ -1,6 +1,7 @@
 // 音色：资产上单独存一段描述 + 四个档位；试音（SparkTTS）与出片配音（H3 的 voice_state）共用同一份。
 import { matchScore } from "./pictures.mjs";
 import * as workflows from "./workflows.mjs";
+import { audioRefEntries } from "./audioRefs.mjs";
 
 export const VOICE_AGE_TO_TTS = {
   child: "Child",
@@ -84,22 +85,21 @@ function guessGender(desc, fallback) {
 export function buildVoiceStateForPrompt(project, promptText) {
   const text = String(promptText || "");
   const assets = [...(project.assets || [])].filter((a) => a.type === "character");
+  const entries = audioRefEntries(project, text);
+  if (!entries.length) return buildVoiceState(project);
 
-  const nameByNo = new Map();
-  for (const hit of text.matchAll(/<Audio\s*(\d+)>\s*(?:=|＝|是|:)\s*([^\s，,。；;、<>]{1,20})/g)) {
-    const no = Number(hit[1]);
-    if (no && !nameByNo.has(no)) nameByNo.set(no, hit[2]);
-  }
-  if (!nameByNo.size) return buildVoiceState(project);
-
-  // 「<Audio 2> 是 … 的音色参考，男、低沉厚实」/「<Audio 2> is the voice reference of <Subject 2>: male, low…」
-  // 只看以 <Audio N> 开头的行，避免把「参考图清单」那一行误食
+  // 同一 Character 在提示词里的描述行，可能直接给出声音特征（如「是角色旁白的音色参考，男、低沉…」）
   const descByNo = new Map();
   for (const line of text.split("\n")) {
     const hit = /^\s*<Audio\s*(\d+)>/.exec(line);
     if (!hit) continue;
-    const tail = line.slice(hit[0].length).split(/[：:]/).pop().trim();
-    if (tail && !/<Subject|<Picture/.test(tail)) descByNo.set(Number(hit[1]), tail);
+    const no = Number(hit[1]);
+    if (descByNo.has(no)) continue;
+    const tail = line.slice(hit[0].length);
+    // 只取「音色参考」后面那段；英文提示词里可能是 "of <Subject 2>: ..."
+    const after = tail.split(/[：:]/).length > 1 ? tail.split(/[：:]/).slice(1).join(":") : "";
+    const cleaned = after.replace(/^[\s,，、]+/, "").replace(/<Subject[^>]*>/g, "").trim();
+    if (cleaned && !/reference\s*-/i.test(cleaned)) descByNo.set(no, cleaned);
   }
 
   // <Picture M>=文件名 / 中文「图M=文件名」→ 角色名 → 图号
@@ -120,12 +120,10 @@ export function buildVoiceStateForPrompt(project, promptText) {
   }
 
   const roles = [];
-  for (const no of [...nameByNo.keys()].sort((a, b) => a - b)) {
-    const wanted = nameByNo.get(no);
-    const asset =
-      assets.find((a) => a.name === wanted) ||
-      assets.find((a) => a.name.includes(wanted) || wanted.includes(a.name)) ||
-      null;
+  for (const entry of entries) {
+    const no = entry.no;
+    const asset = entry.asset;
+    const wanted = entry.name;
     const voice = asset?.voice || {};
     const reference = String(voice.referenceFile || "").trim();
     const assetDesc = String(asset?.desc || "").match(/音色[：:]\s*([^\n]+)/)?.[1]?.trim() || "";

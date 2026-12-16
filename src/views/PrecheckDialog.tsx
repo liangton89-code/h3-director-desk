@@ -54,8 +54,8 @@ export function PrecheckDialog({ onClose }: { onClose: () => void }) {
                 {shown.length === 0 ? <div className="hint">没有要处理的问题。</div> : null}
               </div>
               <div className="pc-foot-hint">
-                缺模型时：把文件放到上面写的位置，在 ComfyUI 里点一下刷新（或重启 ComfyUI），再点「重新检查」。
-                缺节点时：用 ComfyUI Manager 装对应插件包，装完重启 ComfyUI。
+                缺模型/缺权重时：把文件放到上面写的位置，再点「重新检查」。
+                缺依赖时：按上面给的命令装（试音看 python 与 aicg3d_sparktts 包，出片看 tela 的 serve 与权重）。
               </div>
             </>
           )}

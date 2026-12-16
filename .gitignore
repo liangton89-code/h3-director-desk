@@ -3,6 +3,10 @@ node_modules/
 dist/
 public/3d/
 .tmpbuild/
+/release/
+.tts/
+ab-listen/
+_check.mjs
 
 # 运行时数据（作品、素材、生成的视频、设置里的 API key 都在这里，绝不入库）
 data/
@@ -28,6 +32,7 @@ tmp_*.json
 *.png
 !public/**/*.png
 !director3d/public/**/*.png
+!docs/**/*.png
 
 # scripts/ 只保留通用工具，其余一次性数据整理脚本不入库
 scripts/*

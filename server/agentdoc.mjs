@@ -2,10 +2,32 @@
 // 生成的文字与 tools.mjs 的工具表同源，所以 agent 看到的能力永远是真的。
 import path from "node:path";
 import fsp from "node:fs/promises";
+import fs from "node:fs";
 import { DATA_DIR, ROOT, readJson, writeJson } from "./store.mjs";
 import { TOOLS } from "./tools.mjs";
 
-const NODE = process.execPath;
+// 桌面版进程里 process.execPath 是 H3导演工作台.exe（Electron 主程序），
+// 拿它当 MCP 的 command 时别的客户端一执行只会打开工作台而不是跑 mcp.mjs，必须找真正的 node.exe
+const findNode = () => {
+  const list = [
+    process.env.NODE_EXE,
+    "C:\\Program Files\\nodejs\\node.exe",
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "node.exe")
+  ];
+  for (const dir of String(process.env.PATH || "").split(path.delimiter)) {
+    if (dir) list.push(path.join(dir, "node.exe"));
+  }
+  return (
+    list.filter(Boolean).find((file) => {
+      try {
+        return fs.existsSync(file) && !/electron/i.test(path.basename(file));
+      } catch {
+        return false;
+      }
+    }) || "node"
+  );
+};
+const NODE = findNode();
 const MCP = path.join(ROOT, "server", "mcp.mjs");
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -18,12 +40,37 @@ const VERSION = await fsp
   .catch(() => "0.0.0");
 
 const ONE_LINE = {
-  engine_status: "看本机 ComfyUI 在不在、显卡与显存",
-  image_generate: "出一张图（本机 Qwen Image 2.1）",
-  workflow_list: "列出 workflows 目录里的工作流与其可改参数",
-  workflow_run: "跑一个工作流并等到出结果",
+  image_generate: "出一张图（本机 tela 的 H3 Image）",
   asset_list: "列出项目的角色 / 场景 / 道具及其变体数",
   asset_add: "把一批本地文件或链接存成资产变体（可新建资产、自动去重）",
+  story_read: "读项目的选题、大纲、分集剧本原文与导入状态",
+  story_source_import: "导入剧本原文（从剧本创作）",
+  story_topic_context: "取「选题」这一步的技能规则与输入（原创作）",
+  story_topic_from_script_context: "取「从原文提炼选题」的技能规则与输入",
+  story_topic_save: "保存副驾产出的选题 JSON",
+  story_outline_context: "取「分集大纲」这一步的技能规则与输入",
+  story_outline_from_script_context: "取「从原文提炼大纲」的技能规则与输入",
+  story_outline_save: "保存副驾产出的分集大纲 JSON",
+  story_episode_context: "取「分集剧本」这一步的技能规则与输入",
+  story_episode_from_script_context: "取「从原文改成分集剧本」的技能规则与输入",
+  story_episode_save: "保存副驾产出的分集剧本 JSON",
+  story_review_context: "取「剧本审核」这一步的技能规则与输入",
+  story_review_save: "保存副驾产出的审核结果 JSON",
+  story_apply: "把某一集剧本拆成章，进入分镜台",
+  storyboard_board_context: "取「拆分镜」的技能规则与本场输入",
+  storyboard_board_save: "保存副驾产出的分镜表 JSON",
+  shot_prompt_context: "取「单镜出提示词」的技能规则与输入",
+  shot_prompt_save: "校验并保存副驾产出的单镜提示词 JSON",
+  shot_list: "列出项目的分镜（章 / 镜 / 时长 / 提示词状态）",
+  shot_read: "读一条镜头的分镜词原文、英文稿与出片状态",
+  shot_prompt_edit: "改一条镜头的提示词字段（可附修改理由）",
+  asset_text_edit: "改一条资产的描述/提示词/音色",
+  asset_analyze_context: "取「资产智能分析」的技能规则与输入",
+  asset_analyze_save: "保存副驾产出的资产分析 JSON（建/补人设卡）",
+  asset_fill_context: "取「资产补全信息」的技能规则与输入",
+  asset_fill_save: "保存副驾产出的资产补全 JSON",
+  skill_list: "列出技能包（流程模板与技能原文）",
+  skill_read: "读一条技能原文",
   timeline_list: "列出所有剪辑时间线",
   timeline_read: "读一条时间线的轨道、片段、素材",
   timeline_create: "新建一条空时间线",
@@ -58,7 +105,7 @@ function docZh() {
   const list = TOOLS.map((tool) => `- ${tool.function.name}：${ONE_LINE[tool.function.name] || tool.function.description}`).join("\n");
   return `# 接入 H3 导演工作台
 
-给你的 agent 看这段话，它就能操作这个工作台。工作台跑在 ${BASE}，能力全部在本机：ComfyUI 工作流、自己的剪辑时间线、本机 ffmpeg 导出。
+给你的 agent 看这段话，它就能操作这个工作台。工作台跑在 ${BASE}，能力全部在本机：tela 出图/出片、自己的剪辑时间线、本机 ffmpeg 导出。
 
 ## 一、接法（任选一种）
 
@@ -71,34 +118,27 @@ ${codexCmd}
 3) 其它支持 MCP 的客户端，把这段放进它的配置文件：
 ${jsonConfig}
 
-接上之后，agent 会看到 ${TOOLS.length} 个工具，名字与下面「工具清单」一致。
+接上之后，agent 会看到 ${TOOLS.length} 个工具，名字与下面「工具清单」一致。工作台不再自配模型，所有生成/修改都由接进来的 agent 按工具「取上下文 → 产出 JSON → 保存」完成。
 
-## 二、不想装 MCP 也可以走 HTTP
-
-工作台自带一个会自己动手的接口，把对话发过去、拿流式事件：
-
-curl -s -X POST ${BASE}/api/copilot/chat -H "Content-Type: application/json" -d "{\\"messages\\":[{\\"role\\":\\"user\\",\\"content\\":\\"出一条雨夜灯笼的横图\\"}]}"
-
-响应是 NDJSON，一行一个事件：tool（要调什么）/ tool_done（结果）/ text（说的话）/ done。
-
-## 三、工具清单
+## 二、工具清单
 
 ${list}
 
-## 四、干活纪律
+## 三、干活纪律
 
+- 生成类流程（选题/大纲/剧本/审核/分镜/人设卡）：先调对应的 _context 工具拿技能规则和输入，按规则产出 JSON 后调 _save 落盘；不要跳过上下文自己猜格式。
+- 资产补全、分镜表拆完，记得调用保存工具；保存工具会校验并规范化，报错就按报错修正后重调。
 - 不知道 id 就先读：timeline_list → timeline_read，再 timeline_edit。不要自己编 id、文件名。
 - 往资产库放图：先 asset_list 看有什么，再 asset_add 一次给一批本地绝对路径（或 http 链接）；不要一张调一次，也不要传 base64。同内容的图按 sha1 跳过，断了直接重试。
 - 改时间线一律走 timeline_edit 的 operations 批；revision 冲突时它内部会重取一次，你不用管。
 - 一次只做用户要的那件事；做完用一两句中文说结果，不要把工具参数念一遍。
 - 产物地址（图片 /api/gen/file/xxx.png、成片 /api/media/xxx.mp4）要原样给出来，用户可以点开看。
-- 跑工作流前先 workflow_list 看参数叫什么；workflow_run 的 values 支持 "6.steps"、"steps"、"步数" 三种键写法，认不出的会回在 unused 里。
-- 出图、跑工作流、导出都是重活（几十秒到几分钟），失败就先 engine_status，再看是不是 ComfyUI 没起。
+- 出图、导出都是重活（几十秒到几分钟），失败就先看顶栏 tela 状态，再看服务日志。
 
-## 五、工作台自己的网页
+## 四、工作台自己的网页
 
-${BASE}  —— 左边是栏目（项目 / 资产库 / 图像视图 / 剪辑台 / 3D 导演台 / 生产台 / 工作流），右边是 AI 副驾。
-顶栏的引擎状态点可以拉起或关掉本机 ComfyUI。
+${BASE}  —— 左边是栏目（项目 / 资产库 / 图像视图 / 剪辑台 / 3D 导演台 / 生产台），生成与修改统一由接进来的 AI 副驾完成。
+顶栏的状态点显示本机 tela 引擎在不在。
 `;
 }
 
@@ -113,20 +153,18 @@ export function connect(lang = "zh") {
 // 心跳落盘，所以工作台重启后仍然知道「接过但断了」，而不是把断开当成从没配过。
 const LINK_FILE = path.join(DATA_DIR, "agent-link.json");
 const OFFLINE_MS = 90 * 1000;
-let cached = null;
 
+// 心跳可能由别的进程（例如同时跑着的开发服务）写入，每次现读，不能进程内缓存
 async function loadLink() {
-  if (cached) return cached;
   const raw = await readJson(LINK_FILE, null);
-  cached = { lastSeen: 0, clients: {}, ...(raw || {}) };
-  return cached;
+  return { lastSeen: 0, clients: {}, ...(raw || {}) };
 }
 
 export async function beat(info = {}) {
   const link = await loadLink();
   const now = Date.now();
   const pid = Number(info.pid) || 0;
-  const key = pid ? `pid-${pid}` : "unknown";
+  const key = String(info.key || (pid ? `pid-${pid}` : "unknown")).slice(0, 80);
   link.clients[key] = {
     pid,
     name: String(info.name || "").slice(0, 80),
@@ -149,9 +187,11 @@ export async function beat(info = {}) {
 export async function status() {
   const link = await loadLink();
   const now = Date.now();
-  const clients = Object.values(link.clients || {})
-    .map((row) => ({
+  const clients = Object.entries(link.clients || {})
+    .map(([key, row]) => ({
       ...row,
+      key,
+      label: row.name === "dsh-mcp-client" ? "DeepSeek Harness" : row.name || "未报名 agent",
       online: now - row.lastSeen < OFFLINE_MS,
       ageSec: Math.max(0, Math.round((now - row.lastSeen) / 1000))
     }))

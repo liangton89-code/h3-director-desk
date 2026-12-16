@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { gen } from "../api";
 import { toast, toastError } from "../toast";
 import { IconRefresh, IconSpark } from "../icons";
-import type { GenLibraryItem, GenStatus } from "../types";
+import type { GenLibraryItem, TelaStatus } from "../types";
 
 /** 出图记录（本机留痕，图片本体在工作台的 data/out 目录里） */
 interface Recent {
@@ -28,7 +28,7 @@ function loadRecent(): Recent[] {
 }
 
 export function ImageView() {
-  const [status, setStatus] = useState<GenStatus | null>(null);
+  const [status, setStatus] = useState<TelaStatus | null>(null);
   const [library, setLibrary] = useState<GenLibraryItem[]>([]);
   const [recent, setRecent] = useState<Recent[]>(loadRecent);
   const [prompt, setPrompt] = useState("");
@@ -39,7 +39,7 @@ export function ImageView() {
   const refreshStatus = useCallback(async () => {
     try {
       const data = await gen.status();
-      setStatus(data.comfy || null);
+      setStatus(data.tela || null);
     } catch (error) {
       toastError(error);
     }
@@ -107,7 +107,7 @@ export function ImageView() {
             {gpu && <span className="tag" title={gpu}>{gpu.replace("NVIDIA GeForce ", "")}</span>}
             {status?.vramFreeGb ? <span className="tag mono">{status.vramFreeGb.toFixed(0)}G</span> : null}
           </div>
-          {status && !status.ok && <p className="hint err">{status.error || "本机 ComfyUI 没响应"}</p>}
+          {status && !status.ok && <p className="hint err">{status.error || "本机 tela 没响应"}</p>}
 
           <div className="field">
             <label className="label">要画什么</label>
@@ -137,9 +137,9 @@ export function ImageView() {
 
           <div className="field">
             <label className="label">模型</label>
-            {/* 本机只有这一套原生工作流，选择框留在原位置，避免布局变动 */}
-            <select className="select" defaultValue="qwen-image-2.1">
-              <option value="qwen-image-2.1">本机 Qwen Image 2.1</option>
+            {/* 本机只有 tela 这一套模型，选择框留在原位置，避免布局变动 */}
+            <select className="select" defaultValue="minimax-h3-image">
+              <option value="minimax-h3-image">本机 MiniMax H3 Image</option>
             </select>
           </div>
 

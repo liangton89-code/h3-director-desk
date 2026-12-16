@@ -1,9 +1,11 @@
 {
   "name": "minimax-h3-director-desk",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "MiniMax H3 导演工作台：项目管理 / 资产库 / 图像视图 / 剪辑时间线 / 工作流 / 分镜编辑台 / 3D 导演台 / 生产台，单端口本地运行，可被 AI agent 接入。",
+  "description": "MiniMax H3 导演工作台：创作流程 / 项目管理 / 资产库 / 图像视图 / 分镜编辑台 / 3D 导演台 / 生产台；AI 副驾通过 MCP 接入，本机 tela 引擎出片，提供 Windows 桌面安装包。",
+  "main": "electron/main.mjs",
+  "author": "H3 Director Desk",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -20,7 +22,9 @@
     "smoke": "node scripts/smoke.mjs",
     "mcp": "node server/mcp.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
-    "precheck": "node scripts/precheck.mjs"
+    "precheck": "node scripts/precheck.mjs",
+    "desktop": "set \"ELECTRON_RUN_AS_NODE=\" && electron .",
+    "dist:exe": "node scripts/build-3d.mjs && vite build && electron-builder --win nsis"
   },
   "dependencies": {
     "archiver": "^7.0.1",
@@ -35,6 +39,8 @@
     "@types/three": "^0.184.1",
     "@vitejs/plugin-react": "^4.6.0",
     "camera-controls": "^2.9.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -42,5 +48,52 @@
     "typescript": "~5.7.3",
     "vite": "^6.1.0",
     "zustand": "^5.0.3"
+  },
+  "build": {
+    "appId": "com.h3.director.desktop",
+    "productName": "H3导演工作台",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "asar": false,
+    "files": [
+      "dist/**",
+      "public/**",
+      "server/**",
+      "workflows/**",
+      "templates/**",
+      "electron/**",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "extraFiles": [
+      {
+        "from": "build/launcher.exe",
+        "to": "H3启动器.exe"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "include": "build/installer.nsh",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "H3导演工作台",
+      "artifactName": "H3导演工作台-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

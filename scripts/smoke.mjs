@@ -3,7 +3,7 @@
 // 用法：npm run smoke          （生产模式，需要先 npm run build）
 //       node scripts/smoke.mjs （dist 不存在时自动退回开发模式）
 //
-// 它不改动你真实的 data/ 目录，也不会去动 ComfyUI（--no-engine）。
+// 它不改动你真实的 data/ 目录，也不会去拉起 tela 引擎（--no-engine）。
 // 返回码 0 = 全部通过；非 0 = 有项目没通过，逐行看输出。
 
 import { spawn } from "node:child_process";
@@ -85,11 +85,11 @@ async function main() {
 
     check("数据目录被隔离到临时目录", path.resolve(health.dataDir) === path.resolve(dataDir), health.dataDir);
     check("3D 子应用已构建", health.has3d === true, health.has3d ? "" : "跑 npm run build:3d");
-    check("ComfyUI 离线时不拖垮服务", typeof health.comfy === "string", health.comfy);
+    check("tela 引擎配置可读", typeof health.tela === "string", health.tela);
 
     const wf = await getJson(`${base}/api/workflows`);
     const keys = (wf.json?.workflows || []).map((w) => w.key);
-    check("内置工作流能列出来", keys.length >= 5, `${keys.length} 条：${keys.join(", ")}`);
+    check("内置工作流能列出来", keys.length >= 3, `${keys.length} 条：${keys.join(", ")}`);
 
     const projects = await getJson(`${base}/api/projects`);
     check("空数据目录也能列项目", projects.status === 200 && Array.isArray(projects.json?.projects), `HTTP ${projects.status}`);

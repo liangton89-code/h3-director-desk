@@ -1,20 +1,58 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { CastPhotoDialog } from "./CastPhotoDialog";
-import { AssetsCanvas } from "./AssetsCanvas";
 import { toast, toastError } from "../toast";
-import type { Asset, AssetSound, AssetVoice, Job, Project, Variant, WorkflowInfo } from "../types";
-import { IconPlus, IconSpark, IconTrash, IconUpload, IconRefresh } from "../icons";
+import { StyleSelect } from "../StyleSelect";
+import type { Asset, AssetSound, AssetVoice, Job, Project, Variant } from "../types";
+import {
+  IconCheck,
+  IconClock,
+  IconCopy,
+  IconEye,
+  IconFilm,
+  IconImage,
+  IconLayers,
+  IconLock,
+  IconPlus,
+  IconCamera,
+  IconPlay,
+  IconRefresh,
+  IconSearch,
+  IconSpark,
+  IconTrash,
+  IconUnlock,
+  IconUpload
+} from "../icons";
 
 const TYPE_LABEL: Record<string, string> = { character: "角色", scene: "场景", prop: "道具" };
 /** 三视图的尺寸档位（和 server/portrait.mjs 的 THREE_VIEW_SIZES 对齐，宽高都要能被 8 整除） */
 const THREE_VIEW_SIZES = [
-  { width: 4608, height: 3072, label: "4608×3072（默认，14MP）" },
+  { width: 3072, height: 2048, label: "3072×2048（默认，6MP）" },
   { width: 3840, height: 2560, label: "3840×2560（10MP）" },
-  { width: 3072, height: 2048, label: "3072×2048（6MP）" },
+  { width: 4608, height: 3072, label: "4608×3072（14MP，右格容易铺不满）" },
   { width: 2304, height: 1536, label: "2304×1536（最省）" }
 ];
-const TYPES = ["all", "character", "scene", "prop"] as const;
+/** 「定妆 · 人设卡」页的标签页：角色 / 场景 / 道具 / 站位 / 视频 / 音频 / 其它 */
+type ShelfKey = "character" | "scene" | "prop" | "stage" | "video" | "audio" | "other";
+const SHELF_TABS: ShelfKey[] = ["character", "scene", "prop", "stage", "video", "audio", "other"];
+const SHELF_LABEL: Record<string, string> = { character: "角色", scene: "场景", prop: "道具", stage: "站位", video: "视频", audio: "音频", other: "其它" };
+/** 声音资产：有音色描述、参考音色或样音的资产（旁白与角色都算） */
+const hasVoice = (a: Asset) =>
+  a.type === "character" &&
+  Boolean(String(a.voice?.desc || "").trim() || String(a.voice?.referenceFile || "").trim() || (a.sounds || []).length);
+/** 只出声不出图：旁白 / 画外音这类资产不计入待出图 */
+const voiceOnly = (a: Asset) =>
+  a.type === "character" &&
+  ((a.tags || []).includes("旁白") || (/旁白|画外音/.test(a.name || "") && !String(a.prompt || "").trim()));
+const SHELF_SUB: Record<string, string> = {
+  character: "定妆 · 人设卡",
+  scene: "空镜 · 场景卡",
+  prop: "道具 · 特写卡",
+  stage: "站位 · 走位卡",
+  video: "视频素材",
+  audio: "音频素材",
+  other: "其它素材"
+};
 
 function coverOf(asset: Asset): Variant | null {
   return asset.variants.find((v) => v.id === asset.cover) || asset.variants[0] || null;
@@ -67,38 +105,84 @@ function guessVoice(line: string): AssetVoice {
 export function AssetsView({
   project,
   setProject,
-  jobs
+  jobs,
+  patchProject,
+  onGoShots
 }: {
   project: Project;
   setProject: (p: Project) => void;
   jobs: Job[];
+  patchProject: (body: Partial<Project>) => Promise<void>;
+  onGoShots: () => void;
 }) {
-  const [filter, setFilter] = useState<(typeof TYPES)[number]>("all");
-  const [activeId, setActiveId] = useState<string>(project.assets[0]?.id || "");
-  const [activeVariant, setActiveVariant] = useState<string>("");
+  const [tab, setTab] = useState<ShelfKey>("character");
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [drawerId, setDrawerId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [batch, setBatch] = useState<{ total: number; done: number; name: string } | null>(null);
+  const [clearingImages, setClearingImages] = useState(false);
+  const [carding, setCarding] = useState("");
+  // 出图画风：默认继承项目选题风格，可临时改，只影响本次生成
+  const topicStyle = String(project.story?.topic?.style || "").trim();
+  const [style, setStyle] = useState(topicStyle);
+  useEffect(() => {
+    setStyle(topicStyle);
+  }, [project.id, topicStyle]);
   const [castOpen, setCastOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [focusTick, setFocusTick] = useState(0);
-  const newFileRef = useRef<HTMLInputElement>(null);
-
-  const assets = useMemo(
-    () => project.assets.filter((a) => filter === "all" || a.type === filter),
-    [project.assets, filter]
-  );
-  const active = project.assets.find((a) => a.id === activeId) || assets[0] || null;
+  /** 右键菜单：选这个资产的哪张变体当默认封面 */
+  const [coverMenu, setCoverMenu] = useState<{ x: number; y: number; asset: Asset; variantId?: string } | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!project.assets.some((a) => a.id === activeId)) setActiveId(project.assets[0]?.id || "");
-  }, [project.assets, activeId]);
+    if (!coverMenu) return;
+    const close = () => setCoverMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCoverMenu(null);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [coverMenu]);
 
-  useEffect(() => {
-    if (!active) {
-      setActiveVariant("");
-      return;
+  const all = project.assets || [];
+  const counts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const key of SHELF_TABS) {
+      out[key] =
+        key === "audio"
+          ? all.filter(hasVoice).length
+          : key === "other"
+            ? all.filter((a) => !["character", "scene", "prop"].includes(a.type)).length
+            : all.filter((a) => a.type === key).length;
     }
-    if (!active.variants.some((v) => v.id === activeVariant)) setActiveVariant(coverOf(active)?.id || "");
-  }, [active, activeVariant]);
+    return out;
+  }, [all]);
+
+  const list = useMemo(() => {
+    const key = query.trim().toLowerCase();
+    return all.filter((a) => {
+      const matchTab =
+        tab === "audio"
+          ? hasVoice(a)
+          : tab === "other"
+            ? !["character", "scene", "prop"].includes(a.type)
+            : a.type === tab;
+      if (!matchTab) return false;
+      if (!key) return true;
+      return `${a.name} ${a.desc || ""} ${a.prompt || ""}`.toLowerCase().includes(key);
+    });
+  }, [all, tab, query]);
+
+  const drawerAsset = all.find((a) => a.id === drawerId) || null;
+  const dressed = all.filter((a) => (a.variants || []).some((v) => v.url)).length;
+  const imageAssets = all.filter((a) => !voiceOnly(a));
+  const pendingCount = imageAssets.filter((a) => !(a.variants || []).some((v) => v.url)).length;
 
   const refresh = async () => {
     const data = await api.getProject(project.id);
@@ -106,19 +190,38 @@ export function AssetsView({
     return data.project;
   };
 
-  const createAsset = async (file: File) => {
+  const createEmpty = async () => {
+    const name = window.prompt("新资产的名称（提示词里 @ 的就是它）", "");
+    if (!name || !name.trim()) return;
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append("type", tab === "audio" || tab === "other" || tab === "stage" || tab === "video" ? "character" : tab);
+      form.append("name", name.trim().slice(0, 24));
+      form.append("desc", "");
+      const data = await api.addAsset(project.id, form);
+      await refresh();
+      setDrawerId(data.asset.id);
+      toast(`已新建「${data.asset.name}」，补上描述再出图`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createFromFile = async (file: File) => {
     setBusy(true);
     try {
       const form = new FormData();
       const base = file.name.replace(/\.[a-z0-9]+$/i, "");
-      form.append("type", filter === "all" ? "character" : filter);
+      form.append("type", tab === "audio" || tab === "other" || tab === "stage" || tab === "video" ? "character" : tab);
       form.append("name", base.slice(0, 24) || "新资产");
       form.append("desc", "");
       form.append("file", file);
       const data = await api.addAsset(project.id, form);
-      const next = await refresh();
-      setActiveId(data.asset.id);
-      void next;
+      await refresh();
+      setDrawerId(data.asset.id);
       toast(`已建资产「${data.asset.name}」`);
     } catch (error) {
       toastError(error);
@@ -127,117 +230,581 @@ export function AssetsView({
     }
   };
 
+  const generateAll = async () => {
+    try {
+      const { pending } = await api.assetPending(project.id);
+      if (!pending.length) {
+        toast("每条资产都有定妆图了");
+        return;
+      }
+      if (pending.length > 1 && !window.confirm(`要给 ${pending.length} 条资产依次出定妆图，一条约 30 秒，合计约 ${Math.ceil((pending.length * 30) / 60)} 分钟。现在开始？`)) return;
+      setBatch({ total: pending.length, done: 0, name: "" });
+      for (const item of pending) {
+        setBatch((b) => (b ? { ...b, name: item.name } : b));
+        try {
+          await api.makeCard(project.id, item.id, style);
+        } catch (error) {
+          toastError(error);
+        }
+        setBatch((b) => (b ? { ...b, done: b.done + 1 } : b));
+        await refresh();
+      }
+      toast("全部出图完成");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBatch(null);
+    }
+  };
+
+  const deleteAllImages = async () => {
+    const targets = all.flatMap((a) => (a.variants || []).map((v) => ({ aid: a.id, vid: v.id })));
+    if (!targets.length) {
+      toast("没有可删除的素材图");
+      return;
+    }
+    if (!window.confirm(`删除所有资产的 ${targets.length} 张素材图？文件也一起删，资产条目保留。`)) return;
+    setClearingImages(true);
+    let n = 0;
+    try {
+      for (const t of targets) {
+        try {
+          await api.deleteVariant(project.id, t.aid, t.vid);
+          n += 1;
+        } catch {
+          /* 单张失败继续删其余 */
+        }
+      }
+      await refresh();
+      toast(`已删除 ${n} 张素材图`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setClearingImages(false);
+    }
+  };
+
+  const toggleLockAll = async () => {
+    const anyUnlocked = all.some((a) => !a.locked);
+    setBusy(true);
+    try {
+      for (const asset of all) {
+        if (anyUnlocked && !asset.locked) await api.patchAsset(project.id, asset.id, { locked: true });
+        if (!anyUnlocked && asset.locked) await api.patchAsset(project.id, asset.id, { locked: false });
+      }
+      await refresh();
+      toast(anyUnlocked ? "已全部锁住" : "已全部解锁");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markDone = async () => {
+    try {
+      const next = project.assetsDone ? "" : new Date().toISOString();
+      await patchProject({ assetsDone: next });
+      toast(next ? "已标记完成，可以进入分镜了" : "已取消完成标记");
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const finish = async () => {
+    if (!project.assetsDone) {
+      try {
+        await patchProject({ assetsDone: new Date().toISOString() });
+      } catch (error) {
+        toastError(error);
+        return;
+      }
+    }
+    onGoShots();
+  };
+
   return (
-    <div className="assets-layout">
-      <div className="col">
-        <div className="side-head">
-          <div className="side-title">资产库</div>
+    <div className="shelf">
+      <div className="shelf-head">
+        <div>
+          <h2 className="shelf-title">{SHELF_LABEL[tab]}</h2>
+          <div className="shelf-sub">{SHELF_SUB[tab] || "素材"}</div>
         </div>
-        <div className="filter-row">
-          {TYPES.map((t) => (
-            <button key={t} className={`seg${filter === t ? " on" : ""}`} onClick={() => setFilter(t)}>
-              {t === "all" ? "全部" : TYPE_LABEL[t]}
-            </button>
-          ))}
-        </div>
-        <div className="pane-body">
-          {assets.map((asset) => {
-            const cover = coverOf(asset);
-            return (
-              <div
-                key={asset.id}
-                className={`asset-item${asset.id === active?.id ? " active" : ""}`}
-                onClick={() => {
-                  setActiveId(asset.id);
-                  setFocusTick((n) => n + 1);
-                }}
-              >
-                {cover?.url ? <img src={cover.url} alt="" /> : <div className="ph">无图</div>}
-                <div style={{ minWidth: 0 }}>
-                  <div className="nm">{asset.name}</div>
-                  <div className="ty">
-                    {TYPE_LABEL[asset.type] || asset.type} · {asset.variants.length} 图
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          {!assets.length && (
-            <div style={{ padding: "18px 14px", color: "var(--faint)", fontSize: 12 }}>
-              这里还没有资产。把豆包出的角色/场景图拖进来，或者点下面的按钮。
-            </div>
-          )}
-        </div>
-        <div style={{ padding: 10, borderTop: "1px solid var(--line-soft)" }}>
-          <button className="btn" style={{ width: "100%" }} disabled={busy} onClick={() => newFileRef.current?.click()}>
-            <IconPlus size={14} /> 导入资产图
+        <div className="spacer" />
+        <button className={`btn sm${project.assetsDone ? " primary" : ""}`} onClick={() => void markDone()} title="标记这一阶段做完">
+          <IconCheck size={13} /> {project.assetsDone ? "已完成" : "标记完成"}
+        </button>
+      </div>
+
+      <div className="shelf-tabs">
+        {SHELF_TABS.map((key) => (
+          <button key={key} className={`shelf-tab${tab === key ? " on" : ""}`} onClick={() => setTab(key)}>
+            {SHELF_LABEL[key]} <span className="shelf-count">{counts[key] || 0}</span>
           </button>
-          <input
-            ref={newFileRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void createAsset(f);
-              e.target.value = "";
-            }}
-          />
-          <button className="btn" style={{ width: "100%", marginTop: 8 }} disabled={busy} onClick={() => setCastOpen(true)}>
-            <IconSpark size={14} /> 从照片建角色
+        ))}
+      </div>
+
+      <div className="shelf-tools">
+        <div className="shelf-tools-left">
+          <button className="icon-btn" title="全部锁住 / 全部解锁" onClick={() => void toggleLockAll()} disabled={busy}>
+            {all.some((a) => !a.locked) ? <IconLock size={15} /> : <IconUnlock size={15} />}
+          </button>
+          <button className={`icon-btn${searchOpen ? " on" : ""}`} title="搜名称 / 描述 / 提示词" onClick={() => setSearchOpen((v) => !v)}>
+            <IconSearch size={15} />
+          </button>
+          {searchOpen && (
+            <input
+              className="input shelf-search"
+              autoFocus
+              placeholder="搜资产…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setQuery("");
+                  setSearchOpen(false);
+                }
+              }}
+            />
+          )}
+          <div className="shelf-new">
+            <button className="btn sm" disabled={busy} onClick={() => void createEmpty()}>
+              <IconPlus size={13} /> 新建
+            </button>
+            <button className="btn ghost sm" disabled={busy} title="用一张图建资产" onClick={() => importRef.current?.click()}>
+              <IconImage size={13} /> 从图建
+            </button>
+            <button className="btn ghost sm" disabled={busy} title="用一张照片出一套角色卡再建资产" onClick={() => setCastOpen(true)}>
+              <IconCamera size={13} /> 从照片建
+            </button>
+            <input
+              ref={importRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void createFromFile(file);
+              }}
+            />
+          </div>
+        </div>
+        <div className="shelf-tools-right">
+          <label title="出图画风：默认继承选题风格，改了只影响本次生成" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, color: "var(--dim)" }}>
+            画风
+            <StyleSelect
+              className="select"
+              value={style}
+              onChange={(v) => setStyle(v)}
+              placeholder="继承选题"
+              style={{ width: 130 }}
+            />
+          </label>
+          <button className="btn sm" disabled={!!batch || clearingImages} onClick={() => void generateAll()} title="给还没有图的资产依次出定妆图">
+            <IconImage size={13} /> {batch ? `${batch.done}/${batch.total} 出图中` : "生成全部图"}
+          </button>
+          <button
+            className="btn danger sm"
+            disabled={clearingImages || !!batch}
+            onClick={() => void deleteAllImages()}
+            title="删除所有资产的素材图（文件一起删，资产条目保留）"
+          >
+            <IconTrash size={13} /> {clearingImages ? "删除中…" : "一键删除素材图"}
           </button>
         </div>
       </div>
 
-      <div className="canvas-col">
-        <AssetsCanvas
-          project={project}
-          setProject={setProject}
-          filter={filter}
-          activeId={active?.id || ""}
-          activeVariant={activeVariant}
-          focusTick={focusTick}
-          onSelect={(assetId, variantId) => {
-            setActiveId(assetId);
-            setActiveVariant(variantId);
-          }}
-          onOpenInspector={(variantId) => {
-            setActiveVariant(variantId);
-            setDrawerOpen(true);
-          }}
-          onRefresh={refresh}
-        />
-        {drawerOpen && active && (
-          <div className="cv-drawer">
-            <button className="cv-drawer-close" title="收起" onClick={() => setDrawerOpen(false)}>
-              ×
-            </button>
-            <AssetInspector
-              key={active.id}
-              project={project}
-              asset={active}
-              activeVariant={activeVariant}
-              jobs={jobs}
-              onRefresh={refresh}
-              onPickVariant={setActiveVariant}
-              onDeleted={() => {
-                setDrawerOpen(false);
-                setActiveId("");
-                void refresh();
-              }}
-            />
+      <div className="shelf-list">
+        {list.map((asset) => {
+          const images = (asset.variants || []).filter((v) => v.url);
+          const cover = coverOf(asset);
+          const reference = (asset.sounds || []).find((s) => s.id === asset.voice?.referenceSoundId) || (asset.sounds || [])[0] || null;
+          const job = jobs.find((j) => j.assetId === asset.id && (j.status === "running" || j.status === "queued"));
+          return (
+            <div key={asset.id} className={`shelf-row${asset.locked ? " locked" : ""}`}>
+              <div className="shelf-media">
+                {images.length ? (
+                  <div className="shelf-shots">
+                    {images.map((v) => (
+                      <img
+                        key={v.id}
+                        src={v.url}
+                        alt={v.label}
+                        title={`${v.label}（点击看大图，右键设封面或删除）`}
+                        onClick={() => window.open(v.url, "_blank")}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setCoverMenu({ x: e.clientX, y: e.clientY, asset, variantId: v.id });
+                        }}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="shelf-shots-empty">
+                    {job ? (job.status === "running" ? "出图中…" : "排队中…") : "暂无设定图"}
+                  </div>
+                )}
+                <div className="shelf-media-foot">
+                  <button className="btn ghost sm" disabled={busy} onClick={() => document.getElementById(`rep-${asset.id}`)?.click()} title="上传一张替换定妆图">
+                    <IconRefresh size={12} /> 替换{asset.type === "character" ? "角色" : "素材"}图
+                  </button>
+                  <input
+                    id={`rep-${asset.id}`}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      try {
+                        const form = new FormData();
+                        form.append("file", file);
+                        form.append("label", "替换");
+                        form.append("source", "upload");
+                        const out = await api.addVariant(project.id, asset.id, form);
+                        const added = out.asset.variants[out.asset.variants.length - 1];
+                        if (added) await api.setCover(project.id, asset.id, added.id);
+                        await refresh();
+                        toast("已替换封面图");
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  />
+                  <button className="btn ghost sm" onClick={() => setDrawerId(asset.id)} title="所有历史版本">
+                    <IconClock size={12} /> 历史
+                  </button>
+                  {cover?.url ? (
+                    <button
+                      className="btn ghost sm"
+                      disabled={!!job}
+                      onClick={async () => {
+                        setCarding(asset.id);
+                        try {
+                          const form = new FormData();
+                          form.append("layout", "three");
+                          if (cover) form.append("variantId", cover.id);
+                          const out = await api.cardViews(project.id, asset.id, form);
+                          await refresh();
+                          toast(`三视图出完了（${out.seconds} 秒），已存成新变体`);
+                        } catch (error) {
+                          toastError(error);
+                        } finally {
+                          setCarding("");
+                        }
+                      }}
+                      title="用当前封面图重出一张三视图"
+                    >
+                      {carding === asset.id ? "生成中…" : "重新生成"}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn primary sm"
+                      disabled={!!job || asset.locked || carding === asset.id}
+                      onClick={async () => {
+                        setCarding(asset.id);
+                        try {
+                          await api.makeCard(project.id, asset.id, style);
+                          await refresh();
+                          toast("设定图已生成");
+                        } catch (error) {
+                          toastError(error);
+                        } finally {
+                          setCarding("");
+                        }
+                      }}
+                      title={asset.locked ? "资产已锁定，先解锁" : "按描述和提示词生成一张设定图（约 30 秒）"}
+                    >
+                      <IconImage size={12} /> {carding === asset.id ? "生成中…" : "生成设定图"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="shelf-info">
+                <div className="shelf-info-head">
+                  <div className="shelf-name">
+                    <strong>{asset.name}</strong>
+                    <span className="tag">{TYPE_LABEL[asset.type] || asset.type}</span>
+                    {(asset.tags || [])[0] && <span className="tag accent">{asset.tags[0]}</span>}
+                    {asset.locked && <span className="tag warn">锁定</span>}
+                    {job && <span className="tag accent">{job.status === "running" ? "生成中" : "排队中"}</span>}
+                  </div>
+                  <div className="shelf-actions">
+                    <button className="act" onClick={() => setDrawerId(asset.id)}>
+                      <IconEye size={12} /> 查看详情
+                    </button>
+                    <button className="act" onClick={() => setDrawerId(asset.id)}>
+                      <IconClock size={12} /> 历史版本
+                    </button>
+                    <button
+                      className="act"
+                      onClick={async () => {
+                        try {
+                          await api.patchAsset(project.id, asset.id, { locked: !asset.locked });
+                          await refresh();
+                          toast(asset.locked ? "已解锁" : "已锁住，不会再被批量改动");
+                        } catch (error) {
+                          toastError(error);
+                        }
+                      }}
+                    >
+                      {asset.locked ? <IconUnlock size={12} /> : <IconLock size={12} />} {asset.locked ? "解锁" : "锁定"}
+                    </button>
+                    <button
+                      className="act"
+                      onClick={async () => {
+                        try {
+                          await api.duplicateAsset(project.id, asset.id);
+                          await refresh();
+                          toast("已复制一条");
+                        } catch (error) {
+                          toastError(error);
+                        }
+                      }}
+                    >
+                      <IconCopy size={12} /> 复制
+                    </button>
+                    <button
+                      className="act danger"
+                      onClick={async () => {
+                        if (asset.locked) {
+                          toast("这条资产锁着，先解锁再删");
+                          return;
+                        }
+                        if (!window.confirm(`删除资产「${asset.name}」及其所有图？`)) return;
+                        try {
+                          await api.deleteAsset(project.id, asset.id);
+                          if (drawerId === asset.id) setDrawerId("");
+                          await refresh();
+                        } catch (error) {
+                          toastError(error);
+                        }
+                      }}
+                    >
+                      <IconTrash size={12} /> 删除
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`shelf-desc${asset.desc ? "" : " empty"}`} title={asset.desc || ""}>
+                  {asset.desc || "还没有一致性描述 —— 打开详情手写"}
+                </div>
+                <div className={`shelf-prompt mono${asset.prompt ? "" : " empty"}`} title={asset.prompt || ""}>
+                  {asset.prompt || "（还没有出图提示词）"}
+                </div>
+
+                <div className="shelf-voice">
+                  <button
+                    className="chip"
+                    disabled={!reference?.url}
+                    title={reference?.url ? "试听参考音色" : "还没有声音素材"}
+                    onClick={() => {
+                      if (!reference?.url) return;
+                      void new Audio(reference.url).play().catch(() => toast("这段声音放不出来"));
+                    }}
+                  >
+                    <IconPlay size={12} /> 播放
+                  </button>
+                  <span className={`chip plain${asset.voice?.desc ? "" : " faint"}`} title={asset.voice?.desc || ""}>
+                    {asset.voice?.desc || "暂无音色"}
+                  </span>
+                  <button className="chip" disabled={busy} onClick={() => document.getElementById(`voice-${asset.id}`)?.click()}>
+                    <IconUpload size={12} /> 上传音色
+                  </button>
+                  <input
+                    id={`voice-${asset.id}`}
+                    type="file"
+                    accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus"
+                    hidden
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      try {
+                        const form = new FormData();
+                        form.append("file", file);
+                        await api.uploadVoice(project.id, asset.id, form);
+                        await refresh();
+                        toast("已上传，并设为参考音色");
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  />
+                  <button className="chip" onClick={() => setDrawerId(asset.id)}>
+                    <IconLayers size={12} /> 音频库{(asset.sounds || []).length ? ` · ${(asset.sounds || []).length}` : ""}
+                  </button>
+                  {(asset.variants || []).length > 0 && <span className="chip plain faint">{asset.variants.length} 张图</span>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {!list.length && (
+          <div className="shelf-empty">
+            <div>{query ? `没搜到「${query}」` : `还没有${SHELF_LABEL[tab]}`}</div>
+            <div className="shelf-empty-hint">
+              点「新建」手加一条；也可以直接用图建。
+            </div>
+            <div className="row" style={{ justifyContent: "center" }}>
+              <button className="btn sm" disabled={busy} onClick={() => void createEmpty()}>
+                <IconPlus size={13} /> 新建
+              </button>
+            </div>
           </div>
         )}
       </div>
+
+      <div className="shelf-foot">
+        <div className="shelf-progress">
+          已定妆 <strong>{dressed}</strong>/{imageAssets.length}
+          {pendingCount > 0 && <span className="faint"> · 缺图 {pendingCount}</span>}
+          {batch && (
+            <span className="tag accent">
+              出图中 {batch.done}/{batch.total} · {batch.name}
+            </span>
+          )}
+          {project.assetsDone && <span className="tag ok">本阶段已完成</span>}
+        </div>
+        <div className="spacer" />
+        <button className="btn ghost sm" onClick={onGoShots}>
+          跳过，直接进分镜
+        </button>
+        <button className="btn primary" onClick={() => void finish()}>
+          确认完成 进入分镜 <IconFilm size={13} />
+        </button>
+      </div>
+
       {castOpen && (
         <CastPhotoDialog
           projectId={project.id}
           onClose={() => setCastOpen(false)}
           onSaved={(assetId) => {
-            setActiveId(assetId);
+            setDrawerId(assetId);
             void refresh();
           }}
         />
+      )}
+
+      {drawerAsset && <div className="shelf-drawer-mask" onClick={() => setDrawerId("")} />}
+      {drawerAsset && (
+        <div className="cv-drawer shelf-drawer">
+          <button className="cv-drawer-close" title="收起" onClick={() => setDrawerId("")}>
+            ×
+          </button>
+          <AssetInspector
+            key={drawerAsset.id}
+            project={project}
+            asset={drawerAsset}
+            activeVariant={coverOf(drawerAsset)?.id || ""}
+            jobs={jobs}
+            onRefresh={refresh}
+            onPickVariant={() => undefined}
+            onCoverMenu={(x, y, variantId) => setCoverMenu({ x, y, asset: drawerAsset, variantId })}
+            onDeleted={() => {
+              setDrawerId("");
+              void refresh();
+            }}
+          />
+        </div>
+      )}
+
+      {coverMenu && (
+        <div
+          style={{
+            position: "fixed",
+            left: coverMenu.x,
+            top: coverMenu.y,
+            zIndex: 9999,
+            minWidth: 168,
+            background: "var(--panel, #1b1e24)",
+            border: "1px solid var(--line, #2c313a)",
+            borderRadius: 8,
+            boxShadow: "0 8px 24px rgba(0,0,0,.45)",
+            padding: 4
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {(() => {
+            const picked = coverMenu.variantId ? coverMenu.asset.variants.find((v) => v.id === coverMenu.variantId) : null;
+            if (!picked) return null;
+            return (
+              <>
+                <div style={{ padding: "6px 10px", fontSize: 11.5, color: "var(--dim)" }}>
+                  图片操作 · {picked.label || "变体"}
+                </div>
+                {picked.id !== coverMenu.asset.cover && (
+                  <button
+                    className="btn ghost sm"
+                    style={{ width: "100%", justifyContent: "flex-start" }}
+                    onClick={async () => {
+                      const { asset } = coverMenu;
+                      setCoverMenu(null);
+                      try {
+                        await api.setCover(project.id, asset.id, picked.id);
+                        await refresh();
+                        toast(`已把「${picked.label || "变体"}」设为默认封面`);
+                      } catch (error) {
+                        toastError(error);
+                      }
+                    }}
+                  >
+                    设为默认封面
+                  </button>
+                )}
+                <button
+                  className="btn danger sm"
+                  style={{ width: "100%", justifyContent: "flex-start" }}
+                  onClick={async () => {
+                    const { asset } = coverMenu;
+                    setCoverMenu(null);
+                    if (!window.confirm(`删掉图片「${picked.label || "变体"}」？文件也一起删。`)) return;
+                    try {
+                      await api.deleteVariant(project.id, asset.id, picked.id);
+                      await refresh();
+                      toast("已删除这张图");
+                    } catch (error) {
+                      toastError(error);
+                    }
+                  }}
+                >
+                  删除这张图
+                </button>
+                <div style={{ height: 1, background: "var(--line, #2c313a)", margin: "4px 0" }} />
+              </>
+            );
+          })()}
+          <div style={{ padding: "6px 10px", fontSize: 11.5, color: "var(--dim)" }}>
+            设为默认封面 · {coverMenu.asset.name}
+          </div>
+          {coverMenu.asset.variants.map((v) => (
+            <button
+              key={v.id}
+              className="btn ghost sm"
+              style={{ width: "100%", justifyContent: "flex-start" }}
+              onClick={async () => {
+                const { asset } = coverMenu;
+                setCoverMenu(null);
+                if (v.id === asset.cover) return;
+                try {
+                  await api.setCover(project.id, asset.id, v.id);
+                  await refresh();
+                  toast(`已把「${v.label || "变体"}」设为默认封面`);
+                } catch (error) {
+                  toastError(error);
+                }
+              }}
+            >
+              {v.id === coverMenu.asset.cover ? "✓ " : ""}
+              {v.label || "变体"}
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -250,6 +817,7 @@ function AssetInspector({
   jobs,
   onRefresh,
   onPickVariant,
+  onCoverMenu,
   onDeleted
 }: {
   project: Project;
@@ -258,6 +826,7 @@ function AssetInspector({
   jobs: Job[];
   onRefresh: () => Promise<Project>;
   onPickVariant: (id: string) => void;
+  onCoverMenu: (x: number, y: number, variantId?: string) => void;
   onDeleted: () => void;
 }) {
   const [name, setName] = useState(asset.name);
@@ -272,8 +841,7 @@ function AssetInspector({
   const [viewsBusy, setViewsBusy] = useState(false);
   const [viewsStep, setViewsStep] = useState("");
 
-  const [workflows, setWorkflows] = useState<WorkflowInfo[]>([]);
-  const [wfKey, setWfKey] = useState(project.workflows.portrait || "charcard-fourref");
+  const wfKey = "charcard-fourref";
   const [stateJson, setStateJson] = useState("");
   const [sheetViews, setSheetViews] = useState<"four" | "five" | "six">("four");
   const [cardLayout, setCardLayout] = useState<"three" | "four">("three");
@@ -302,10 +870,6 @@ function AssetInspector({
     setVoice(asset.voice || {});
   }, [asset.id, asset.name, asset.desc, asset.type, asset.voice]);
 
-  useEffect(() => {
-    void api.listWorkflows().then((d) => setWorkflows(d.workflows)).catch(() => {});
-  }, []);
-
   // 换资产时把手填的 state_json 清掉，回到「自动按角色介绍生成」
   useEffect(() => {
     setStateJson("");
@@ -329,12 +893,9 @@ function AssetInspector({
     }
   };
 
-  const wfInfo = workflows.find((w) => w.key === wfKey);
-  const isCard = Boolean(wfInfo?.card);
-  // 四视图角色卡走自己的接口（/fourview），不跑通用「生成」
-  const fourOnly = wfKey === "charcard-fourref";
-  // 造型室只列造型类工作流，别把分段/超分/试音那些一堆都塞进下拉
-  const portraitWorkflows = workflows.filter((w) => w.key === "charcard-fourref" || /charcard|sixview|photoviews/.test(w.key));
+  // 造型室只出角色卡（三视图 / 四视图），没别的模板可选
+  const isCard: boolean = false;
+  const fourOnly: boolean = true;
 
   const cardSheet = async () => {
     setViewsBusy(true);
@@ -412,8 +973,9 @@ function AssetInspector({
     if (!text) return;
     setSoundBusy(true);
     try {
-      await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14), count: soundCount });
-      toast(`已排进队列，出音后出现在下面的素材库里（${soundCount} 段，种子不同）`);
+      const result = await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14), count: soundCount });
+      await onRefresh();
+      toast(`合成好 ${result.sounds.length} 段试音，听一遍挑最喜欢的点「设为参考音」`);
     } catch (error) {
       toastError(error);
     } finally {
@@ -423,7 +985,8 @@ function AssetInspector({
 
   const setReference = async (sid: string) => {
     try {
-      await api.setVoiceReference(project.id, asset.id, sid);
+      const out = await api.setVoiceReference(project.id, asset.id, sid);
+      if (out.asset?.voice) setVoice(out.asset.voice);
       await onRefresh();
       toast("已设为参考音色，之后出片会按这段的音色配音");
     } catch (error) {
@@ -433,7 +996,8 @@ function AssetInspector({
 
   const clearReference = async (sid: string) => {
     try {
-      await api.clearVoiceReference(project.id, asset.id, sid);
+      const out = await api.clearVoiceReference(project.id, asset.id, sid);
+      if (out.asset?.voice) setVoice(out.asset.voice);
       await onRefresh();
       toast("已取消参考音色，回到只用文字描述");
     } catch (error) {
@@ -441,7 +1005,7 @@ function AssetInspector({
     }
   };
 
-  /* 上传一段自己的录音当参考音色：存进资产、同时传进 ComfyUI，出片时直接克隆 */
+  /* 上传一段自己的录音当参考音色：存进资产，出片时直接克隆 */
   const uploadVoice = async (file: File) => {
     if (!file) return;
     setVoiceBusy(true);
@@ -449,6 +1013,7 @@ function AssetInspector({
       const form = new FormData();
       form.append("file", file);
       const out = await api.uploadVoice(project.id, asset.id, form);
+      if (out.asset?.voice) setVoice(out.asset.voice);
       await onRefresh();
       const seconds = out.seconds ? `${out.seconds.toFixed(1)} 秒` : "";
       toast(seconds ? `已上传（${seconds}），已经设为参考音色` : "已上传，已经设为参考音色");
@@ -556,8 +1121,8 @@ function AssetInspector({
           )}
           <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7, marginBottom: 6 }}>
             {cardLayout === "three"
-              ? "tela 展示页那张工作室角色卡的同款方案（MiniMax H3 Image，不是 Qwen）。拿左中栏选中的那张图当 <Picture 1>，出一张横排三联：正面去头身体 / 180° 背面去头身体 / 正面脸特写（左右两格没头，只定比例和衣服）。三格等宽、同一套服装与光线，一张卡就能当整部片 Ref2VA 的人物参考；默认 4608×3072（约 3 分钟），小一档更快。"
-              : "拿左中栏选中的那张图当 <Picture 1>，出一张 2×2 角色卡：左上正脸头肩、右上后脑头肩、左下无头身体正面、右下无头身体背面（下排故意不画头，用来定身长比例）；约 1–3 分钟。"}
+              ? "走 tela 的 H3 Image（主引擎，3072×2048 约 28 秒）。拿左中栏选中的那张图当 <Picture 1>，出一张横排三联：正面去头身体 / 180° 背面去头身体 / 正面脸特写（左右两格没头，只定比例和衣服）。三格等宽、同一套服装与光线，一张卡就能当整部片 Ref2VA 的人物参考；默认 3072×2048（约 28 秒），想要更细可以往上调档，但 4608×3072 时右格容易铺不满。"
+              : `拿左中栏选中的那张图当 <Picture 1>，出一张 2×2 角色卡：左上正脸头肩、右上后脑头肩、左下无头身体正面、右下无头身体背面（下排故意不画头，用来定身长比例）；约 1–3 分钟。走 tela 的 H3 Image。`}
           </div>
           <div className="row">
             <button className="btn primary" disabled={viewsBusy || !asset.variants.length} onClick={() => void cardSheet()}>
@@ -565,18 +1130,6 @@ function AssetInspector({
             </button>
             {viewsBusy && <span className="tag accent">{viewsStep}</span>}
           </div>
-        </div>
-        <div className="field">
-          <label>工作流</label>
-          <select className="select" value={wfKey} onChange={(e) => setWfKey(e.target.value)}>
-            {portraitWorkflows.map((w) => (
-              <option key={w.key} value={w.key}>
-                {w.name}
-                {w.builtin ? "（内置）" : ""}
-              </option>
-            ))}
-            {!portraitWorkflows.length && <option value="charcard-fourref">四视图角色卡（一张图四格）</option>}
-          </select>
         </div>
         <div className="field">
           <label>参考图（用当前选中的变体）</label>
@@ -642,7 +1195,7 @@ function AssetInspector({
         {isCard && (
           <>
             <div className="field">
-              <label>角色卡（Qwen-Image 2.1 · 四格双帧 · 去头身体）</label>
+              <label>角色卡（MiniMax H3 Image · 四格双帧 · 去头身体）</label>
               <div style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.7 }}>
                 标题 = {asset.name}；外貌锁定 / 服装锁定 = 这个角色的一致性描述；四格拍法（正面头肩 / 90° 侧头肩 / 正面去头身体 / 90° 侧去头身体）沿用模板。
                 <br />
@@ -794,12 +1347,12 @@ function AssetInspector({
               ))}
             </select>
             <button className="btn primary" disabled={!sampleText.trim() || soundBusy || !!soundJob} onClick={() => void generateSound()}>
-              {soundBusy ? "提交中…" : "生成"}
+              {soundBusy ? "合成中…" : "生成"}
             </button>
           </div>
           <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
-            走 SparkTTS，按上面四个档位合成；一次可出 1–4 段（每段换种子），听完挑一段点「设为参考音」，之后出片 H3
-            就照那段克隆音色。
+            走 SparkTTS，按上面四个档位合成；一次可出 1–4 段（每段换种子），听完挑一段点「设为参考音」，之后出片
+            就拿那段音频当音色引用。
           </div>
           <div className="row">
             <button className="btn ghost sm" disabled={voiceBusy} onClick={() => voiceInput.current?.click()}>
@@ -877,8 +1430,16 @@ function AssetInspector({
           </button>
         </div>
         {asset.variants.map((v) => (
-          <div key={v.id} className="row" style={{ fontSize: 11.5, color: "var(--dim)" }}>
-            <span style={{ width: 6, height: 6, borderRadius: 3, background: v.source === "comfy" ? "var(--accent)" : "#3a3f49" }} />
+          <div
+            key={v.id}
+            className="row"
+            style={{ fontSize: 11.5, color: "var(--dim)" }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onCoverMenu(e.clientX, e.clientY, v.id);
+            }}
+          >
+            <span style={{ width: 6, height: 6, borderRadius: 3, background: v.source === "comfy" || v.source === "tela" ? "var(--accent)" : "#3a3f49" }} />
             <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={v.label}>
               {v.label || "变体"}
               {v.id === asset.cover ? " · 封面" : ""}
@@ -887,6 +1448,23 @@ function AssetInspector({
             <span className="mono" style={{ color: "var(--faint)" }}>
               {v.source}
             </span>
+            {v.id !== asset.cover ? (
+              <button
+                className="btn ghost sm"
+                title="设为默认封面（参考图、列表缩略图都用这张）"
+                onClick={async () => {
+                  try {
+                    await api.setCover(project.id, asset.id, v.id);
+                    await onRefresh();
+                    toast("已设为默认封面");
+                  } catch (error) {
+                    toastError(error);
+                  }
+                }}
+              >
+                设为封面
+              </button>
+            ) : null}
             <button
               className="btn ghost sm"
               title="预览这张"

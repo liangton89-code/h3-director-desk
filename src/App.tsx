@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, agent as agentApi, engine as engineApi, tela as telaApi } from "./api";
+import { api, agent as agentApi, tela as telaApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
-import { linkDetail, linkText } from "./agentLink";
-import type { AgentLinkStatus, ComfyStatus, EngineStatus, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
+import type { AgentLinkStatus, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
+import { StoryView } from "./views/StoryView";
+import { SkillsView } from "./views/SkillsView";
 import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
@@ -11,22 +12,20 @@ import { StudioView } from "./views/StudioView";
 import { PrecheckDialog } from "./views/PrecheckDialog";
 import { ImageView } from "./views/ImageView";
 import TimelineView from "./views/TimelineView";
-import WorkflowsView from "./views/WorkflowsView";
-import CopilotDock from "./views/CopilotDock";
-import WorkflowSettings from "./views/WorkflowSettings";
-import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload, IconImage, IconClock, IconSpark, IconWand } from "./icons";
+import { SettingsDialog, OnboardingGate } from "./views/SettingsDialog";
+import { CopilotDock } from "./views/CopilotDock";
+import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload, IconImage, IconSpark, IconSettings } from "./icons";
 
-export type Tab = "projects" | "assets" | "images" | "timeline" | "flows" | "shots" | "director" | "studio";
+export type Tab = "projects" | "story" | "skills" | "assets" | "images" | "timeline" | "shots" | "director" | "studio";
 
-/** 不依赖当前项目的栏目：项目管理、图像视图、剪辑时间线、工作流都能单独用 */
-const STANDALONE: Tab[] = ["projects", "images", "timeline", "flows"];
+/** 不依赖当前项目的栏目：项目管理、创作流程、技能包、图像视图都能单独用 */
+const STANDALONE: Tab[] = ["projects", "story", "skills", "images"];
 
 const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Element }[] = [
+  { key: "story", label: "创作流程", icon: IconSpark },
   { key: "projects", label: "项目管理", icon: IconFolder },
   { key: "assets", label: "资产库", icon: IconLayers },
   { key: "images", label: "图像视图", icon: IconImage },
-  { key: "timeline", label: "剪辑时间线", icon: IconClock },
-  { key: "flows", label: "工作流", icon: IconWand },
   { key: "shots", label: "分镜编辑台", icon: IconFilm },
   { key: "director", label: "3D 导演台", icon: IconCube },
   { key: "studio", label: "生产台", icon: IconFactory }
@@ -34,10 +33,11 @@ const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Eleme
 
 const TAB_TITLE: Record<Tab, string> = {
   projects: "项目管理",
+  story: "创作流程（选题 → 大纲 → 剧本 → 审核）",
+  skills: "技能包与提示词模板",
   assets: "资产库",
   images: "图像视图（出图与修图）",
   timeline: "剪辑时间线",
-  flows: "工作流（自己跑 ComfyUI 工作流）",
   shots: "分镜编辑台与预览",
   director: "3D 导演台",
   studio: "生产台"
@@ -54,215 +54,22 @@ function fmtClock(seconds: number) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function SettingsDialog({
-  project,
-  patchProject,
-  onClose
-}: {
-  project: Project | null;
-  patchProject: (body: Partial<Project>) => Promise<void>;
-  onClose: () => void;
-}) {
-  const [form, setForm] = useState({ baseUrl: "", model: "", apiKey: "" });
-  const [info, setInfo] = useState<{ hasKey: boolean; keyTail: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    void api
-      .getSettings()
-      .then(({ settings }) => {
-        setForm({ baseUrl: settings.translate.baseUrl, model: settings.translate.model, apiKey: "" });
-        setInfo({ hasKey: settings.translate.hasKey, keyTail: settings.translate.keyTail });
-      })
-      .catch(toastError);
-  }, []);
-
-  const save = async () => {
-    setBusy(true);
-    try {
-      const { settings } = await api.patchSettings({
-        translate: { baseUrl: form.baseUrl, model: form.model, apiKey: form.apiKey }
-      });
-      setInfo({ hasKey: settings.translate.hasKey, keyTail: settings.translate.keyTail });
-      setForm((f) => ({ ...f, apiKey: "" }));
-      toast("设置已保存");
-    } catch (error) {
-      toastError(error);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" style={{ width: 920, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>设置</h3>
-          <span className="spacer" />
-          <button className="btn ghost sm" onClick={onClose}>
-            关闭
-          </button>
-        </div>
-        <div className="modal-body" style={{ maxHeight: "76vh", overflow: "auto" }}>
-          <div className="pane-head" style={{ paddingLeft: 0, paddingRight: 0 }}>
-            <h3>翻译接口</h3>
-            <span className="spacer" />
-            <button className="btn sm" disabled={busy} onClick={() => void save()}>
-              {busy ? "保存中…" : "保存"}
-            </button>
-          </div>
-          <p className="dialog-hint">
-            一键翻译分镜提示词用。填 OpenAI 兼容的地址即可（DeepSeek 就是 https://api.deepseek.com/v1，模型 deepseek-chat）。
-            也可以用环境变量 TRANSLATE_API_KEY / TRANSLATE_BASE_URL / TRANSLATE_MODEL。
-          </p>
-        <div className="field">
-          <label>接口地址</label>
-          <input
-            className="input"
-            value={form.baseUrl}
-            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-            placeholder="https://api.deepseek.com/v1"
-          />
-        </div>
-        <div className="field">
-          <label>模型</label>
-          <input
-            className="input"
-            value={form.model}
-            onChange={(e) => setForm({ ...form, model: e.target.value })}
-            placeholder="deepseek-chat"
-          />
-        </div>
-        <div className="field">
-          <label>API Key{info?.hasKey ? `（已存：…${info.keyTail}，留空表示不改）` : "（还没填）"}</label>
-          <input
-            className="input"
-            type="password"
-            value={form.apiKey}
-            onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-            placeholder={info?.hasKey ? "留空表示不改" : "sk-..."}
-          />
-        </div>
-
-          <div className="divider" />
-
-          <div className="pane-head" style={{ paddingLeft: 0, paddingRight: 0 }}>
-            <h3>工作流</h3>
-          </div>
-          <WorkflowSettings project={project} patchProject={patchProject} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** 把工作台接入任意 agent：展示 /api/agent/connect 的说明，可一键复制 */
-function AgentDialog({ onClose }: { onClose: () => void }) {
-  const [doc, setDoc] = useState("");
-  const [tools, setTools] = useState<string[]>([]);
-  const [link, setLink] = useState<AgentLinkStatus | null>(null);
-  const [busy, setBusy] = useState(true);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const [text, info] = await Promise.all([agentApi.doc(), agentApi.info()]);
-        setDoc(text);
-        setTools(info.agent.tools.map((tool) => tool.name));
-      } catch (error) {
-        toastError(error);
-      } finally {
-        setBusy(false);
-      }
-    })();
-  }, []);
-
-  // 接入状态：弹窗开着时每 10 秒问一次，agent 连上或退出会自己变
-  useEffect(() => {
-    let alive = true;
-    const read = () =>
-      agentApi
-        .status()
-        .then((res) => {
-          if (alive) setLink(res.status);
-        })
-        .catch(() => {});
-    void read();
-    const timer = window.setInterval(read, 10000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(doc);
-      toast("接入说明已复制，粘给任意 agent 就行");
-    } catch {
-      toast("复制失败，手动选中下面的文字复制");
-    }
-  };
-
-  return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>接入任意 agent</h3>
-          <button className="btn ghost sm" onClick={onClose}>
-            关闭
-          </button>
-        </div>
-        <div className="modal-body">
-          <p className="hint" style={{ marginTop: 0 }}>
-            这段话复制给 Claude Code / Codex / 任何支持 MCP 的 agent，它就能直接操作这个工作台：
-            {tools.length ? `共 ${tools.length} 个工具（${tools.join("、")}）` : "正在读取工具清单…"}
-          </p>
-          <div className="agent-state-row">
-            <span className={`agent-state ${link?.state || ""}`} title={linkDetail(link)}>
-              <i className="engine-dot" />
-              {linkText(link)}
-            </span>
-          </div>
-          <pre className="agent-doc">{busy ? "读取中…" : doc}</pre>
-        </div>
-        <div className="modal-foot">
-          <button className="btn" onClick={onClose}>
-            知道了
-          </button>
-          <button className="btn primary" onClick={() => void copy()} disabled={busy || !doc}>
-            复制说明
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
   const [tab, setTab] = useState<Tab>("projects");
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [showPrecheck, setShowPrecheck] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(true);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   // 服务端还活着吗：进程一死，SSE 只是静默断开，本地状态不会自己变，界面会一直挂着「运行中」
   const [serverAlive, setServerAlive] = useState(true);
-  const [comfy, setComfy] = useState<ComfyStatus | null>(null);
   const [has3d, setHas3d] = useState(true);
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [showAgent, setShowAgent] = useState(false);
-  const [copilotOpen, setCopilotOpen] = useState(() => localStorage.getItem("h3desk:copilot:open") !== "0");
-  const [engine, setEngine] = useState<EngineStatus | null>(null);
-  const [engineBusy, setEngineBusy] = useState(false);
-  // 引擎模式：一张卡同时只能跑一个引擎。tela / comfy 由实际状态推出来
-  const [modeBusy, setModeBusy] = useState<"" | "comfy" | "tela">("");
-  // 当前所处的引擎模式（真源是 localStorage 里的 director.engine，镜头页/生产台也写它）
-  const [modeNow, setModeNow] = useState<"comfy" | "tela">(() =>
-    localStorage.getItem("director.engine") === "tela" ? "tela" : "comfy"
-  );
+  const [gateClosed, setGateClosed] = useState(false);
+  const [link, setLink] = useState<AgentLinkStatus | null>(null);
   const [telaInfo, setTelaInfo] = useState<TelaStatus | null>(null);
   const [tick, setTick] = useState(0);
   const lastProject = useRef<string>("");
@@ -342,52 +149,21 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ComfyUI 状态
+  // AI 副驾接入状态：未连通时引导层挡住后面的操作
   useEffect(() => {
     let alive = true;
-    const tick = async () => {
-      try {
-        const status = await api.comfyStatus();
-        if (alive) setComfy(status);
-      } catch (error) {
-        if (alive) setComfy({ error: error instanceof Error ? error.message : String(error) });
-      }
-    };
-    void tick();
-    const timer = window.setInterval(tick, 8000);
+    const read = () =>
+      agentApi
+        .status()
+        .then((res) => {
+          if (alive) setLink(res.status);
+        })
+        .catch(() => {});
+    void read();
+    const timer = window.setInterval(read, 8000);
     return () => {
       alive = false;
       window.clearInterval(timer);
-    };
-  }, []);
-
-  // 引擎托管状态（工作台会自己拉起 ComfyUI）
-  useEffect(() => {
-    let alive = true;
-    const tick = async () => {
-      try {
-        const info = await engineApi.status();
-        if (alive) setEngine(info);
-      } catch {
-        /* 后台重启时会短暂失败，下一轮就好 */
-      }
-    };
-    void tick();
-    const timer = window.setInterval(tick, 5000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  // tela 是第二引擎（H3 视频专用）：只看状态，不自动拉起，免得白占一张卡
-  useEffect(() => {
-    const sync = () => setModeNow(localStorage.getItem("director.engine") === "tela" ? "tela" : "comfy");
-    window.addEventListener("director:engine", sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener("director:engine", sync);
-      window.removeEventListener("storage", sync);
     };
   }, []);
 
@@ -423,63 +199,6 @@ export default function App() {
       toastError(error);
     }
   }, [telaInfo]);
-
-  /** 一键切引擎模式：切 tela 就把 ComfyUI 进程停掉（连进程一起退）；切回就把 ComfyUI 拉起来 */
-  const switchMode = useCallback(
-    async (mode: "comfy" | "tela") => {
-      if (modeBusy) return;
-      setModeBusy(mode);
-      toast(mode === "tela" ? "正在停 ComfyUI、把整张卡腾给 tela…" : "正在拉起 ComfyUI（10~30 秒）…");
-      try {
-        const task = engineApi.mode(mode);
-        const info = await Promise.race([
-          task,
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("等太久了，刷新页面看状态（后端可能还在起）")), 200000)
-          )
-        ]);
-        setEngine(info.comfy);
-        setTelaInfo(info.tela);
-        localStorage.setItem("director.engine", mode);
-        setModeNow(mode);
-        window.dispatchEvent(new Event("director:engine"));
-        if (mode === "tela") toast(info.comfy?.ok ? "换不过去：ComfyUI 还占着 8188，看一眼日志" : "已切到 tela：ComfyUI 已退出，卡全给 tela 用");
-        else toast(info.comfy?.ok ? "已切回 ComfyUI" : "ComfyUI 没起来，看一眼 data/logs/comfyui.log");
-      } catch (error) {
-        toastError(error);
-        void engineApi.status().then(setEngine).catch(() => {});
-      } finally {
-        setModeBusy("");
-      }
-    },
-    [modeBusy]
-  );
-
-  const toggleEngine = useCallback(async () => {    if (engineBusy) {
-      toast("上一次操作还在跑，稍等一下");
-      return;
-    }
-    const wasOk = Boolean(engine?.ok);
-    setEngineBusy(true);
-    toast(wasOk ? "正在关掉工作台起的引擎…" : "正在拉起引擎，ComfyUI 大概要 10~30 秒");
-    try {
-      // 拉起最长等 3 分钟（引擎首次加载模型会慢），这里给一个上限，不至于永远转
-      const task = wasOk ? engineApi.stop() : engineApi.start();
-      const info = await Promise.race([
-        task,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("等太久了，请刷新页面看引擎状态（后端可能还在起）")), 200000))
-      ]);
-      setEngine(info);
-      if (info.ok) toast(info.owner === "self" ? "引擎已由工作台拉起" : "引擎本来就在跑");
-      else if (wasOk) toast("已关掉工作台起的引擎");
-      else toast(info.error || "引擎没起来，看一眼 data/logs/comfyui.log");
-    } catch (error) {
-      toastError(error);
-      void engineApi.status().then(setEngine).catch(() => {});
-    } finally {
-      setEngineBusy(false);
-    }
-  }, [engine, engineBusy]);
 
   // 任务队列走 SSE
   useEffect(() => {
@@ -587,6 +306,11 @@ export default function App() {
     [jobs, project?.id]
   );
 
+  const copilotScope = useMemo(() => {
+    if (!project || (tab !== "shots" && tab !== "director") || !selection.shotId) return null;
+    return { kind: "shot" as const, id: selection.shotId, view: tab };
+  }, [project, tab, selection.shotId]);
+
   // 顶栏任务状态：全局找，不限于当前项目
   const runningTask = jobs.find((j) => j.status === "running") || null;
   const queuedCount = jobs.filter((j) => j.status === "queued").length;
@@ -604,7 +328,7 @@ export default function App() {
   const pct = eta ? Math.max(2, Math.min(99, Math.round((liveElapsed / eta) * 100))) : 0;
   void tick;
 
-  const comfyOn = !!comfy && !comfy.error;
+  const telaOn = Boolean(telaInfo?.ready);
 
   return (
     <div className={`shell${copilotOpen ? " docked" : ""}`}>
@@ -623,7 +347,11 @@ export default function App() {
         ))}
         <div className="rail-spacer" />
         {runningJob && <span className="tag accent mono" title="正在跑">·</span>}
-        <span className={`rail-dot ${comfyOn ? "on" : "off"}`} title={comfyOn ? `ComfyUI 在线 · ${comfy?.gpu || ""}` : "ComfyUI 离线"} />
+        <span className={`rail-dot ${telaOn ? "on" : "off"}`} title={telaOn ? `tela 在线 · 显存剩 ${telaInfo?.vramFreeGb ?? "-"} GB` : "tela 待命"} />
+        <button className="rail-btn rail-btn-settings" title="设置" onClick={() => setShowSettings(true)}>
+          <IconSettings size={18} />
+          <span className="rail-btn-label">设置</span>
+        </button>
       </nav>
 
       <div className="main">
@@ -674,11 +402,6 @@ export default function App() {
                 服务已断开
               </span>
             )}
-            {comfy && (
-              <span className={`tag ${comfyOn ? "ok" : "err"}`} title={comfy.error || ""}>
-                {comfyOn ? `ComfyUI · ${comfy.gpu || "GPU"}` : "ComfyUI 离线"}
-              </span>
-            )}
             {project && (
               <button
                 className="btn ghost sm"
@@ -698,77 +421,24 @@ export default function App() {
                 <IconDownload size={14} /> 导出 zip
               </a>
             )}
-            <div
-              className="engine-mode"
-              title="引擎模式：一张卡一次只能跑一个引擎。切到 tela 会先把 ComfyUI 进程停掉（腾整张卡），切回来再把 ComfyUI 拉起"
-            >
-              <button
-                className={`engine-mode-btn${modeNow === "comfy" ? " on" : ""}`}
-                disabled={Boolean(modeBusy)}
-                onClick={() => void switchMode("comfy")}
-              >
-                {modeBusy === "comfy" ? "拉起中…" : "ComfyUI"}
-              </button>
-              <button
-                className={`engine-mode-btn${modeNow === "tela" ? " on" : ""}`}
-                disabled={Boolean(modeBusy)}
-                onClick={() => void switchMode("tela")}
-              >
-                {modeBusy === "tela" ? "切换中…" : "tela"}
-              </button>
-            </div>
             <button
-              className={`engine-pill${engine?.ok ? " on" : ""}${engine?.starting || engineBusy ? " wait" : ""}`}
-              title={
-                engine?.ok
-                  ? `引擎在跑（${engine.owner === "self" ? "工作台自己起的" : "外部已有实例"}）${engine.pid ? ` pid ${engine.pid}` : ""}\n点一下关掉`
-                  : modeNow === "tela"
-                    ? "ComfyUI 已停（tela 模式下整张卡给 tela）；点一下只拉起 ComfyUI，建议用顶栏「引擎模式」切回去"
-                    : `引擎没起来${engine?.error ? `：${engine.error}` : ""}\n点一下拉起`
-              }
-              onClick={() => void toggleEngine()}
+              className={`btn ghost sm${copilotOpen ? " active" : ""}`}
+              title="打开/收起右侧 AI 副驾（对话交给当前接入的 agent 执行）"
+              onClick={() => setCopilotOpen((v) => !v)}
             >
-              <span className="engine-dot" />
-              {engineBusy
-                ? "引擎 · 处理中"
-                : engine?.starting
-                  ? "引擎启动中"
-                  : engine?.ok
-                    ? engine.owner === "self"
-                      ? "引擎 · 自起"
-                      : "引擎 · 外部"
-                    : modeNow === "tela"
-                      ? "引擎 · 停（tela 模式）"
-                      : "引擎 · 离线"}
+              <IconSpark size={14} /> AI 副驾
             </button>
             <button
-              className={`engine-pill${telaInfo?.ready ? " on" : modeNow === "tela" ? " wait" : ""}`}
+              className={`engine-pill${telaInfo?.ready ? " on" : " wait"}`}
               title={
                 telaInfo?.ready
                   ? `tela 在跑（H3 视频专用引擎）· 显存剩 ${telaInfo.vramFreeGb ?? "-"} / ${telaInfo.vramTotalGb ?? "-"} GB · 已渲染 ${telaInfo.renders ?? 0} 次\n点一下释放显存`
-                  : modeNow === "tela"
-                    ? "tela 模式已开：下次选 tela 出片时会自动拉起（不预先占显存）"
-                    : `tela 没在跑${telaInfo?.error ? `：${telaInfo.error}` : ""}\n选 tela 出片时会自动拉起`
+                  : `tela 没在跑${telaInfo?.error ? `：${telaInfo.error}` : ""}\n出片时会自动拉起`
               }
               onClick={() => void freeTela()}
             >
               <span className="engine-dot" />
-              {telaInfo?.ready ? `tela · ${telaInfo.vramFreeGb ?? "-"}G` : modeNow === "tela" ? "tela · 待命" : "tela · 停"}
-            </button>
-            <button
-              className={`btn ghost sm${copilotOpen ? " on" : ""}`}
-              title="AI 副驾（在任何栏目都能让它直接干活）"
-              onClick={() => {
-                setCopilotOpen((open) => {
-                  localStorage.setItem("h3desk:copilot:open", open ? "0" : "1");
-                  return !open;
-                });
-              }}
-            >
-              <IconSpark size={14} /> AI 副驾
-            </button>
-            <button className="btn ghost sm" title="把工作台接入任意 agent（MCP 接入说明）" onClick={() => setShowAgent(true)}>
-              接入
+              {telaInfo?.ready ? `tela · ${telaInfo.vramFreeGb ?? "-"}G` : "tela · 待命"}
             </button>
             <button
               className={`btn ghost sm env-pill${precheck && !precheck.passed ? " bad" : precheck ? " good" : ""}`}
@@ -780,9 +450,6 @@ export default function App() {
               onClick={() => setShowPrecheck(true)}
             >
               环境{precheck ? (precheck.passed ? " ✓" : ` · ${precheck.errors}`) : ""}
-            </button>
-            <button className="btn ghost sm" title="设置（翻译接口 · 工作流）" onClick={() => setShowSettings(true)}>
-              设置
             </button>
           </div>
         </header>
@@ -800,14 +467,23 @@ export default function App() {
           {tab === "images" && <ImageView />}
 
           {tab === "timeline" && <TimelineView />}
-              {tab === "flows" && <WorkflowsView />}
 
-          {tab !== "projects" && tab !== "images" && tab !== "timeline" && !project && (
+          {tab !== "projects" && tab !== "skills" && tab !== "images" && tab !== "timeline" && !project && (
             <div className="empty">还没有选项目</div>
           )}
 
+          {tab === "skills" && <SkillsView />}
+
+          {project && tab === "story" && <StoryView project={project} setProject={setProject} />}
+
           {project && tab === "assets" && (
-            <AssetsView project={project} setProject={setProject} jobs={jobs} />
+            <AssetsView
+              project={project}
+              setProject={setProject}
+              jobs={jobs}
+              patchProject={patchProject}
+              onGoShots={() => setTab("shots")}
+            />
           )}
 
           {project && tab === "shots" && (
@@ -841,25 +517,21 @@ export default function App() {
 
       <CopilotDock
         open={copilotOpen}
-        onClose={() => {
-          setCopilotOpen(false);
-          localStorage.setItem("h3desk:copilot:open", "0");
-        }}
+        onClose={() => setCopilotOpen(false)}
         project={project}
+        scope={copilotScope}
         onApplied={() => {
           if (project) void reloadProject(project.id);
         }}
       />
 
+      {link && link.state !== "online" && !gateClosed && (
+        <OnboardingGate link={link} onOpenSettings={() => setShowSettings(true)} onClose={() => setGateClosed(true)} />
+      )}
       {showPrecheck && <PrecheckDialog onClose={() => setShowPrecheck(false)} />}
       {showSettings && (
-        <SettingsDialog
-          project={project}
-          patchProject={patchProject}
-          onClose={() => setShowSettings(false)}
-        />
+        <SettingsDialog link={link} onClose={() => setShowSettings(false)} />
       )}
-      {showAgent && <AgentDialog onClose={() => setShowAgent(false)} />}
 
       {toastMsg && <div className={`toast${toastMsg.error ? " err" : ""}`}>{toastMsg.text}</div>}
     </div>

@@ -186,12 +186,39 @@ export async function pruneMissingMedia(project) {
   return changed;
 }
 
-export async function saveProject(project) {
+/** 旧的读-改-写快照保存时，把磁盘上新落位的变体/声音补回来，避免并发把已生成的素材登记覆盖掉 */
+async function mergeAssetMedia(project) {
+  const disk = await readJson(projectFile(projectDir(project.id)));
+  if (!disk?.assets || !Array.isArray(project.assets)) return;
+  for (const asset of project.assets) {
+    const old = disk.assets.find((a) => a.id === asset.id);
+    if (!old) continue;
+    for (const field of ["variants", "sounds"]) {
+      const have = new Set((asset[field] || []).map((v) => v && v.id));
+      const extra = [];
+      for (const v of old[field] || []) {
+        if (!v || !v.id || have.has(v.id)) continue;
+        if (field === "variants" && !v.file) continue;
+        if (v.file) {
+          const ok = await fsp.access(assetPath(project.id, asset.id, v.file)).then(() => true).catch(() => false);
+          if (!ok) continue;
+        }
+        extra.push(v);
+      }
+      if (extra.length) asset[field] = [...(asset[field] || []), ...extra];
+    }
+  }
+}
+
+export async function saveProject(project, opts = {}) {
   project.updatedAt = new Date().toISOString();
   // 同一个项目的写盘串行化：并行请求（比如镜头 + 项目同时改）不会互相覆盖
   const key = project.id;
   const prev = saveQueues.get(key) || Promise.resolve();
-  const next = prev.catch(() => {}).then(() => writeJson(projectFile(projectDir(project.id)), project));
+  const next = prev.catch(() => {}).then(async () => {
+    if (!opts.fresh) await mergeAssetMedia(project);
+    await writeJson(projectFile(projectDir(project.id)), project);
+  });
   saveQueues.set(key, next);
   try {
     await next;
@@ -199,6 +226,28 @@ export async function saveProject(project) {
     if (saveQueues.get(key) === next) saveQueues.delete(key);
   }
   return project;
+}
+
+/**
+ * 按项目串行的读-改-写：锁内重新读最新 project.json，交给 fn 修改，再写回。
+ * 出图这类长耗时操作结束后必须用它落位，否则并发请求会互相覆盖（已生成的图丢失登记）。
+ */
+const mutateQueues = new Map();
+export async function updateProject(id, fn) {
+  const prev = mutateQueues.get(id) || Promise.resolve();
+  const job = prev.catch(() => {}).then(async () => {
+    const project = await loadProject(id);
+    const result = await fn(project);
+    await saveProject(project, { fresh: true });
+    return result;
+  });
+  const tail = job.catch(() => {});
+  mutateQueues.set(id, tail);
+  try {
+    return await job;
+  } finally {
+    if (mutateQueues.get(id) === tail) mutateQueues.delete(id);
+  }
 }
 
 export async function deleteProject(id) {
