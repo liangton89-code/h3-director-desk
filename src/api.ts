@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryData, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -65,8 +65,13 @@ export const api = {
     request<{ ok: boolean; source: StorySource; project: Project }>(`/api/projects/${pid}/story/source`, { method: "POST", ...json(body) }),
   storyTopicSave: (pid: string, body: { topic: StoryTopic }) =>
     request<{ ok: boolean; topic: StoryTopic; project: Project }>(`/api/projects/${pid}/story/topic-save`, { method: "POST", ...json(body) }),
+  storyTopicAuto: (pid: string, body: { agentKey?: string; sessionId?: string } = {}) =>
+    request<{ ok: boolean; topic: StoryTopic; fallback?: boolean; note?: string }>(`/api/projects/${pid}/story/topic-auto`, { method: "POST", ...json(body) }),
   storyApply: (pid: string, body: { number: number; replace?: boolean }) =>
     request<{ ok: boolean; chapters: Chapter[]; project: Project }>(`/api/projects/${pid}/story/apply`, { method: "POST", ...json(body) }),
+  storyAuto: (pid: string, body: { agentKey?: string; sessionId?: string } = {}) =>
+    request<{ ok: boolean; started: boolean } & StoryAutoStatus>(`/api/projects/${pid}/story/auto`, { method: "POST", ...json(body) }),
+  storyAutoStatus: (pid: string) => request<{ ok: boolean } & StoryAutoStatus>(`/api/projects/${pid}/story/auto-status`),
 
   /* 技能包仓库：80 个 skill 原文 + 六条链路模板，可改可换绑 */
   skills: () => request<{ ok: boolean } & SkillCatalog>("/api/skills"),

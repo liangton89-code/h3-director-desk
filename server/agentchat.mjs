@@ -10,6 +10,7 @@ import * as refs from "./refs.mjs";
 import { beginPreviewTurn, endPreviewTurn } from "./tools.mjs";
 import { chatDoubao } from "./doubao.mjs";
 import { translateText } from "./translate.mjs";
+import * as storyline from "./storyline.mjs";
 
 const DSH_DIR_DEFAULT = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Programs", "DeepSeek Harness");
 
@@ -20,8 +21,32 @@ function findDsh() {
   return { exe, bin };
 }
 
+const SCOPE_FILE = () => path.join(store.DATA_DIR, "copilot-scope.json");
+
+function lockScope(scope) {
+  return {
+    projectId: String(scope?.projectId || ""),
+    kind: String(scope?.kind || ""),
+    id: String(scope?.id || "")
+  };
+}
+
+function writeDoubaoScope(scope) {
+  const file = SCOPE_FILE();
+  fs.mkdirSync(store.DATA_DIR, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...lockScope(scope), at: Date.now() }), "utf8");
+}
+
+function clearDoubaoScope() {
+  try {
+    fs.unlinkSync(SCOPE_FILE());
+  } catch {
+    /* 没有就算了 */
+  }
+}
+
 // 给 headless profile 补上：已保存账号凭证 + 工作台 MCP
-function patchFile({ preview = false } = {}) {
+function patchFile({ preview = false, scope = null } = {}) {
   const nodeCandidates = [
     process.env.NODE_EXE,
     "C:\\Program Files\\nodejs\\node.exe",
@@ -30,6 +55,7 @@ function patchFile({ preview = false } = {}) {
   const node = nodeCandidates.find((file) => fs.existsSync(file)) || "node";
   const mcp = path.join(store.ROOT, "server", "mcp.mjs");
   const workbench = `http://127.0.0.1:${process.env.PORT || 8787}`;
+  const scopeJson = JSON.stringify(lockScope(scope)).replace(/'/g, "''");
   const yml = `# 由工作台 AI 副驾自动生成
 - id: credentials
   disabled: false
@@ -49,6 +75,7 @@ function patchFile({ preview = false } = {}) {
         env:
           H3DESK_WORKBENCH: '${workbench}'
           H3DESK_PREVIEW: '${preview ? "shot" : ""}'
+          H3DESK_SCOPE: '${scopeJson}'
         toolCallTimeoutMs: 120000
         failOnStartupError: false
         reconnect: { enabled: true, initialDelayMs: 500, maxDelayMs: 30000, maxAttempts: 10 }
@@ -77,18 +104,20 @@ function dshPrompt({ message, projectId, projectTitle, preview }) {
     `你是 H3 导演工作台的右侧「AI 副驾」。用户在工作台里对你说话，请直接完成需求。\n` +
     `规则：工作台里的项目、剧本、分镜、资产、时间线等数据，只能通过 mcp__h3desk__ 工具读取和修改；` +
     `不要使用 pwsh、读文件、搜索源码等开发工具去查工作台数据，也不要修改工作台源码。` +
+    `你只处理消息里【当前界面】指定的那一个对象：不要修改其他对象，也不要扫描或改动整个项目；` +
+    `如果消息说没有选中可编辑的对象，就只回答或提示用户先在左边点选要处理的对象，不要调用写入工具（会被拦截）。` +
     how +
     `完成后用简短中文说明做了什么。\n${project}\n\n用户说：${message}`
   );
 }
 
-function dshChat({ message, projectId, projectTitle, sessionId, preview, rawPrompt }, onLine, onSpawn) {
+function dshChat({ message, projectId, projectTitle, sessionId, preview, scope, rawPrompt }, onLine, onSpawn) {
   const paths = findDsh();
   if (!paths) {
     onLine({ type: "error", message: "找不到 DeepSeek Harness（DSH）安装路径，可设置环境变量 DSH_EXECUTABLE 指向 DeepSeek Harness.exe" });
     return Promise.resolve(null);
   }
-  const patch = patchFile({ preview });
+  const patch = patchFile({ preview, scope });
   const args = [paths.bin, "--profile", "headless", "--patch", patch, "--json"];
   if (sessionId) args.push("--session-id", sessionId);
   args.push("--add-dir", store.ROOT, "-");
@@ -236,7 +265,8 @@ export async function translate({ text, agentKey, sessionId, projectId, projectT
       };
       if (useDsh) {
         dshChat(
-          { message: prompt, projectId, projectTitle, sessionId, preview: false, rawPrompt: prompt },
+          // 翻译是无状态任务：每次开新会话，避免几十个镜头共用一个副驾会话把上下文撑爆后批量失败
+          { message: prompt, projectId, projectTitle, sessionId: "", preview: false, rawPrompt: prompt },
           onLine,
           (proc) => {
             child = proc;
@@ -266,7 +296,254 @@ export async function translate({ text, agentKey, sessionId, projectId, projectT
   }
 }
 
-const VIEW_LABEL = { shots: "分镜编辑台", director: "3D 导演台", assets: "资产库" };
+function extractTopicJson(raw) {
+  const text = String(raw || "").trim();
+  const blocks = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]);
+  for (const candidate of [...blocks, text]) {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start < 0 || end <= start) continue;
+    try {
+      const parsed = JSON.parse(candidate.slice(start, end + 1));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      /* 继续找下一个候选 */
+    }
+  }
+  return null;
+}
+
+function cleanTopic(raw) {
+  const t = {};
+  if (typeof raw.title === "string" && raw.title.trim()) t.title = raw.title.trim();
+  if (Array.isArray(raw.genres)) {
+    t.genres = raw.genres
+      .map((g) => String(g).trim())
+      .filter(Boolean)
+      .slice(0, 2);
+  }
+  for (const key of ["audience", "tone", "style", "ending", "language", "notes", "episodeDuration"]) {
+    if (typeof raw[key] === "string" && raw[key].trim()) t[key] = raw[key].trim();
+  }
+  if (raw.totalEpisodes != null) {
+    const n = Math.round(Number(raw.totalEpisodes));
+    if (Number.isFinite(n)) t.totalEpisodes = Math.max(1, Math.min(200, n));
+  }
+  if (Array.isArray(raw.supplements)) {
+    const items = raw.supplements
+      .filter((x) => x && typeof x === "object")
+      .map((x) => ({ title: String(x.title || "").trim(), body: String(x.body || "").trim() }))
+      .filter((x) => x.title || x.body);
+    if (items.length) t.supplements = items;
+  }
+  if (!t.title) throw new Error("选题结果缺少标题");
+  return t;
+}
+
+// 从已导入的剧本原文自动分析出一份「选题草稿」：交给当前副驾按导演大师技能拆字段，只返回草稿、不写入。
+export async function analyzeScriptTopic({ project, projectTitle, agentKey, sessionId }) {
+  const title = projectTitle || project?.title || "";
+  const fallback = (note) => ({ topic: storyline.basicTopic(project), fallback: true, note });
+  const link = await agentdoc.status();
+  const wantedKey = String(agentKey || "");
+  const client = pickClient(link, wantedKey);
+  if (wantedKey && !client) {
+    throw Object.assign(new Error("所选的 agent 已不在接入列表里，请重新选择"), { status: 400 });
+  }
+  if (!client || !client.online) return fallback("AI 副驾未接入");
+  const name = client.name || "";
+  const useDsh = /dsh/i.test(name);
+  const useDoubao = /豆包|doubao/i.test(name);
+  if (!useDsh && !useDoubao) return fallback(`所选 agent（${client.label || name}）暂不支持自动分析选题`);
+
+  const prompt = [
+    "请对当前工作台项目执行「从剧本分析选题」。",
+    `项目：${title}（id: ${project.id}）`,
+    "步骤：调用工作台的 story_topic_from_script_context 工具（DSH 里工具名带 mcp__h3desk__ 前缀），传入当前项目 id，拿到选题规则 system 和剧本原文输入 input；按规则分析原文。",
+    "不要调用 story_topic_save 或任何写入类工具，不要保存，只生成草稿。",
+    "最终回复只输出一个 JSON 对象，不要 markdown 代码块、不要解释；键只用 title、genres、audience、tone、style、ending、totalEpisodes、language、notes、supplements、episodeDuration（有值才给）。"
+  ].join("\n");
+
+  let child = null;
+  const cancelled = false;
+  const runAgent = (text) =>
+    new Promise((resolve, reject) => {
+      let finalText = "";
+      let streamedText = "";
+      let errorMessage = "";
+      const onLine = (event) => {
+        if (event?.type === "final" && event.text) finalText = String(event.text);
+        else if (event?.type === "text" && event.text) streamedText += String(event.text);
+        else if (event?.type === "error") errorMessage = String(event.message || "未知错误");
+      };
+      const done = () => {
+        if (errorMessage) reject(new Error(errorMessage));
+        else resolve(finalText || streamedText);
+      };
+      if (useDsh) {
+        dshChat({ message: text, projectId: project.id, projectTitle: title, sessionId, preview: false, rawPrompt: text }, onLine, (proc) => {
+          child = proc;
+        })
+          .then(done)
+          .catch(reject);
+      } else {
+        chatDoubao({ message: text, projectId: project.id, projectTitle: title }, onLine, () => cancelled)
+          .then(done)
+          .catch(reject);
+      }
+    });
+
+  beginPreviewTurn();
+  try {
+    const reply = await runAgent(prompt).catch((error) => {
+      throw new Error(error instanceof Error ? error.message : String(error));
+    });
+    const parsed = extractTopicJson(reply);
+    if (!parsed) return fallback("AI 副驾没有返回可用的选题 JSON");
+    return { topic: cleanTopic(parsed), fallback: false };
+  } catch (error) {
+    return fallback(error instanceof Error ? error.message : String(error));
+  } finally {
+    endPreviewTurn();
+    try {
+      child?.kill();
+    } catch {
+      /* 已退出 */
+    }
+  }
+}
+
+/** 从 AI 回复里取第一个 JSON 对象（代码块或全文都行）。 */
+export function extractJsonObject(raw) {
+  return extractTopicJson(raw);
+}
+
+/** 选一个可用的副驾（DSH 或豆包）；不可用时抛出带 status 的错误。 */
+export async function pickOnlineAgent(agentKey) {
+  const link = await agentdoc.status();
+  const wantedKey = String(agentKey || "");
+  const client = pickClient(link, wantedKey);
+  if (wantedKey && !client) {
+    throw Object.assign(new Error("所选的 agent 已不在接入列表里，请重新选择"), { status: 400 });
+  }
+  if (!client || !client.online) {
+    throw Object.assign(new Error("AI 副驾未接入或不在线（请先接入 DeepSeek Harness 或豆包）"), { status: 400 });
+  }
+  const name = client.name || "";
+  const useDsh = /dsh/i.test(name);
+  const useDoubao = !useDsh && /豆包|doubao/i.test(name);
+  if (!useDsh && !useDoubao) {
+    throw Object.assign(
+      new Error(`所选 agent（${client.label || name}）暂不支持在工作台内自动生成，请改选 DeepSeek Harness 或豆包`),
+      { status: 400 }
+    );
+  }
+  return { client, name, useDsh, useDoubao };
+}
+
+/** 让当前副驾直接回答一段提示词，返回最终文本（不做任何写入）。 */
+export async function runAgentText({ prompt, projectId, projectTitle, agentKey, sessionId }) {
+  const { useDsh } = await pickOnlineAgent(agentKey);
+  let child = null;
+  let cancelled = false;
+  let timer = null;
+  const runAgent = (text) =>
+    new Promise((resolve, reject) => {
+      let finalText = "";
+      let streamedText = "";
+      let errorMessage = "";
+      const onLine = (event) => {
+        if (event?.type === "final" && event.text) finalText = String(event.text);
+        else if (event?.type === "text" && event.text) streamedText += String(event.text);
+        else if (event?.type === "error") errorMessage = String(event.message || "未知错误");
+      };
+      const done = () => {
+        if (errorMessage) reject(new Error(errorMessage));
+        else resolve(finalText || streamedText);
+      };
+      if (useDsh) {
+        dshChat(
+          { message: text, projectId, projectTitle, sessionId, preview: false, rawPrompt: text },
+          onLine,
+          (proc) => {
+            child = proc;
+          }
+        )
+          .then(done)
+          .catch(reject);
+      } else {
+        chatDoubao({ message: text, projectId, projectTitle }, onLine, () => cancelled)
+          .then(done)
+          .catch(reject);
+      }
+    });
+
+  try {
+    const result = await Promise.race([
+      runAgent(prompt),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          cancelled = true;
+          try {
+            child?.kill();
+          } catch {
+            /* 已退出 */
+          }
+          reject(new Error("AI 副驾生成超时（10 分钟）"));
+        }, 10 * 60 * 1000);
+      })
+    ]);
+    if (!String(result || "").trim()) throw new Error("AI 副驾没有返回内容");
+    return String(result);
+  } finally {
+    clearTimeout(timer);
+    cancelled = true;
+    try {
+      child?.kill();
+    } catch {
+      /* 已退出 */
+    }
+  }
+}
+
+const VIEW_LABEL = { shots: "分镜编辑台", director: "3D 导演台", assets: "资产库", story: "创作流程" };
+
+const STORY_SCOPE_LABEL = {
+  story_topic: "选题",
+  story_outline: "大纲",
+  story_episode: "分集剧本",
+  story_review: "审核"
+};
+
+function storyScopeContext(project, scopeRef, view) {
+  let story;
+  try {
+    story = storyline.storyOf(project);
+  } catch (error) {
+    return `（剧本数据读不出来：${error instanceof Error ? error.message : String(error)}）`;
+  }
+  const no = Number(scopeRef.id) || 1;
+  let label = STORY_SCOPE_LABEL[scopeRef.kind] || scopeRef.kind;
+  let payload;
+  if (scopeRef.kind === "story_topic") payload = { topic: story.topic || null };
+  else if (scopeRef.kind === "story_outline") payload = { outline: story.outline || null };
+  else if (scopeRef.kind === "story_episode") {
+    label += `· 第${no}集`;
+    payload = { number: no, episode: story.episodes?.[String(no)] || null };
+  } else {
+    label += `· 第${no}集`;
+    payload = {
+      number: no,
+      episode: story.episodes?.[String(no)] || null,
+      review: story.episodes?.[String(no)]?.review || null
+    };
+  }
+  return (
+    `【当前界面】用户正停在「${view}」，左边当前正在编辑/选中的是「${label}」这一张卡（项目 ${project.id}）。` +
+    `这是这轮唯一可改的对象，不用再 @、也不用先问改哪张卡；只能改它，不要改动其他卡、其他集数或整个项目；` +
+    `下面就是它现在的完整内容：\n${JSON.stringify(payload, null, 2)}`
+  );
+}
 
 export async function chat({ message, projectId, projectTitle, sessionId, agentKey, refs: refList, scope }, res) {
   const text = String(message || "").trim();
@@ -274,32 +551,68 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
     res.status(400).json({ ok: false, error: "消息为空" });
     return;
   }
-  let context = "";
+  const contextParts = [];
   let previewShot = null;
   const picked = Array.isArray(refList) ? refList : [];
   const scopeRef = refs.resolveScope(scope);
-  const useScope = Boolean(scopeRef) && !picked.length && projectId;
-  if (projectId && (picked.length || useScope)) {
+  let project = null;
+  if (projectId) {
     try {
-      const project = await store.loadProject(projectId);
-      const used = useScope ? [scopeRef] : picked;
-      const header = useScope
-        ? `【当前界面】用户正停在「${VIEW_LABEL[String(scope?.view || "")] || "当前栏目"}」，选中的这一条就是这轮的修改目标，不用再 @、也不用先问改哪条（项目 ${project.id}；分镜词与素材可改）`
-        : undefined;
-      context = refs.refContext(project, used, header);
-      const shots = refs.resolveRefs(project, used).filter((item) => item.kind === "shot");
-      if (shots.length === 1) {
-        previewShot = {
-          projectId: project.id,
-          shotId: shots[0].id,
-          label: refs.shotTitle(shots[0].chapter, shots[0].shot),
-          before: String(shots[0].shot.prompt || "")
-        };
-      }
+      project = await store.loadProject(projectId);
     } catch (error) {
-      context = `（用户 @ 的内容读不出来：${error instanceof Error ? error.message : String(error)}）`;
+      contextParts.push(`（项目读不出来：${error instanceof Error ? error.message : String(error)}）`);
     }
   }
+  const view = VIEW_LABEL[String(scope?.view || "")] || "当前栏目";
+  let validScope = null;
+  if (project && scopeRef) {
+    if (scopeRef.kind === "shot" || scopeRef.kind === "asset") {
+      if (refs.resolveRefs(project, [scopeRef]).length) validScope = scopeRef;
+    } else validScope = scopeRef;
+  }
+  if (project) {
+    if (validScope) {
+      if (validScope.kind === "shot" || validScope.kind === "asset") {
+        const header =
+          `【当前界面】用户正停在「${view}」，左边当前选中的这一条就是这轮唯一可改的对象（项目 ${project.id}）：` +
+          `不用再 @、也不用先问改哪条；只能改它，不要改动其他对象或整个项目。`;
+        const ctx = refs.refContext(project, [validScope], header);
+        if (ctx) contextParts.push(ctx);
+        if (validScope.kind === "shot") {
+          const item = refs.resolveRefs(project, [validScope]).find((row) => row.kind === "shot");
+          if (item) {
+            previewShot = {
+              projectId: project.id,
+              shotId: item.id,
+              label: refs.shotTitle(item.chapter, item.shot),
+              before: String(item.shot.prompt || "")
+            };
+          }
+        }
+      } else {
+        contextParts.push(storyScopeContext(project, validScope, view));
+      }
+    } else {
+      contextParts.push(
+        `【当前界面】用户正停在「${view}」，但没有选中可编辑的对象：这轮只允许查看和回答，不要调用任何写入/改动工具（会被拦截）；` +
+          `如果要改动，请提示用户先在左边点选要处理的对象。`
+      );
+    }
+    if (picked.length) {
+      const pickedCtx = refs.refContext(
+        project,
+        picked,
+        `【用户 @ 的参考内容】（只读参考；这轮只能改当前界面的对象，不能改这些被引用的对象）`
+      );
+      if (pickedCtx) contextParts.push(pickedCtx);
+    }
+  }
+  const context = contextParts.join("\n\n");
+  const scopeLocked = {
+    projectId: project?.id || String(projectId || ""),
+    kind: validScope?.kind || "",
+    id: validScope?.id || ""
+  };
   const agentMessage = [text, context, previewShot ? PREVIEW_PROMPT : ""].filter(Boolean).join("\n\n");
   const link = await agentdoc.status();
   const wantedKey = String(agentKey || "");
@@ -343,7 +656,7 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
     }
     if (!name || /dsh/i.test(name)) {
       const result = await dshChat(
-        { message: agentMessage, projectId, projectTitle, sessionId, preview: Boolean(previewShot) },
+        { message: agentMessage, projectId, projectTitle, sessionId, preview: Boolean(previewShot), scope: scopeLocked },
         send,
         (proc) => {
           child = proc;
@@ -351,7 +664,12 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
       );
       if (result?.sessionId) send({ type: "session", sessionId: result.sessionId });
     } else if (/豆包|doubao/i.test(name)) {
-      await chatDoubao({ message: agentMessage, projectId, projectTitle }, send, () => closed || res.destroyed);
+      writeDoubaoScope(scopeLocked);
+      try {
+        await chatDoubao({ message: agentMessage, projectId, projectTitle }, send, () => closed || res.destroyed);
+      } finally {
+        clearDoubaoScope();
+      }
     } else if (client && !client.online) {
       send({
         type: "error",

@@ -107,18 +107,24 @@ export function AssetsView({
   setProject,
   jobs,
   patchProject,
-  onGoShots
+  onGoShots,
+  onScopeChange
 }: {
   project: Project;
   setProject: (p: Project) => void;
   jobs: Job[];
   patchProject: (body: Partial<Project>) => Promise<void>;
   onGoShots: () => void;
+  onScopeChange?: (scope: { kind: "asset"; id: string; view: "assets" } | null) => void;
 }) {
   const [tab, setTab] = useState<ShelfKey>("character");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerId, setDrawerId] = useState("");
+  useEffect(() => {
+    onScopeChange?.(drawerId ? { kind: "asset", id: drawerId, view: "assets" } : null);
+  }, [drawerId, onScopeChange]);
+  useEffect(() => () => onScopeChange?.(null), [onScopeChange]);
   const [busy, setBusy] = useState(false);
   const [batch, setBatch] = useState<{ total: number; done: number; name: string } | null>(null);
   const [clearingImages, setClearingImages] = useState(false);

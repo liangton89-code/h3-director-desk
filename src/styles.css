@@ -968,6 +968,43 @@ h4 {
   color: var(--faint);
   min-height: 12px;
 }
+/* 加图弹窗：同一素材有多个变体时，在卡片下方列出缩略图让用户挑本镜用哪一张 */
+.mat-pick-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.mat-pick-wrap .mat-pick {
+  flex: 1;
+}
+.mat-vars {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+.mat-var {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid #22262f;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #07080a;
+  cursor: pointer;
+}
+.mat-var img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.mat-var.on {
+  border-color: var(--accent, #5b8cff);
+  box-shadow: 0 0 0 1px var(--accent, #5b8cff);
+}
 
 /* 分镜词富文本编辑区：<Picture N>/<Audio N> 就地渲染成缩略图 chip */
 .prompt-area.prompt-rich {

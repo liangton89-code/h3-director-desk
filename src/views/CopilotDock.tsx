@@ -43,12 +43,28 @@ const sessionStoreKey = (key: string) => (key ? `${SESSION_KEY}:${key}` : SESSIO
 
 const KIND_LABEL: Record<Picked["kind"], string> = { shot: "分镜词", asset: "素材", video: "产出视频" };
 
-const SUGGEST = [
-  "把当前项目的分镜表拆出来",
-  "帮我审核这一集的剧本",
-  "给当前项目补全角色、道具和场景设定",
-  "看看当前项目有哪些资产"
-];
+type ScopeKind = "shot" | "asset" | "story_topic" | "story_outline" | "story_episode" | "story_review";
+type DockScope = { kind: ScopeKind; id: string; view?: string };
+
+function suggestionsFor(scope: DockScope | null | undefined): string[] {
+  if (!scope) return [];
+  switch (scope.kind) {
+    case "shot":
+      return ["改写当前镜头的分镜词", "检查当前镜头的提示词有没有问题"];
+    case "asset":
+      return ["补全当前素材的一致性描述", "检查当前素材的描述"];
+    case "story_topic":
+      return ["完善当前选题", "检查当前选题哪里还能改"];
+    case "story_outline":
+      return ["完善当前大纲", "检查当前大纲哪里还能改"];
+    case "story_episode":
+      return ["修改当前这一集剧本", "检查当前这一集剧本"];
+    case "story_review":
+      return ["审核当前这一集剧本", "按审核意见修正当前这一集"];
+    default:
+      return [];
+  }
+}
 
 const toolLabel = (name: string) => name.replace(/^mcp__[^_]+__/, "");
 
@@ -105,6 +121,36 @@ function findShotLabel(project: Project | null, shotId: string): string {
   return "";
 }
 
+function scopeLabel(project: Project | null, scope: DockScope): { tag: string; text: string; title: string } {
+  if (scope.kind === "shot") {
+    return {
+      tag: "当前镜头",
+      text: findShotLabel(project, scope.id) || scope.id,
+      title: "当前选中的镜头会自动作为这轮唯一可改的对象"
+    };
+  }
+  if (scope.kind === "asset") {
+    const asset = (project?.assets || []).find((row) => row.id === scope.id);
+    return { tag: "当前素材", text: asset?.name || scope.id, title: "当前查看/选中的素材是这轮唯一可改的对象" };
+  }
+  const story = (project?.story || {}) as Project["story"] & {
+    topic?: unknown;
+    outline?: unknown;
+    episodes?: Record<string, { scenes?: unknown[] }>;
+  };
+  if (scope.kind === "story_topic") {
+    return { tag: "当前卡片", text: story?.topic ? "选题" : "选题（空）", title: "这轮只处理剧本页的选题卡" };
+  }
+  if (scope.kind === "story_outline") {
+    return { tag: "当前卡片", text: story?.outline ? "大纲" : "大纲（空）", title: "这轮只处理剧本页的大纲卡" };
+  }
+  const no = Number(scope.id) || 1;
+  if (scope.kind === "story_episode") {
+    return { tag: "当前剧本", text: `第${no}集`, title: "这轮只处理剧本页当前选中的这一集剧本" };
+  }
+  return { tag: "当前审核", text: `第${no}集审核`, title: "这轮只处理剧本页当前这一集的审核卡" };
+}
+
 function loadBubbles(): Bubble[] {
   try {
     const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
@@ -127,7 +173,7 @@ export function CopilotDock({
   /** 改动应用成功后让外面重新拉一次项目，左边屏幕立刻是新内容 */
   onApplied?: () => void;
   /** 当前界面选中的对象：没 @ 任何东西时，它就是这轮的修改目标 */
-  scope?: { kind: "shot" | "asset"; id: string; view?: string } | null;
+  scope?: DockScope | null;
 }) {
   const [bubbles, setBubbles] = useState<Bubble[]>(loadBubbles);
   const [input, setInput] = useState("");
@@ -280,7 +326,7 @@ export function CopilotDock({
       setInput("");
       setMention(null);
       const refs = picked.map((p) => ({ kind: p.kind, id: p.id, view: p.view }));
-      const scopeBody = scope || undefined;
+      const scopeBody = scope || null;
       setPicked([]);
       const aiId = `a-${Date.now()}`;
       setBubbles((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text }, { id: aiId, role: "ai", text: "", tools: [] }]);
@@ -472,16 +518,18 @@ export function CopilotDock({
           <div className="dock-empty">
             <p>在这里说话，交给当前接入的 AI 副驾直接动手：读剧本、拆分镜、改提示词、补资产、导出时间线。</p>
             <p className="dock-hint">
-              输入 @ 可以引用左边屏幕里的分镜词、素材、产出视频；当前选中的分镜也会自动作为修改目标，改文字会先给你看差异，点「应用」才真正改。当前项目：
+              副驾只处理左边当前正在编辑/选中的那一个对象，不会改其他对象或整个项目；没选中对象时只能查看，写入会被拦截。输入 @ 只作只读参考。当前项目：
               {project ? project.title : "未选择"}。
             </p>
-            <div className="dock-suggest">
-              {SUGGEST.map((line) => (
-                <button key={line} className="dock-chip" onClick={() => void send(line)}>
-                  {line}
-                </button>
-              ))}
-            </div>
+            {suggestionsFor(scope).length > 0 && (
+              <div className="dock-suggest">
+                {suggestionsFor(scope).map((line) => (
+                  <button key={line} className="dock-chip" onClick={() => void send(line)}>
+                    {line}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {bubbles.map((row) => (
@@ -535,6 +583,9 @@ export function CopilotDock({
       </div>
 
       <div className="dock-input">
+        {!scope && picked.length === 0 && (
+          <div className="dock-hint">左边没有选中可编辑的对象：这轮只能查看，改动会被拦下。</div>
+        )}
         {pickerOpen && (
           <div className="dock-picker" role="listbox">
             {candidates.map((cand, index) => (
@@ -555,17 +606,21 @@ export function CopilotDock({
           </div>
         )}
 
-        {(picked.length > 0 || scope?.kind === "shot") && (
+        {(picked.length > 0 || scope) && (
           <div className="dock-refs">
-            {scope?.kind === "shot" && picked.length === 0 && (
-              <span className="dock-ref shot" title="当前选中的镜头会自动作为这轮的修改目标">
-                <b>当前镜头</b>
-                {findShotLabel(project, scope.id) || scope.id}
-              </span>
-            )}
+            {scope &&
+              (() => {
+                const label = scopeLabel(project, scope);
+                return (
+                  <span className={`dock-ref ${scope.kind === "asset" ? "asset" : "shot"}`} title={label.title}>
+                    <b>{label.tag}</b>
+                    {label.text}
+                  </span>
+                );
+              })()}
             {picked.map((ref) => (
-              <span key={ref.key} className={`dock-ref ${ref.kind}`} title={ref.label}>
-                <b>{KIND_LABEL[ref.kind]}</b>
+              <span key={ref.key} className={`dock-ref ${ref.kind}`} title={`${ref.label}（只读参考）`}>
+                <b>{KIND_LABEL[ref.kind]}参考</b>
                 {ref.token}
                 <button
                   className="dock-ref-x"

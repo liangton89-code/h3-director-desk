@@ -166,6 +166,8 @@ export interface Shot {
   prompt: string;
   /** 出词时钉死的参考图清单（no 为图号） */
   refPlan?: { no: number; assetId: string; name: string; category: string }[];
+  /** 本镜选用的素材变体：assetId → variantId（不填就用资产封面） */
+  pictureVariants?: Record<string, string>;
   refBase?: number;
   fields?: ShotFields | null;
   aspect: Aspect | null;
@@ -351,6 +353,20 @@ export interface StorySource {
   chars: number;
   sections: { number: number; title: string; chars: number }[];
   updatedAt: string;
+}
+
+/** 自动流水线进度：GET /api/projects/:id/story/auto-status */
+export interface StoryAutoStatus {
+  running: boolean;
+  stage: string;
+  message: string;
+  done: number;
+  total: number;
+  episode: number;
+  totalEpisodes: number;
+  error: string;
+  startedAt?: string;
+  finishedAt?: string;
 }
 
 /** 链路槽位：每个 AI 环节一个槽位，默认吃 chain 模板或 pack 原生技能，可以换绑 */

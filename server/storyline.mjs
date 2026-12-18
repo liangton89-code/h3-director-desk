@@ -320,12 +320,13 @@ export async function applyEpisode({ project, number, replace = false }) {
   if (!episode?.scenes?.length) throw new Error(`第${no}集还没有剧本`);
   const prefix = `第${no}集`;
   if (replace) project.chapters = (project.chapters || []).filter((chapter) => !text(chapter.title).startsWith(prefix));
+  const existing = new Set((project.chapters || []).map((chapter) => text(chapter.title)));
   const made = episode.scenes.map((scene) => ({
     id: store.newId("ch"),
     title: `${prefix} 场${scene.number} · ${scene.heading}`,
     script: sceneToScript(scene),
     shots: []
-  }));
+  })).filter((chapter) => !existing.has(chapter.title));
   project.chapters = [...(project.chapters || []), ...made];
   await store.saveProject(project);
   return made;
@@ -374,11 +375,40 @@ export async function saveTopic({ project, topic: input }) {
   if (!input || typeof input !== "object") throw new Error("选题草稿为空");
   const old = storyOf(project).topic || {};
   const topic = { ...old, ...input };
-  if (topic.title && (!project.title || project.title === text(old.title))) project.title = text(topic.title);
-  if (topic.notes && !project.intro) project.intro = text(topic.notes);
+  if (topic.title) {
+    const nextTitle = text(topic.title);
+    const oldTitle = text(old.title);
+    if (nextTitle !== oldTitle || !project.title || project.title === oldTitle) project.title = nextTitle;
+  }
+  if (topic.notes && (!project.intro || project.intro === text(old.notes))) project.intro = text(topic.notes);
   project.story = { ...storyOf(project), topic, updatedAt: new Date().toISOString() };
   await store.saveProject(project);
   return topic;
+}
+
+export function basicTopic(project) {
+  const src = storyOf(project).source;
+  if (!src?.text) return null;
+  const sections = splitSource(src.text);
+  const firstLine =
+    src.text
+      .split(/\r?\n/)
+      .map((s) => s.replace(/^#+\s*/, "").trim())
+      .find(Boolean) || "";
+  const base = String(src.name || "").trim();
+  const title = (base && base !== "导入剧本" ? base : firstLine).slice(0, 30) || "未命名剧本";
+  const count = Math.max(1, sections.length);
+  return {
+    title,
+    genres: [],
+    audience: "",
+    tone: "",
+    style: "",
+    ending: "OE",
+    totalEpisodes: Math.min(200, count),
+    language: /[\u4e00-\u9fff]/.test(src.text) ? "zh-CN" : "en-US",
+    notes: `已按原文结构整理为 ${count} 集。AI 副驾未接入或分析失败，题材、受众、调性、画风请在选题页补全后保存。`
+  };
 }
 
 export async function topicFromScriptContext({ project, extra }) {

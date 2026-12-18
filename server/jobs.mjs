@@ -376,8 +376,8 @@ async function pump() {
   }
 }
 
-/** tela 能接的工作流（H3 视频的预览 / 生产链） */
-export const TELA_WORKFLOWS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow"]);
+/** tela 能接的工作流（H3 视频的预览 / 生产链，以及本地 CLI 跑的 RelayVSR 超分） */
+export const TELA_WORKFLOWS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow", "relayvsr-upscale"]);
 
 /** 工作台只有 tela 一个引擎，定下任务走哪条链；非 H3 工作流直接拒。 */
 export function pickEngine(workflowKey, requested) {

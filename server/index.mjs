@@ -20,6 +20,7 @@ import * as gen from "./gen.mjs";
 import * as edits from "./edits.mjs";
 import * as agentdoc from "./agentdoc.mjs";
 import * as agentchat from "./agentchat.mjs";
+import * as storyauto from "./storyauto.mjs";
 import * as precheck from "./precheck.mjs";
 import * as portrait from "./portrait.mjs";
 import * as photoviews from "./photoviews.mjs";
@@ -249,6 +250,7 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
     "useTail",
     "exportTail",
     "tail",
+    "pictureVariants",
     "promptEn",
     "promptEnSrc",
     "useEnglish"
@@ -364,7 +366,8 @@ app.get("/api/projects/:id/story", wrap(async (req, res) => {
     story: storyline.storyOf(project),
     source: storyline.sourceMeta(project),
     episodeSeconds: storyline.episodeSeconds(project.story?.topic),
-    title: project.title
+    title: project.title,
+    project
   });
 }));
 
@@ -386,6 +389,31 @@ app.post("/api/projects/:id/story/topic-save", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const topic = await storyline.saveTopic({ project, topic: req.body?.topic });
   res.json({ ok: true, topic, project });
+}));
+
+// 从已导入的原文自动分析选题草稿（交给当前 AI 副驾，只返回草稿不保存）
+app.post("/api/projects/:id/story/topic-auto", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const result = await agentchat.analyzeScriptTopic({
+    project,
+    projectTitle: project.title,
+    agentKey: req.body?.agentKey,
+    sessionId: req.body?.sessionId
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.get("/api/projects/:id/story/auto-status", wrap(async (req, res) => {
+  res.json({ ok: true, ...storyauto.status(req.params.id) });
+}));
+
+app.post("/api/projects/:id/story/auto", wrap(async (req, res) => {
+  const result = await storyauto.start({
+    projectId: req.params.id,
+    agentKey: req.body?.agentKey,
+    sessionId: req.body?.sessionId
+  });
+  res.json({ ok: true, ...result });
 }));
 
 /* ---------------- 技能包仓库（80 个 skill 原文 + 六条链路模板，可改可换绑） ---------------- */
@@ -1126,12 +1154,13 @@ async function prepareRefs(project, promptText, altText = "", shot = null, base 
     // 出词时钉过参考清单的镜头，按当时给的编号取图；delta 是首帧槽位的变化
     const refPlan = Array.isArray(shot?.refPlan) && shot.refPlan.length ? shot.refPlan : null;
     const delta = refPlan ? base - (Number(shot?.refBase) || 0) : 0;
-    const plan = await pictures.picturePlan(project, promptText, 9, refPlan, delta);
+    const pictureVariants = shot?.pictureVariants || null;
+    const plan = await pictures.picturePlan(project, promptText, 9, refPlan, delta, pictureVariants);
     let out = plan;
     if (!plan.images.length && altText) {
       // 主稿（例如译成英文的稿子）把「参考图清单」弄丢了：回落到另一版稿子取图，
       // 并把这版稿子里的图号按落下来的映射重排，避免指向错的槽位
-      const alt = await pictures.picturePlan(project, altText, 9, refPlan, delta);
+      const alt = await pictures.picturePlan(project, altText, 9, refPlan, delta, pictureVariants);
       if (alt.images.length) {
         out = { images: alt.images, mapping: alt.mapping, text: pictures.compactPictureNumbers(plan.text, alt.mapping) };
       }

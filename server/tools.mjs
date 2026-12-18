@@ -458,9 +458,100 @@ const projectOf = async (id) => {
   return store.loadProject(projectId);
 };
 
+// 网页副驾的「当前页面左边正在编辑/选中的对象」锁：
+// DSH（MCP）走 H3DESK_SCOPE 环境变量；豆包直接调 tools.mjs，走临时文件。都没有 = 外部直连，不限制。
+async function activeCopilotScope() {
+  if (process.env.H3DESK_SCOPE !== undefined) {
+    const raw = String(process.env.H3DESK_SCOPE || "").trim();
+    let data = {};
+    if (raw && raw !== "none") {
+      try {
+        data = JSON.parse(raw) || {};
+      } catch {
+        data = {};
+      }
+    }
+    return {
+      locked: true,
+      projectId: String(data.projectId || ""),
+      kind: String(data.kind || ""),
+      id: String(data.id || "")
+    };
+  }
+  try {
+    const file = path.join(store.DATA_DIR, "copilot-scope.json");
+    const stat = await fsp.stat(file);
+    if (Date.now() - stat.mtimeMs > 15 * 60 * 1000) return null;
+    const data = JSON.parse(await fsp.readFile(file, "utf8"));
+    return {
+      locked: true,
+      projectId: String(data.projectId || ""),
+      kind: String(data.kind || ""),
+      id: String(data.id || "")
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scopeDenyReason(scope, name, args) {
+  if (!scope?.locked) return "";
+  const projectId = String(args?.projectId || "");
+  if (scope.projectId && projectId && projectId !== scope.projectId) {
+    return `当前项目是 ${scope.projectId}，不能操作其他项目`;
+  }
+  const target = scope.kind && scope.id ? `${scope.kind} ${scope.id}` : "（当前没有选中对象）";
+  const allow = (kind, id, number) =>
+    scope.kind === kind && scope.id === String(id) && (number === undefined || String(number) === scope.id);
+  switch (name) {
+    case "shot_prompt_edit":
+    case "shot_prompt_save":
+      return allow("shot", String(args?.shotId || "")) ? "" : `这里只能改当前选中的镜头分镜词（${target}）`;
+    case "asset_text_edit":
+      return allow("asset", String(args?.assetId || "")) ? "" : `这里只能改当前选中的素材（${target}）`;
+    case "asset_add":
+      return scope.kind === "asset" && scope.id && String(args?.assetId || "") === scope.id
+        ? ""
+        : `这里只能往当前选中的素材追加变体（${target}）`;
+    case "story_topic_save":
+      return scope.kind === "story_topic" ? "" : `这里只能改当前页面的「选题」卡（${target}）`;
+    case "story_outline_save":
+      return scope.kind === "story_outline" ? "" : `这里只能改当前页面的「大纲」卡（${target}）`;
+    case "story_episode_save":
+      return allow("story_episode", scope.id, args?.number) ? "" : `这里只能改当前页面的这一集剧本（${target}）`;
+    case "story_review_save": {
+      const sameEpisode = String(args?.number || "") === scope.id;
+      if (sameEpisode && (scope.kind === "story_review" || (scope.kind === "story_episode" && args?.fix))) return "";
+      return `这里只能处理当前页面的这一集审核/剧本（${target}）`;
+    }
+    case "story_apply":
+      return (scope.kind === "story_episode" || scope.kind === "story_review") && String(args?.number || "") === scope.id
+        ? ""
+        : `这里只能把当前这一集剧本落成章节（${target}）`;
+    case "image_generate":
+      return "";
+    case "story_source_import":
+    case "storyboard_board_save":
+    case "asset_analyze_save":
+    case "asset_fill_save":
+      return `这项操作会改整个项目或多个对象，不在当前选中对象的处理范围（${target}）`;
+    case "timeline_create":
+    case "timeline_edit":
+    case "timeline_export":
+      return `时间线不在当前网页选中对象的处理范围（${target}）`;
+    default:
+      return "";
+  }
+}
+
 /** 执行一个工具，返回一句给人看的结果；出错直接抛。 */
 export async function runTool(name, args = {}) {
   await beatCaller();
+  const scope = await activeCopilotScope();
+  const denied = scopeDenyReason(scope, name, args);
+  if (denied) {
+    throw new Error(`${denied}。当前网页副驾只处理左边正在编辑/选中的对象：请只回答或提示用户先在左边点选要处理的对象，不要改动其他对象。`);
+  }
   if (name === "shot_prompt_edit" || name === "asset_text_edit") {
     if (previewTurn > 0) {
       throw new Error("当前是网页副驾的改动预览：不要调用写入工具，直接按提示回复带 ```prompt 代码块的改后全文，等用户点「应用」");

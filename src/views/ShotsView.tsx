@@ -209,7 +209,7 @@ export function ShotsView({
   const promptFlush = useRef<() => Promise<void>>(async () => {});
   /** 右栏把「把素材加进本镜 / 从本镜摘掉」挂在这里：预览下方的素材条要增减，改写提示词的活还是交给右栏做 */
   type MatOps = {
-    add: (asset: Asset) => void;
+    add: (asset: Asset, variantId?: string) => void;
     remove: (asset: Asset) => void;
     addAudio: (asset: Asset) => void;
     removeAudio: (asset: Asset) => void;
@@ -242,8 +242,8 @@ export function ShotsView({
     return data.project;
   };
 
-  /* 整片级的两个批量动作：作用范围是整个项目所有章、所有镜头 */
-  const [bulk, setBulk] = useState<"" | "preview" | "produce">("");
+  /* 整片级的三个批量动作：作用范围是整个项目所有章、所有镜头 */
+  const [bulk, setBulk] = useState<"" | "preview" | "produce" | "translate">("");
   const [bulkTip, setBulkTip] = useState("");
 
   /** 一键排队：整片一次排完，只排还没有结果的那些（和章级按钮的 onlyMissing 一致） */
@@ -270,6 +270,68 @@ export function ShotsView({
         return;
       }
       toast(`${queued} 个${kind === "preview" ? "预览" : "生产"}任务已进队列${skipped ? `，跳过已有的 ${skipped} 个` : ""}`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBulkTip("");
+      setBulk("");
+    }
+  };
+
+  /** 整片翻译：把所有还没有英文版（或中文改过导致英文过期）的镜头一次译完 */
+  const translateAll = async () => {
+    if (bulk) return;
+    setBulk("translate");
+    try {
+      const fresh = await refresh();
+      const targets: { chapterId: string; shotId: string; title: string; prompt: string }[] = [];
+      for (const c of fresh.chapters) {
+        for (const s of c.shots) {
+          const src = String(s.prompt || "").trim();
+          if (!src) continue;
+          if (s.promptEn && s.promptEnSrc === s.prompt) continue;
+          if (s.promptEn && !s.promptEnSrc) continue;
+          targets.push({ chapterId: c.id, shotId: s.id, title: s.title || "未命名镜头", prompt: s.prompt });
+        }
+      }
+      if (!targets.length) {
+        toast("所有镜头都已有英文版");
+        return;
+      }
+      const agentKey = localStorage.getItem("h3desk:copilot:agent") || "";
+      let done = 0;
+      const failures: string[] = [];
+      for (let i = 0; i < targets.length; i += 1) {
+        const t = targets[i];
+        setBulkTip(`${i + 1}/${targets.length} ${t.title}`);
+        let lastError = "";
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const { en } = await api.copilotTranslate({
+              text: t.prompt,
+              agentKey,
+              sessionId: "",
+              projectId: project.id,
+              projectTitle: project.title
+            });
+            if (!en || /__KEEP_\d+__/.test(en)) throw new Error("译稿不完整");
+            await api.patchShot(project.id, t.shotId, { promptEn: en, promptEnSrc: t.prompt, useEnglish: true });
+            await refresh();
+            done += 1;
+            lastError = "";
+            break;
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        if (lastError) failures.push(`${t.title}：${lastError}`);
+      }
+      await refresh();
+      toast(
+        `已翻译 ${done} 个镜头${
+          failures.length ? `，${failures.length} 个失败（再点「全部翻译」会重试）：${failures.slice(0, 2).join("；")}` : ""
+        }`
+      );
     } catch (error) {
       toastError(error);
     } finally {
@@ -404,6 +466,14 @@ export function ShotsView({
               title="整个项目：把还没有成品的镜头一次排进生产队列"
             >
               {bulk === "produce" ? bulkTip || "排队中…" : "全排生产"}
+            </button>
+            <button
+              className="btn sm"
+              disabled={!!bulk}
+              onClick={() => void translateAll()}
+              title="整个项目：把所有还没有英文版的镜头一次翻译成英文"
+            >
+              {bulk === "translate" ? bulkTip || "翻译中…" : "全部翻译"}
             </button>
           </div>
         </div>
@@ -639,7 +709,7 @@ function Stage({
   /** 右栏提供的增删素材（改写提示词、同步英文稿都在右栏做） */
   matOps: {
     current: {
-      add: (asset: Asset) => void;
+      add: (asset: Asset, variantId?: string) => void;
       remove: (asset: Asset) => void;
       addAudio: (asset: Asset) => void;
       removeAudio: (asset: Asset) => void;
@@ -826,7 +896,13 @@ function Stage({
   const stagePictureOf = (assetId: string) => {
     const asset = stageAssets.find((a) => a.id === assetId);
     if (!asset) return null;
-    return asset.variants.find((x) => x.id === asset.cover) || asset.variants[0] || null;
+    const chosen = shot.pictureVariants?.[assetId];
+    return (
+      asset.variants.find((x) => x.id === chosen) ||
+      asset.variants.find((x) => x.id === asset.cover) ||
+      asset.variants[0] ||
+      null
+    );
   };
 
   // 加图弹窗：有图的资产都能当参考图（角色/场景/道具不分）
@@ -1458,7 +1534,7 @@ function Stage({
               <p className="dialog-hint">
                 {matTab === "audio"
                   ? "点一张就把这个角色的音色参考加进本镜：主体定义里补一行「<Audio N> 是 X 的音色参考」；再点一次取消。右侧分镜词会立刻跟着变。"
-                  : "点一张就加进本镜：参考图清单补一条「图N=文件名」，正文插一个 <Picture N>；再点一次同一张就取消。右侧分镜词会立刻跟着变。"}
+                  : "点一张就加进本镜：参考图清单补一条「图N=文件名」，正文插一个 <Picture N>；再点一次同一张就取消。有多个变体的素材可点下方缩略图选本镜用哪一张。右侧分镜词会立刻跟着变。"}
               </p>
               {matTab === "audio" ? (
                 <div className="mat-pick-grid">
@@ -1486,18 +1562,37 @@ function Stage({
                 {shownAssets.map((a) => {
                   const v = stagePictureOf(a.id);
                   const no = stagePictures.map.get(a.id);
+                  const variants = a.variants.filter((x) => x.url);
+                  const chosen = shot.pictureVariants?.[a.id] || a.cover || variants[0]?.id || "";
                   return (
-                    <button
-                      key={a.id}
-                      className={`mat-pick${no ? " on" : ""}`}
-                      disabled={matBusy}
-                      title={no ? `${a.name}：再点一次从本镜取消` : `${a.name}${a.desc ? `：${a.desc}` : ""}`}
-                      onClick={() => (no ? matOps.current.remove(a) : matOps.current.add(a))}
-                    >
-                      <span className="mp-img">{v?.url ? <img src={v.url} alt="" loading="lazy" /> : <span className="ff-empty">无图</span>}</span>
-                      <span className="mp-name">{a.name}</span>
-                      <span className="mono">{no ? `✓ 已选 图${no}` : "未选"}</span>
-                    </button>
+                    <div key={a.id} className="mat-pick-wrap">
+                      <button
+                        className={`mat-pick${no ? " on" : ""}`}
+                        disabled={matBusy}
+                        title={no ? `${a.name}：再点一次从本镜取消` : `${a.name}${a.desc ? `：${a.desc}` : ""}`}
+                        onClick={() => (no ? matOps.current.remove(a) : matOps.current.add(a))}
+                      >
+                        <span className="mp-img">{v?.url ? <img src={v.url} alt="" loading="lazy" /> : <span className="ff-empty">无图</span>}</span>
+                        <span className="mp-name">{a.name}</span>
+                        <span className="mono">{no ? `✓ 已选 图${no}` : "未选"}</span>
+                      </button>
+                      {variants.length > 1 && (
+                        <div className="mat-vars">
+                          {variants.map((x) => (
+                            <button
+                              key={x.id}
+                              type="button"
+                              className={`mat-var${chosen === x.id ? " on" : ""}`}
+                              disabled={matBusy}
+                              title={`用这张：${x.label || "变体"}`}
+                              onClick={() => matOps.current.add(a, x.id)}
+                            >
+                              <img src={x.url} alt="" loading="lazy" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
                 {!shownAssets.length && <div className="sm-empty">资产库里还没有能当参考图的素材：点右上「从电脑导入」。</div>}
@@ -2368,12 +2463,10 @@ function ShotInspector({  project,
       window.clearTimeout(timer.current);
       if (text !== shot.prompt) await api.patchShot(project.id, shot.id, { prompt: text });
       const agentKey = localStorage.getItem("h3desk:copilot:agent") || "";
-      const sessionKey = agentKey ? `h3desk:copilot:session:${agentKey}` : "h3desk:copilot:session";
-      const sessionId = localStorage.getItem(sessionKey) || "";
       const { en } = await api.copilotTranslate({
         text: src,
         agentKey,
-        sessionId,
+        sessionId: "",
         projectId: project.id,
         projectTitle: project.title
       });
@@ -2481,17 +2574,28 @@ function ShotInspector({  project,
   };
 
   /** 素材条上的增删是点击动作，不是边打边改：立即落盘并刷新，左侧素材条才能同步 */
-  const commitPrompt = (next: string) => {
+  const commitPrompt = (next: string, extra: Partial<Shot> = {}) => {
     window.clearTimeout(timer.current);
     setDirty(false);
-    void api.patchShot(project.id, shot.id, { prompt: next }).then(onRefresh).catch(toastError);
+    void api.patchShot(project.id, shot.id, { prompt: next, ...extra }).then(onRefresh).catch(toastError);
   };
 
-  /** 把资产加进本镜：补一条参考图清单，并在正文末尾插 <Picture N> */
-  const addMaterial = (asset: Asset) => {
+  /** 把资产加进本镜：补一条参考图清单，并在正文末尾插 <Picture N>；带 variantId 时记下本镜选用的变体 */
+  const addMaterial = (asset: Asset, variantId?: string) => {
     const existed = pictureMap.get(asset.id);
     if (existed) {
-      toast(`「${asset.name}」已经是 图${existed} 了，再点一次可以取消`);
+      if (!variantId) {
+        toast(`「${asset.name}」已经是 图${existed} 了，再点一次可以取消`);
+        return;
+      }
+      const currentVariant = shot.pictureVariants?.[asset.id];
+      if (currentVariant === variantId) {
+        toast(`「${asset.name}」本镜用的就是这个变体`);
+        return;
+      }
+      const nextVariants = { ...(shot.pictureVariants || {}), [asset.id]: variantId };
+      void api.patchShot(project.id, shot.id, { pictureVariants: nextVariants }).then(onRefresh).catch(toastError);
+      toast(`已把「${asset.name}」换成本镜选用的变体`);
       return;
     }
     const no = pictureNo(asset);
@@ -2500,7 +2604,10 @@ function ShotInspector({  project,
     if (!already) next = `${next.replace(/\s+$/, "")}\n<Picture ${no}>`;
     setText(next);
     syncEnAddPicture(asset);
-    commitPrompt(next);
+    const nextVariants = variantId
+      ? { ...(shot.pictureVariants || {}), [asset.id]: variantId }
+      : null;
+    commitPrompt(next, nextVariants ? { pictureVariants: nextVariants } : {});
     toast(`已把「${asset.name}」加进本镜（<Picture ${no}>）`);
   };
 

@@ -23,6 +23,8 @@ export function corpusOf(project, limit = 9000) {
   const topic = story.topic || {};
   if (topic.title) parts.push(`【选题】${topic.title}｜${topic.genres?.join?.("、") || ""}｜${topic.tone || ""}｜${topic.style || ""}`);
   if (story.outline) parts.push(`【大纲】${JSON.stringify(story.outline).slice(0, 2000)}`);
+  // 直接从剧本导入时（尚无大纲/分集剧本），用原文做素材分析
+  if (story.source?.text) parts.push(`【剧本原文】\n${String(story.source.text).slice(0, 4000)}`);
   const episodes = Object.keys(story.episodes).sort((a, b) => Number(a) - Number(b));
   for (const no of episodes) {
     const ep = story.episodes[no];

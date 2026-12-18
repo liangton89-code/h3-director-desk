@@ -86,26 +86,36 @@ function guessPictureItems(project, promptText, limit = 5) {
   return items;
 }
 
-export async function picturePlan(project, promptText, limit = 9, refPlan = null, delta = 0) {
+function pickVariant(asset, variantMap) {
+  const wanted = variantMap?.[asset.id];
+  return (
+    asset.variants?.find((v) => v.id === wanted && v.file) ||
+    asset.variants?.find((v) => v.id === asset.cover && v.file) ||
+    asset.variants?.find((v) => v.file) ||
+    null
+  );
+}
+
+export async function picturePlan(project, promptText, limit = 9, refPlan = null, delta = 0, variantMap = null) {
   // 出词时钉下来的清单优先：那是模型写词时看到的那一套编号，不再靠名字猜
   if (Array.isArray(refPlan) && refPlan.length) {
-    const pinned = await planFromRefList(project, promptText, refPlan, limit, delta);
+    const pinned = await planFromRefList(project, promptText, refPlan, limit, delta, variantMap);
     if (pinned.images.length) return pinned;
   }
   const items = parsePictureList(promptText);
   if (!items.length) {
     const guessed = guessPictureItems(project, promptText);
     if (!guessed.length) return { images: [], mapping: new Map(), text: promptText };
-    return picturePlanByItems(project, guessed, promptText, limit);
+    return picturePlanByItems(project, guessed, promptText, limit, variantMap);
   }
-  return picturePlanByItems(project, items, promptText, limit);
+  return picturePlanByItems(project, items, promptText, limit, variantMap);
 }
 
 /**
  * 按 shot.refPlan（出词时钉死的参考清单）取图。refPlan 的 no 是当时承诺的槽位号；
  * delta = 首帧槽位的实际变化（出词时有尾帧、出片时没有，或反过来），整体平移。
  */
-export async function planFromRefList(project, promptText, refPlan, limit = 9, delta = 0) {
+export async function planFromRefList(project, promptText, refPlan, limit = 9, delta = 0, variantMap = null) {
   const byId = new Map((project.assets || []).map((asset) => [asset.id, asset]));
   const slotOf = new Map();
   const picked = [];
@@ -117,7 +127,7 @@ export async function planFromRefList(project, promptText, refPlan, limit = 9, d
     if (!slot) {
       const next = picked.length + 1 + delta;
       if (next < 1) continue;
-      const variant = asset.variants?.find((v) => v.id === asset.cover) || asset.variants?.find((v) => v.file) || null;
+      const variant = pickVariant(asset, variantMap);
       if (!variant?.file) continue;
       const abs = store.assetPath(project.id, asset.id, variant.file);
       if (!fs.existsSync(abs)) continue;
@@ -136,7 +146,7 @@ export async function planFromRefList(project, promptText, refPlan, limit = 9, d
   return { images: picked, mapping, text: compactPictureNumbers(promptText, mapping) };
 }
 
-async function picturePlanByItems(project, items, promptText, limit) {
+async function picturePlanByItems(project, items, promptText, limit, variantMap = null) {
   const assets = [...(project.assets || [])].sort((a, b) => String(b.name).length - String(a.name).length);
   const taken = new Set();
   const picked = [];
@@ -154,8 +164,7 @@ async function picturePlanByItems(project, items, promptText, limit) {
     }
     if (!best) continue;
     taken.add(best.id);
-    const variant =
-      best.variants?.find((v) => v.id === best.cover) || best.variants?.find((v) => v.file) || null;
+    const variant = pickVariant(best, variantMap);
     if (!variant?.file) continue;
     const abs = store.assetPath(project.id, best.id, variant.file);
     if (!fs.existsSync(abs)) continue;

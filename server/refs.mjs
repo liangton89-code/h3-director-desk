@@ -34,11 +34,13 @@ export function resolveRefs(project, refs) {
   return out;
 }
 
-/** 当前界面自动锁定的目标：前端传来 {kind:"shot"|"asset", id}，不合法就返回 null。 */
+const SCOPE_KINDS = new Set(["shot", "asset", "story_topic", "story_outline", "story_episode", "story_review"]);
+
+/** 当前界面自动锁定的目标：分镜词 / 素材 / 剧本页的四张卡，不合法就返回 null。 */
 export function resolveScope(scope) {
   const kind = String(scope?.kind || "");
   const id = String(scope?.id || "");
-  if (!id || (kind !== "shot" && kind !== "asset")) return null;
+  if (!id || !SCOPE_KINDS.has(kind)) return null;
   return { kind, id };
 }
 

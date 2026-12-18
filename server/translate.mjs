@@ -198,8 +198,23 @@ export function normalizePictureRefs(text) {
     .replace(/(^|[^<\w>])图\s*(\d+)(?![\d\w＝=:：])/g, (_m, pre, no) => `${pre}<Picture ${no}>`);
 }
 
+const H3_FIELDS = new Set([
+  "integrated_multimodal_description",
+  "subject_definitions",
+  "summary",
+  "retention_analysis",
+  "detailed_description",
+  "overall_soundscape",
+  "non_diegetic_music"
+]);
+
+/** 段名有两种合法写法：`段名:` 独占一行，或 `段名: 正文` 同行开头（Base 三字段常见） */
 function fieldNamesOf(text) {
-  return [...String(text || "").matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\s*[:：]\s*$/gm)].map((m) => m[1]);
+  return [
+    ...String(text || "").matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\s*[:：]/gm)
+  ]
+    .map((m) => m[1])
+    .filter((name) => H3_FIELDS.has(name));
 }
 
 function shotCount(text) {
@@ -221,8 +236,10 @@ function validateTranslation(source, translated) {
   if (missing.length) {
     throw Object.assign(new Error(`译稿缺少段名：${missing.join("、")}；请重试`), { status: 502 });
   }
-  if (shotCount(source) && shotCount(source) !== shotCount(translated)) {
-    throw Object.assign(new Error("译稿的镜头数与原稿对不上，已拦下不填入；请重试"), { status: 502 });
+  // 中文原稿常把多个时间段写在同一个 [Shot 1] 下，英文按 H3 协议拆成 [Shot 1]/[Shot 2] 是合法改写；
+  // 只有译稿比原稿少镜头时才拦，避免把多镜合并丢内容。
+  if (shotCount(source) && shotCount(translated) < shotCount(source)) {
+    throw Object.assign(new Error("译稿的镜头数比原稿少，已拦下不填入；请重试"), { status: 502 });
   }
   if (dialogueCount(source) !== dialogueCount(translated)) {
     throw Object.assign(new Error("译稿的台词块与原稿对不上，已拦下不填入；请重试"), { status: 502 });

@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { StyleSelect } from "../StyleSelect";
 import { api } from "../api";
 import { toast, toastError } from "../toast";
-import type { Project, StoryData, StoryEpisode, StoryReview, StorySource, StoryTopic } from "../types";
+import type { Project, StoryAutoStatus, StoryData, StoryEpisode, StoryReview, StorySource, StoryTopic } from "../types";
+import { IconPlus } from "../icons";
 import "../skills-story.css";
 
 /** 空故事壳：接口没回来之前也能渲染 */
@@ -43,9 +44,9 @@ function TopicGrid({ topic, seconds, styleEditor }: { topic: StoryTopic; seconds
 }
 
 type Mode = "idea" | "script";
-type Busy = "" | "import" | "topic" | "apply";
+type Busy = "" | "import" | "topic" | "apply" | "auto";
 
-type FlowIconKind = "upload" | "analyze" | "outline" | "script" | "review";
+type FlowIconKind = "upload" | "analyze" | "outline" | "script" | "review" | "board";
 
 const FLOW_ITEMS: { icon: FlowIconKind; label: string; hint: string }[] = [
   { icon: "upload", label: "上传剧本", hint: "拖入或选择文件" },
@@ -53,6 +54,7 @@ const FLOW_ITEMS: { icon: FlowIconKind; label: string; hint: string }[] = [
   { icon: "outline", label: "创作大纲", hint: "分集目录" },
   { icon: "script", label: "分集剧本", hint: "按集扩写" },
   { icon: "review", label: "审核落章", hint: "去分镜" },
+  { icon: "board", label: "分镜提示词", hint: "拆分镜·逐镜出词" },
 ];
 
 const FLOW_PATHS: Record<FlowIconKind, string> = {
@@ -61,6 +63,51 @@ const FLOW_PATHS: Record<FlowIconKind, string> = {
   outline: "M4 6h16M4 12h16M4 18h10",
   script: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5",
   review: "M5 12.5l4.5 4.5L19 7",
+  board: "M4 5h16v14H4zM4 9h16M8 5v4M16 5v4",
+};
+
+const IDEA_STEPS = ["故事想法", "题材调性", "成片规格", "确认选题"];
+const IDEA_PROMPTS = [
+  "先说说你想拍什么故事，哪怕只有一句话。也可以带上主角和核心冲突，我们慢慢聊。",
+  "收到。想做成什么题材（最多两个）？整体调性偏哪种？",
+  "明白。接下来定成片规格：画风、集数、每集时长，以及受众和结局。",
+  "好的，我把刚才聊的整理成一份选题草稿，你看看，没问题就生成。"
+];
+const GENRE_PRESETS = ["霸道总裁", "甜宠", "复仇", "穿越", "重生", "悬疑", "宫斗", "都市", "玄幻", "末日", "校园", "职场", "古装言情"];
+const TONE_PRESETS = ["甜", "虐", "甜虐", "爽", "燃", "搞笑", "暗黑", "温情"];
+const ENDING_PRESETS = ["HE", "BE", "OE"];
+const AUDIENCE_GENDERS = ["不限", "女性", "男性"];
+const AUDIENCE_AGES = ["全龄", "幼儿", "儿童", "少年", "青年", "中年", "老年"];
+const DURATION_PRESETS = ["30秒", "60秒", "90秒", "2分钟", "3分钟"];
+
+type IdeaForm = {
+  title: string;
+  idea: string;
+  lead: string;
+  conflict: string;
+  genres: string[];
+  tone: string;
+  gender: string;
+  age: string;
+  style: string;
+  ending: string;
+  episodes: number;
+  duration: string;
+};
+
+const EMPTY_IDEA: IdeaForm = {
+  title: "",
+  idea: "",
+  lead: "",
+  conflict: "",
+  genres: [],
+  tone: "",
+  gender: "不限",
+  age: "青年",
+  style: "",
+  ending: "HE",
+  episodes: 10,
+  duration: "90秒"
 };
 
 function StepIcon({ kind }: { kind: FlowIconKind }) {
@@ -81,24 +128,57 @@ function StepIcon({ kind }: { kind: FlowIconKind }) {
   );
 }
 
-export function StoryView({ project, setProject }: { project: Project; setProject: (p: Project) => void }) {
+type StorySection = "topic" | "outline" | "episode" | "review";
+const SECTION_SCOPE = {
+  topic: "story_topic",
+  outline: "story_outline",
+  episode: "story_episode",
+  review: "story_review"
+} as const;
+
+export function StoryView({
+  project,
+  setProject,
+  onScopeChange,
+  onNewProject,
+  initialMode,
+  onInitialModeConsumed
+}: {
+  project: Project;
+  setProject: (p: Project) => void;
+  onScopeChange?: (
+    scope: { kind: "story_topic" | "story_outline" | "story_episode" | "story_review"; id: string; view: "story" } | null
+  ) => void;
+  onNewProject?: () => void;
+  initialMode?: "idea" | "script";
+  onInitialModeConsumed?: () => void;
+}) {
   const [data, setData] = useState<StoryData>(project.story || EMPTY);
   const [sourceInfo, setSourceInfo] = useState<StorySource | null>(null);
   const [mode, setMode] = useState<Mode>(project.story?.source ? "script" : "idea");
   const [seconds, setSeconds] = useState(90);
   const [busy, setBusy] = useState<Busy>("");
   const [no, setNo] = useState(1);
+  const [activeSection, setActiveSection] = useState<StorySection>("topic");
+  const sectionTouched = useRef(false);
   const [review, setReview] = useState<StoryReview | null>(null);
   const [sourceDraft, setSourceDraft] = useState("");
   const [sourceName, setSourceName] = useState("");
   const [topicDraft, setTopicDraft] = useState<StoryTopic | null>(null);
+  const [ideaOpen, setIdeaOpen] = useState(false);
+  const [ideaStep, setIdeaStep] = useState(0);
+  const [ideaForm, setIdeaForm] = useState<IdeaForm>(EMPTY_IDEA);
+  const [ideaChat, setIdeaChat] = useState<{ role: "assistant" | "user"; text: string }[]>([
+    { role: "assistant", text: IDEA_PROMPTS[0] }
+  ]);
   const [dragOver, setDragOver] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
-  const [fileMeta, setFileMeta] = useState<{ name: string; size: number } | null>(null);
+  const [sourceFiles, setSourceFiles] = useState<{ name: string; size: number }[]>([]);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [reimport, setReimport] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [styleInput, setStyleInput] = useState("");
+  const [auto, setAuto] = useState<StoryAutoStatus | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -110,10 +190,23 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
         setData(res.story);
         setSourceInfo(res.source || null);
         setSeconds(res.episodeSeconds || 90);
+        if (!sectionTouched.current) {
+          if (!res.story?.topic) setActiveSection("topic");
+          else if (!res.story?.outline) setActiveSection("outline");
+          else setActiveSection("episode");
+        }
         const first = Object.values(res.story.episodes)[0];
         setReview(first?.review || null);
-        if (res.source && !project.story?.source) setMode("script");
-        if (!res.source) setMode("idea");
+        if (initialMode === "script") {
+          setMode("script");
+          setIdeaOpen(false);
+        } else if (res.source && !project.story?.source) {
+          setMode("script");
+        } else if (!res.source) {
+          setMode("idea");
+          if (!res.story?.topic && !res.story?.outline) setIdeaOpen(true);
+        }
+        if (initialMode) onInitialModeConsumed?.();
       })
       .catch((error) => alive && toastError(error));
     return () => {
@@ -142,7 +235,89 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
     setStyleInput(topic?.style || "");
   }, [topic?.style, project.id]);
   const analyzing = busy === "import";
-  const doneFlags = [Boolean(sourceInfo), Boolean(topic), Boolean(outline), Boolean(episode), Boolean(review)];
+  const autoRunning = Boolean(auto?.running);
+  useEffect(() => {
+    setReview(episode?.review || null);
+  }, [episode?.review]);
+
+  useEffect(() => {
+    const kind = SECTION_SCOPE[activeSection];
+    const id = activeSection === "episode" || activeSection === "review" ? String(no) : project.id;
+    onScopeChange?.({ kind, id, view: "story" });
+  }, [activeSection, no, project.id, onScopeChange]);
+
+  useEffect(() => () => onScopeChange?.(null), [onScopeChange]);
+
+  const markSection = (section: StorySection) => {
+    sectionTouched.current = true;
+    setActiveSection(section);
+  };
+
+  // 接管正在运行的自动流水线（例如从别的页面切回来）
+  useEffect(() => {
+    let alive = true;
+    void api
+      .storyAutoStatus(project.id)
+      .then((st) => {
+        if (!alive || !st.running) return;
+        setAuto(st);
+        setBusy("auto");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [project.id]);
+
+  // 自动流水线运行期间轮询进度并刷新流程数据
+  useEffect(() => {
+    if (!autoRunning) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const st = await api.storyAutoStatus(project.id);
+        if (!alive) return;
+        setAuto(st);
+        const res = await api.story(project.id);
+        if (!alive) return;
+        setData(res.story);
+        setSourceInfo(res.source || null);
+        setSeconds(res.episodeSeconds || 90);
+        const fresh = (res as { project?: Project }).project;
+        if (fresh) setProject(fresh);
+        if (st.episode) setNo(st.episode);
+        if (!st.running) {
+          setBusy("");
+          if (st.error) toastError(`自动生成已停止：${st.error}`);
+          else toast(st.message || "自动生成完成");
+        }
+      } catch {
+        /* 单次轮询失败，下次再试 */
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 3000);
+    void tick();
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [autoRunning, project.id]);
+
+  const scriptedChapters = project.chapters.filter((ch) => String(ch.script || "").trim());
+  const boardDone =
+    scriptedChapters.length > 0 &&
+    scriptedChapters.every(
+      (ch) => (ch.shots || []).length > 0 && (ch.shots || []).every((shot) => Boolean(String(shot.prompt || "").trim()))
+    );
+  const doneFlags = [Boolean(sourceInfo), Boolean(topic), Boolean(outline), Boolean(episode), Boolean(review), boardDone];
+  const autoIncomplete =
+    Boolean(topic) &&
+    !autoRunning &&
+    (!outline ||
+      Array.from({ length: totalEpisodes }, (_, i) => data.episodes[String(i + 1)]).some(
+        (ep) => !ep?.scenes?.length || !ep?.review || ep.review.needsRevision
+      ) ||
+      !boardDone);
   const activeIdx =
     !sourceInfo
       ? 0
@@ -154,11 +329,13 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
             ? 3
             : !review
               ? 4
-              : -1;
+              : !boardDone
+                ? 5
+                : -1;
   const analysisName =
     sourceInfo?.name ||
     sourceName ||
-    (fileMeta ? fileMeta.name.replace(/\.[^.]+$/, "") : "") ||
+    (sourceFiles[0] ? sourceFiles[0].name.replace(/\.[^.]+$/, "") : "") ||
     "剧本";
   const analysisChars = sourceInfo?.chars || sourceDraft.length;
 
@@ -201,9 +378,21 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
       setProject(res.project);
       setData(res.project.story || EMPTY);
       setSourceDraft("");
-      setFileMeta(null);
+      setSourceFiles([]);
       setReimport(false);
-      toast(`已导入《${res.source.name}》：${res.source.chars} 字，${res.source.sections.length} 集`);
+      try {
+        const auto = await api.storyTopicAuto(project.id, {
+          agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+        });
+        setTopicDraft(auto.topic);
+        if (auto.fallback) {
+          toast(`已导入《${res.source.name}》，已生成基础选题草稿（${auto.note || "AI 副驾未接入"}），请补全字段后保存`);
+        } else {
+          toast(`已导入《${res.source.name}》${res.source.chars} 字，已分析出选题草稿，确认后点「保存为正式选题」`);
+        }
+      } catch (error) {
+        toastError(error);
+      }
     } catch (error) {
       toastError(error);
     } finally {
@@ -211,41 +400,98 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
     }
   };
 
-  const onPickFile = async (file?: File) => {
-    if (!file) return;
-    if (!/\.(md|txt)$/i.test(file.name)) {
-      toastError("目前只支持 .md / .txt 文本剧本");
+  const onPickFiles = async (picked: File[]) => {
+    const files = picked.filter(Boolean);
+    if (!files.length) return;
+    const bad = files.find((f) => !/\.(md|txt)$/i.test(f.name));
+    if (bad) {
+      toastError(`${bad.name} 不是 .md / .txt 文本剧本`);
       return;
     }
     setReadingFile(true);
-    let text = "";
+    let read: { name: string; size: number; text: string }[] = [];
     try {
-      text = await file.text();
+      read = await Promise.all(
+        files.map(async (f) => ({ name: f.name, size: f.size, text: await f.text() }))
+      );
     } catch (error) {
-      toastError(error);
       setReadingFile(false);
+      toastError(error);
       return;
     }
     setReadingFile(false);
-    if (!text.trim()) {
-      toastError(`${file.name} 里没有文字`);
+    const empty = read.find((r) => !r.text.trim());
+    if (empty) {
+      toastError(`${empty.name} 里没有文字`);
       return;
     }
-    const baseName = file.name.replace(/\.[^.]+$/, "");
-    setSourceName(baseName);
-    setFileMeta({ name: file.name, size: file.size });
-    setSourceDraft(text);
-    await doImport(text, baseName);
+    const MARK = /^\s*(第\s*[0-9一二三四五六七八九十百千]+\s*集|EP\s*\d+|第\s*[0-9一二三四五六七八九十]+\s*章)/im;
+    const combined = read
+      .map((r, i) => {
+        let body = r.text.replace(/\r\n/g, "\n").trim();
+        // 多文件时，没有分集标记的文件按一个文件一集补上集头
+        if (read.length > 1 && !MARK.test(body)) body = `第${i + 1}集\n${body}`;
+        return body;
+      })
+      .join("\n\n");
+    const baseName = files[0].name.replace(/\.[^.]+$/, "");
+    const combinedName = files.length > 1 ? `${baseName} 等 ${files.length} 个文件` : baseName;
+    setSourceName(combinedName);
+    setSourceFiles(read.map((r) => ({ name: r.name, size: r.size })));
+    setSourceDraft(combined);
+    await doImport(combined, combinedName);
   };
 
-  const confirmDraft = () =>
-    run("topic", async () => {
-      if (!topicDraft) return project;
+  const startAuto = async () => {
+    try {
+      const st = await api.storyAuto(project.id, {
+        agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+      });
+      setAuto(st);
+      if (st.running) {
+        setBusy("auto");
+        toast("已开始自动生成：素材 → 大纲 → 分集剧本 → 审核 → 落章 → 分镜提示词");
+      } else if (st.error) {
+        toastError(`自动生成未启动：${st.error}`);
+      }
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const confirmDraft = async () => {
+    if (!topicDraft || busy) return;
+    setBusy("topic");
+    try {
       const res = await api.storyTopicSave(project.id, { topic: topicDraft });
       setTopicDraft(null);
-      toast("已写入正式选题");
-      return res.project;
-    });
+      setProject(res.project);
+      setData(res.project.story || EMPTY);
+      if (res.project.story?.topic) {
+        const raw = String(res.project.story.topic.episodeDuration || "");
+        const num = Number(raw.match(/\d+/)?.[0]);
+        if (num > 0) setSeconds(/分钟|min/i.test(raw) ? num * 60 : num);
+      }
+      toast("已写入正式选题，开始自动生成后续步骤");
+      try {
+        const st = await api.storyAuto(project.id, {
+          agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+        });
+        setAuto(st);
+        if (st.running) setBusy("auto");
+        else {
+          setBusy("");
+          if (st.error) toastError(`自动生成未启动：${st.error}`);
+        }
+      } catch (error) {
+        setBusy("");
+        toastError(error);
+      }
+    } catch (error) {
+      setBusy("");
+      toastError(error);
+    }
+  };
 
   const saveStyle = () =>
     run("topic", async () => {
@@ -264,6 +510,111 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
       return res.project;
     });
 
+  const openIdea = (reset = false) => {
+    if (reset) {
+      setIdeaForm({ ...EMPTY_IDEA, genres: [] });
+      setIdeaChat([{ role: "assistant", text: IDEA_PROMPTS[0] }]);
+    }
+    setIdeaStep(0);
+    setIdeaOpen(true);
+  };
+
+  const chooseMode = (next: Mode) => {
+    setMode(next);
+    if (next === "idea" && !topic && !topicDraft) openIdea();
+  };
+
+  const patchIdea = (patch: Partial<IdeaForm>) => setIdeaForm((f) => ({ ...f, ...patch }));
+
+  const toggleGenre = (g: string) =>
+    setIdeaForm((f) => {
+      if (f.genres.includes(g)) return { ...f, genres: f.genres.filter((x) => x !== g) };
+      if (f.genres.length >= 2) {
+        toast("题材最多选 2 个");
+        return f;
+      }
+      return { ...f, genres: [...f.genres, g] };
+    });
+
+  const ideaDraft = (): StoryTopic => {
+    const idea = ideaForm.idea.trim();
+    const title = ideaForm.title.trim() || idea.split(/[。！？\n]/)[0].trim().slice(0, 14) || "未命名选题";
+    const supplements = [
+      ideaForm.lead.trim() ? { title: "主角", body: ideaForm.lead.trim() } : null,
+      ideaForm.conflict.trim() ? { title: "核心冲突", body: ideaForm.conflict.trim() } : null
+    ].filter(Boolean) as { title: string; body: string }[];
+    return {
+      title,
+      genres: ideaForm.genres.slice(0, 2),
+      audience: `${ideaForm.gender} · ${ideaForm.age}`,
+      tone: ideaForm.tone,
+      style: ideaForm.style,
+      ending: ideaForm.ending,
+      totalEpisodes: Math.max(1, Math.min(200, Math.round(Number(ideaForm.episodes) || 1))),
+      episodeDuration: ideaForm.duration,
+      language: "zh-CN",
+      notes: idea,
+      supplements
+    };
+  };
+
+  const ideaStepOk =
+    ideaStep === 0
+      ? Boolean(ideaForm.idea.trim())
+      : ideaStep === 1
+        ? ideaForm.genres.length > 0 && Boolean(ideaForm.tone)
+        : ideaStep === 2
+          ? Boolean(ideaForm.style) && Number(ideaForm.episodes) >= 1 && Number(ideaForm.episodes) <= 200 && Boolean(ideaForm.duration)
+          : true;
+
+  const finishIdea = () => {
+    if (!ideaStepOk) return;
+    setTopicDraft(ideaDraft());
+    setIdeaOpen(false);
+    setIdeaStep(0);
+    toast("选题草稿已生成，确认后点「保存为正式选题」");
+  };
+
+  const ideaSend = () => {
+    if (!ideaStepOk) return;
+    if (ideaStep >= IDEA_STEPS.length - 1) {
+      finishIdea();
+      return;
+    }
+    let answer = "";
+    if (ideaStep === 0) {
+      const parts = [
+        ideaForm.title.trim() ? `《${ideaForm.title.trim()}》` : "",
+        ideaForm.idea.trim(),
+        ideaForm.lead.trim() ? `主角：${ideaForm.lead.trim()}` : "",
+        ideaForm.conflict.trim() ? `核心冲突：${ideaForm.conflict.trim()}` : ""
+      ].filter(Boolean);
+      answer = parts.join("\n");
+    } else if (ideaStep === 1) {
+      answer = `题材：${ideaForm.genres.join(" / ")}；调性：${ideaForm.tone}`;
+    } else if (ideaStep === 2) {
+      answer = `画风：${ideaForm.style}；${ideaForm.episodes} 集；每集 ${ideaForm.duration}；受众：${ideaForm.gender} · ${ideaForm.age}；结局：${ideaForm.ending}`;
+    }
+    const next = ideaStep + 1;
+    setIdeaChat((log) => [
+      ...log,
+      { role: "user", text: answer },
+      ...(next < IDEA_STEPS.length ? [{ role: "assistant" as const, text: IDEA_PROMPTS[next] }] : [])
+    ]);
+    setIdeaStep(next);
+  };
+
+  const ideaBack = () => {
+    if (ideaStep <= 0) return;
+    setIdeaStep((s) => Math.max(0, s - 1));
+    setIdeaChat((log) => {
+      const next = [...log];
+      while (next.length > 1 && next[next.length - 1].role === "assistant") next.pop();
+      if (next.length > 1 && next[next.length - 1].role === "user") next.pop();
+      return next;
+    });
+  };
+
   return (
     <div className="st-page">
       <div className="st-inner">
@@ -272,13 +623,20 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
             <div className="st-title">创作流程</div>
             <div className="st-sub">从想法或现成剧本出发，四步走完选题 → 大纲 → 剧本 → 审核，每一步都落在项目里，随时可以接着改。</div>
           </div>
-          <div className="st-toggle" role="tablist" aria-label="创作模式">
-            <button className={!isScript ? "on" : ""} onClick={() => setMode("idea")}>
-              从想法创作
-            </button>
-            <button className={isScript ? "on" : ""} onClick={() => setMode("script")}>
-              从剧本创作
-            </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            {onNewProject && (
+              <button className="btn primary sm" onClick={onNewProject}>
+                <IconPlus size={14} /> 新建项目
+              </button>
+            )}
+            <div className="st-toggle" role="tablist" aria-label="创作模式">
+              <button className={!isScript ? "on" : ""} onClick={() => chooseMode("idea")}>
+                从想法创作
+              </button>
+              <button className={isScript ? "on" : ""} onClick={() => setMode("script")}>
+                从剧本创作
+              </button>
+            </div>
           </div>
         </div>
 
@@ -297,19 +655,20 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                void onPickFile(e.dataTransfer.files?.[0]);
+                void onPickFiles(Array.from(e.dataTransfer.files || []));
               }}
             >
               <input
                 ref={fileRef}
                 className="st-file"
                 type="file"
+                multiple
                 accept=".md,.txt,text/plain"
                 style={{ display: "none" }}
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
+                  const fs = Array.from(e.target.files || []);
                   e.currentTarget.value = "";
-                  void onPickFile(f);
+                  void onPickFiles(fs);
                 }}
               />
               <div className="st-card-head">
@@ -344,6 +703,29 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
                 ))}
               </div>
 
+              {auto?.running ? (
+                <div className="st-auto" role="status" aria-live="polite">
+                  <span className="st-spinner" aria-hidden="true" />
+                  <b>{auto.message || "正在自动生成…"}</b>
+                  <span className="st-auto__count">
+                    {Math.min(auto.done, auto.total)}/{auto.total}
+                  </span>
+                </div>
+              ) : null}
+              {auto && !auto.running && auto.error ? (
+                <div className="st-auto st-auto--err" role="alert">
+                  <b>自动生成已停止：</b>
+                  <span>{auto.error}</span>
+                </div>
+              ) : null}
+              {autoIncomplete && !busy ? (
+                <div className="st-actions" style={{ marginTop: 10 }}>
+                  <button className="btn sm" onClick={() => void startAuto()}>
+                    自动继续完成后续步骤
+                  </button>
+                </div>
+              ) : null}
+
               {analyzing ? (
                 <div className="st-analysis" role="status" aria-live="polite">
                   <div className="st-analysis__head">
@@ -374,29 +756,35 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
                 </div>
               ) : sourceDraft ? (
                 <div>
-                  {fileMeta ? (
-                    <div className="st-filechip">
-                      <svg className="st-filechip__glyph" viewBox="0 0 16 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-                        <path d="M3 2h6.2L13 5.6V17.5a.5.5 0 0 1-.5.5h-9.5a.5.5 0 0 1-.5-.5V2.5A.5.5 0 0 1 3 2z" />
-                        <path d="M9 2v3.8h3.8M5 9.5h6M5 12.5h4" />
-                      </svg>
-                      <span className="st-filechip__body">
-                        <b>{fileMeta.name}</b>
-                        <span>
-                          {(fileMeta.size / 1024).toFixed(1)} KB · 已读入 {sourceDraft.length} 字
+                  {sourceFiles.length ? (
+                    <div className="st-filechips">
+                      {sourceFiles.map((f) => (
+                        <div key={f.name + f.size} className="st-filechip">
+                          <svg className="st-filechip__glyph" viewBox="0 0 16 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                            <path d="M3 2h6.2L13 5.6V17.5a.5.5 0 0 1-.5.5h-9.5a.5.5 0 0 1-.5-.5V2.5A.5.5 0 0 1 3 2z" />
+                            <path d="M9 2v3.8h3.8M5 9.5h6M5 12.5h4" />
+                          </svg>
+                          <span className="st-filechip__body">
+                            <b>{f.name}</b>
+                            <span>{(f.size / 1024).toFixed(1)} KB</span>
+                          </span>
+                        </div>
+                      ))}
+                      <div className="st-actions">
+                        <span className="st-label" style={{ margin: 0 }}>
+                          共 {sourceFiles.length} 个文件 · 已读入 {sourceDraft.length} 字
                         </span>
-                      </span>
-                      <button
-                        className="st-filechip__x"
-                        title="移除这个文件"
-                        onClick={() => {
-                          setSourceDraft("");
-                          setFileMeta(null);
-                          setSourceName("");
-                        }}
-                      >
-                        ×
-                      </button>
+                        <button
+                          className="btn sm ghost"
+                          onClick={() => {
+                            setSourceDraft("");
+                            setSourceFiles([]);
+                            setSourceName("");
+                          }}
+                        >
+                          清空
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                   <label className="st-label" htmlFor="st-source">
@@ -409,7 +797,7 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
                     value={sourceDraft}
                     onChange={(e) => {
                       setSourceDraft(e.target.value);
-                      if (fileMeta) setFileMeta(null);
+                      if (sourceFiles.length) setSourceFiles([]);
                     }}
                     placeholder="把《酉阳夜话》这样的完整剧本贴进来…"
                   />
@@ -451,7 +839,7 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
                       <path d="M21 34h22M21 44h22M21 54h14" />
                     </svg>
                     <b>{readingFile ? "正在读取文件…" : "把剧本拖到这里，或点击上传"}</b>
-                    <span>支持 .md / .txt，可拖拽到此处，或点击上传按钮。</span>
+                    <span>支持 .md / .txt，可一次选择多个文件或把多个文件拖到此处。</span>
                     <span className="st-drop__tip">
                       温馨提示：模型处理能力有限，建议剧本正文不超过 5 万字。字数越多，消耗 token 越多，耗时越长，准确率越低。
                     </span>
@@ -493,7 +881,7 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
 
           {/* ① 选题 */}
           {topicDraft ? (
-            <div className="st-card st-draft">
+            <div className="st-card st-draft" onClickCapture={() => markSection("topic")} onFocusCapture={() => markSection("topic")}>
               <div className="st-card-head">
                 <span className="st-chip warn">待确认 · 草稿</span>
                 <span className="st-card-title">选题草稿</span>
@@ -523,11 +911,16 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
               />
             </div>
           ) : null}
-          <div className="st-card">
+          <div className="st-card" onClickCapture={() => markSection("topic")} onFocusCapture={() => markSection("topic")}>
             <div className="st-card-head">
               <span className="st-num">1</span>
               <span className="st-card-title">选题</span>
               <span className={"st-chip " + (topic ? "ok" : "")}>{topic ? "已定" : "还没定"}</span>
+              {!isScript && topic ? (
+                <button className="btn ghost sm" onClick={() => openIdea(true)}>
+                  重新收集想法
+                </button>
+              ) : null}
               <span style={{ flex: 1 }} />
             </div>
             {topic ? (
@@ -553,12 +946,19 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
                 }
               />
             ) : (
-              <div className="st-empty">还没有选题。可以让 AI 副驾生成后写入。</div>
+              <div className="st-empty st-idea-empty">
+                <span>{isScript ? "还没有选题。可以让 AI 副驾生成后写入。" : "还没有选题。回答几个问题，马上生成一份选题草稿。"}</span>
+                {!isScript ? (
+                  <button className="btn sm primary" onClick={() => openIdea()}>
+                    一步步定选题
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
 
           {/* ② 大纲 */}
-          <div className="st-card">
+          <div className="st-card" onClickCapture={() => markSection("outline")} onFocusCapture={() => markSection("outline")}>
             <div className="st-card-head">
               <span className="st-num">2</span>
               <span className="st-card-title">创作大纲</span>
@@ -617,7 +1017,7 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
           </div>
 
           {/* ③ 剧本 */}
-          <div className="st-card">
+          <div className="st-card" onClickCapture={() => markSection("episode")} onFocusCapture={() => markSection("episode")}>
             <div className="st-card-head">
               <span className="st-num">3</span>
               <span className="st-card-title">分集剧本</span>
@@ -674,7 +1074,7 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
           </div>
 
           {/* ④ 审核 */}
-          <div className="st-card">
+          <div className="st-card" onClickCapture={() => markSection("review")} onFocusCapture={() => markSection("review")}>
             <div className="st-card-head">
               <span className="st-num">4</span>
               <span className="st-card-title">审核</span>
@@ -765,6 +1165,258 @@ export function StoryView({ project, setProject }: { project: Project; setProjec
           </div>
         </aside>
       </div>
+      {ideaOpen ? (
+        <div className="overlay" onClick={() => setIdeaOpen(false)}>
+          <div className="modal st-idea-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="从想法创作引导">
+            <div className="modal-head">
+              <h3>从想法创作 · 聊想法</h3>
+              <span className="st-chip">
+                {ideaStep + 1} / {IDEA_STEPS.length}
+              </span>
+              <span style={{ flex: 1 }} />
+              <button className="st-filechip__x" title="关闭" onClick={() => setIdeaOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="st-chat-log" aria-live="polite">
+                {ideaChat.map((m, i) => (
+                  <div key={i} className={`st-chat-msg ${m.role}`}>
+                    {m.text}
+                  </div>
+                ))}
+              </div>
+              <div className="st-chat-compose">
+              {ideaStep === 0 ? (
+                <div className="st-idea-step">
+                  <div className="st-idea-lead">先说说你想拍什么，哪怕只有一句话；我会接着问题材、调性和规格。</div>
+                  <label className="st-label" htmlFor="idea-title">
+                    剧名（可选）
+                  </label>
+                  <input
+                    id="idea-title"
+                    className="st-input st-idea-input"
+                    value={ideaForm.title}
+                    onChange={(e) => patchIdea({ title: e.target.value })}
+                    placeholder="留空则从故事想法里取"
+                  />
+                  <label className="st-label" htmlFor="idea-idea">
+                    故事想法 *
+                  </label>
+                  <textarea
+                    id="idea-idea"
+                    className="st-textarea"
+                    rows={5}
+                    value={ideaForm.idea}
+                    onChange={(e) => patchIdea({ idea: e.target.value })}
+                    placeholder="例：酉阳有个女孩叫叶限，被后母虐待，她偷偷养了一条金眼鱼；鱼被后母吃掉后，鱼骨给了她神力……"
+                  />
+                  <div className="st-idea-two">
+                    <div>
+                      <label className="st-label" htmlFor="idea-lead">
+                        主角（可选）
+                      </label>
+                      <input
+                        id="idea-lead"
+                        className="st-input st-idea-input"
+                        value={ideaForm.lead}
+                        onChange={(e) => patchIdea({ lead: e.target.value })}
+                        placeholder="例：叶限，善良隐忍的孤女"
+                      />
+                    </div>
+                    <div>
+                      <label className="st-label" htmlFor="idea-conflict">
+                        核心冲突（可选）
+                      </label>
+                      <input
+                        id="idea-conflict"
+                        className="st-input st-idea-input"
+                        value={ideaForm.conflict}
+                        onChange={(e) => patchIdea({ conflict: e.target.value })}
+                        placeholder="例：后母夺鱼，叶限靠鱼骨神力逆转"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {ideaStep === 1 ? (
+                <div className="st-idea-step">
+                  <label className="st-label">题材（最多 2 个）*</label>
+                  <div className="st-idea-chips">
+                    {GENRE_PRESETS.map((g) => (
+                      <button
+                        type="button"
+                        key={g}
+                        className={"st-idea-chip" + (ideaForm.genres.includes(g) ? " on" : "")}
+                        onClick={() => toggleGenre(g)}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="st-label">调性（单选）*</label>
+                  <div className="st-idea-chips">
+                    {TONE_PRESETS.map((t) => (
+                      <button
+                        type="button"
+                        key={t}
+                        className={"st-idea-chip" + (ideaForm.tone === t ? " on" : "")}
+                        onClick={() => patchIdea({ tone: t })}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {ideaStep === 2 ? (
+                <div className="st-idea-step">
+                  <div className="st-idea-two">
+                    <div>
+                      <label className="st-label" htmlFor="idea-episodes">
+                        集数（1–200）*
+                      </label>
+                      <input
+                        id="idea-episodes"
+                        className="st-input st-idea-input"
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={ideaForm.episodes}
+                        onChange={(e) => patchIdea({ episodes: Number(e.target.value) })}
+                      />
+                    </div>
+                    <div>
+                      <label className="st-label">画风 *</label>
+                      <StyleSelect
+                        className="st-input st-idea-input"
+                        value={ideaForm.style}
+                        onChange={(v) => patchIdea({ style: v })}
+                        placeholder="选择画风"
+                      />
+                    </div>
+                  </div>
+                  <label className="st-label">每集时长 *</label>
+                  <div className="st-idea-chips">
+                    {DURATION_PRESETS.map((d) => (
+                      <button
+                        type="button"
+                        key={d}
+                        className={"st-idea-chip" + (ideaForm.duration === d ? " on" : "")}
+                        onClick={() => patchIdea({ duration: d })}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="st-idea-two">
+                    <div>
+                      <label className="st-label" htmlFor="idea-gender">
+                        受众性别
+                      </label>
+                      <select id="idea-gender" className="st-select" value={ideaForm.gender} onChange={(e) => patchIdea({ gender: e.target.value })}>
+                        {AUDIENCE_GENDERS.map((g) => (
+                          <option key={g}>{g}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="st-label" htmlFor="idea-age">
+                        受众年龄
+                      </label>
+                      <select id="idea-age" className="st-select" value={ideaForm.age} onChange={(e) => patchIdea({ age: e.target.value })}>
+                        {AUDIENCE_AGES.map((a) => (
+                          <option key={a}>{a}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <label className="st-label">结局</label>
+                  <div className="st-idea-chips">
+                    {ENDING_PRESETS.map((e) => (
+                      <button
+                        type="button"
+                        key={e}
+                        className={"st-idea-chip" + (ideaForm.ending === e ? " on" : "")}
+                        onClick={() => patchIdea({ ending: e })}
+                      >
+                        {e}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {ideaStep === 3 ? (
+                <div className="st-idea-step">
+                  <div className="st-idea-lead">确认下面这些，没问题就生成选题草稿。</div>
+                  {(() => {
+                    const d = ideaDraft();
+                    return (
+                      <div className="st-idea-summary">
+                        <div>
+                          <span>剧名</span>
+                          <b>{d.title || "-"}</b>
+                        </div>
+                        <div>
+                          <span>题材</span>
+                          <b>{(d.genres || []).join(" / ") || "-"}</b>
+                        </div>
+                        <div>
+                          <span>受众</span>
+                          <b>{d.audience}</b>
+                        </div>
+                        <div>
+                          <span>调性</span>
+                          <b>{d.tone}</b>
+                        </div>
+                        <div>
+                          <span>画风</span>
+                          <b>{d.style}</b>
+                        </div>
+                        <div>
+                          <span>结局</span>
+                          <b>{d.ending}</b>
+                        </div>
+                        <div>
+                          <span>规格</span>
+                          <b>
+                            {d.totalEpisodes} 集 · 每集 {d.episodeDuration}
+                          </b>
+                        </div>
+                        <div>
+                          <span>创作方向</span>
+                          <b style={{ whiteSpace: "pre-wrap", fontWeight: 400 }}>{d.notes}</b>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : null}
+              </div>
+            </div>
+            <div className="modal-foot">
+              {ideaStep > 0 ? (
+                <button className="btn ghost sm" onClick={ideaBack}>
+                  上一步
+                </button>
+              ) : null}
+              <span style={{ flex: 1 }} />
+              <button className="btn ghost sm" onClick={() => setIdeaOpen(false)}>
+                先不填
+              </button>
+              {ideaStep < IDEA_STEPS.length - 1 ? (
+                <button className="btn primary sm" disabled={!ideaStepOk} onClick={ideaSend}>
+                  发送
+                </button>
+              ) : (
+                <button className="btn primary sm" disabled={!ideaStepOk} onClick={ideaSend}>
+                  生成选题草稿
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

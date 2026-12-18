@@ -3,6 +3,7 @@ import { api, agent as agentApi, tela as telaApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
 import type { AgentLinkStatus, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
+import { NewProjectModal } from "./views/NewProjectModal";
 import { StoryView } from "./views/StoryView";
 import { SkillsView } from "./views/SkillsView";
 import { AssetsView } from "./views/AssetsView";
@@ -68,9 +69,16 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newStoryMode, setNewStoryMode] = useState<"idea" | "script" | null>(null);
   const [gateClosed, setGateClosed] = useState(false);
   const [link, setLink] = useState<AgentLinkStatus | null>(null);
   const [telaInfo, setTelaInfo] = useState<TelaStatus | null>(null);
+  const [pageScope, setPageScope] = useState<{
+    kind: "asset" | "story_topic" | "story_outline" | "story_episode" | "story_review";
+    id: string;
+    view?: string;
+  } | null>(null);
   const [tick, setTick] = useState(0);
   const lastProject = useRef<string>("");
 
@@ -282,6 +290,7 @@ export default function App() {
 
   const openProject = useCallback(
     async (id: string) => {
+      setNewStoryMode(null);
       const loaded = await reloadProject(id);
       if (!loaded) return;
       const chapter = loaded.chapters[0];
@@ -289,6 +298,20 @@ export default function App() {
       setTab("shots");
     },
     [reloadProject]
+  );
+
+  const newProjectCreated = useCallback(
+    async (id: string, mode: "idea" | "script") => {
+      setNewProjectOpen(false);
+      setNewStoryMode(mode);
+      await reloadProjects();
+      const loaded = await reloadProject(id);
+      if (!loaded) return;
+      const chapter = loaded.chapters[0];
+      setSelection({ chapterId: chapter?.id || "", shotId: chapter?.shots[0]?.id || "" });
+      setTab("story");
+    },
+    [reloadProject, reloadProjects]
   );
 
   const patchProject = useCallback(async (body: Partial<Project>) => {
@@ -307,9 +330,14 @@ export default function App() {
   );
 
   const copilotScope = useMemo(() => {
-    if (!project || (tab !== "shots" && tab !== "director") || !selection.shotId) return null;
-    return { kind: "shot" as const, id: selection.shotId, view: tab };
-  }, [project, tab, selection.shotId]);
+    if (!project) return null;
+    if (tab === "shots" || tab === "director") {
+      if (!selection.shotId) return null;
+      return { kind: "shot" as const, id: selection.shotId, view: tab };
+    }
+    if (tab === "story" || tab === "assets") return pageScope;
+    return null;
+  }, [project, tab, selection.shotId, pageScope]);
 
   // 顶栏任务状态：全局找，不限于当前项目
   const runningTask = jobs.find((j) => j.status === "running") || null;
@@ -468,13 +496,31 @@ export default function App() {
 
           {tab === "timeline" && <TimelineView />}
 
-          {tab !== "projects" && tab !== "skills" && tab !== "images" && tab !== "timeline" && !project && (
+          {tab === "story" && !project && (
+            <div className="empty">
+              <p>还没有选项目。</p>
+              <button className="btn primary" onClick={() => setNewProjectOpen(true)}>
+                新建项目
+              </button>
+            </div>
+          )}
+
+          {tab !== "projects" && tab !== "story" && tab !== "skills" && tab !== "images" && tab !== "timeline" && !project && (
             <div className="empty">还没有选项目</div>
           )}
 
           {tab === "skills" && <SkillsView />}
 
-          {project && tab === "story" && <StoryView project={project} setProject={setProject} />}
+          {project && tab === "story" && (
+            <StoryView
+              project={project}
+              setProject={setProject}
+              onScopeChange={setPageScope}
+              onNewProject={() => setNewProjectOpen(true)}
+              initialMode={newStoryMode || undefined}
+              onInitialModeConsumed={() => setNewStoryMode(null)}
+            />
+          )}
 
           {project && tab === "assets" && (
             <AssetsView
@@ -483,6 +529,7 @@ export default function App() {
               jobs={jobs}
               patchProject={patchProject}
               onGoShots={() => setTab("shots")}
+              onScopeChange={setPageScope}
             />
           )}
 
@@ -531,6 +578,9 @@ export default function App() {
       {showPrecheck && <PrecheckDialog onClose={() => setShowPrecheck(false)} />}
       {showSettings && (
         <SettingsDialog link={link} onClose={() => setShowSettings(false)} />
+      )}
+      {newProjectOpen && (
+        <NewProjectModal onClose={() => setNewProjectOpen(false)} onCreated={newProjectCreated} />
       )}
 
       {toastMsg && <div className={`toast${toastMsg.error ? " err" : ""}`}>{toastMsg.text}</div>}
