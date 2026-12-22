@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { CastPhotoDialog } from "./CastPhotoDialog";
+import { InteractiveMediaShelf } from "./InteractiveMediaShelf";
 import { toast, toastError } from "../toast";
 import { StyleSelect } from "../StyleSelect";
 import type { Asset, AssetSound, AssetVoice, Job, Project, Variant } from "../types";
@@ -331,6 +332,7 @@ export function AssetsView({
 
   return (
     <div className="shelf">
+      <InteractiveMediaShelf compact />
       <div className="shelf-head">
         <div>
           <h2 className="shelf-title">{SHELF_LABEL[tab]}</h2>

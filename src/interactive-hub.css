@@ -348,3 +348,186 @@
   padding: 12px 15px;
   border-top: 1px solid var(--line);
 }
+
+/* 互动影游素材（项目管理 / 素材管理里罗列） */
+.ims {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+.ims-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.ims-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+  padding: 4px 2px;
+  min-width: 0;
+}
+.ims-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.ims-sub {
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.ims-arrow {
+  font-size: 11px;
+  color: var(--accent, #7aa7ff);
+}
+.ims-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+.ims-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ims-chip span {
+  opacity: 0.6;
+}
+.ims-chip.on {
+  border-color: color-mix(in srgb, var(--accent, #7aa7ff) 60%, var(--line));
+  color: var(--text);
+  background: rgba(122, 167, 255, 0.12);
+}
+.ims-empty {
+  padding: 6px 12px 14px;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.6;
+}
+.ims-group {
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  padding: 9px 10px 12px;
+}
+.ims-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ims-group-title {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ims-group-title:disabled {
+  cursor: default;
+}
+.ims-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+.ims-item {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.ims-item:hover {
+  border-color: color-mix(in srgb, var(--accent, #7aa7ff) 55%, var(--line));
+  transform: translateY(-1px);
+}
+.ims-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 10;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--dim);
+  overflow: hidden;
+}
+.ims-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ims-kind-big {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--dim);
+}
+.ims-kind {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 10px;
+  color: #cfd6e4;
+}
+.ims-name {
+  padding: 5px 6px 0;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ims-size {
+  padding: 1px 6px 6px;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+/* 项目管理里的互动影游作品卡 */
+.pcard.game .game-tag {
+  position: static;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  color: var(--dim);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.pcard.game h3 {
+  color: var(--text);
+}
+.projects-games-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 14px;
+  font-size: 12px;
+  color: var(--dim);
+}

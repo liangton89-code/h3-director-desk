@@ -13,6 +13,7 @@ import { fixUploadName, makeAsset, saveVariantFile } from "./assets.mjs";
 import * as assetshelf from "./assetshelf.mjs";
 import * as tela from "./tela.mjs";
 import * as telaupdate from "./telaupdate.mjs";
+import * as appupdate from "./appupdate.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
@@ -93,6 +94,21 @@ app.post("/api/tela/update", wrap(async (_req, res) => res.json({ ok: true, stat
 app.get("/api/tela/update/status", wrap(async (_req, res) => res.json({ ok: true, state: telaupdate.updateStatus() })));
 // 扫描本机（显卡 / tela 构建 / 已有权重），自动匹配并落盘最合适的配置
 app.post("/api/tela/scan", wrap(async (_req, res) => res.json({ ok: true, ...(await telaupdate.scanLocal()) })));
+
+// 工作台自身更新：GitHub 最新发布 / 远端仓库 对比本机，再按当前形态更新
+app.get("/api/app/update/info", wrap(async (req, res) =>
+  res.json({ ok: true, ...(await appupdate.info({ refresh: req.query.refresh === "1" })) })
+));
+app.post("/api/app/update/download", wrap(async (req, res) =>
+  res.json({ ok: true, state: await appupdate.startDownload({ refresh: Boolean(req.body?.refresh) }) })
+));
+app.get("/api/app/update/status", wrap(async (_req, res) =>
+  res.json({ ok: true, state: appupdate.updateStatus(), downloaded: await appupdate.downloaded() })
+));
+// 拉起下载好的安装包（NSIS 向导），装完重启工作台即可
+app.post("/api/app/update/install", wrap(async (_req, res) => res.json({ ok: true, ...(await appupdate.openInstaller()) })));
+// 源码版：git 快进拉取 → 补依赖 → 重建前端
+app.post("/api/app/update/git", wrap(async (_req, res) => res.json({ ok: true, state: await appupdate.startGitUpdate() })));
 
 /* ---------------- 项目 ---------------- */
 

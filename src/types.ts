@@ -744,6 +744,71 @@ export interface TelaScanResult {
   notes: string[];
 }
 
+/** 工作台自身更新（/api/app/update*）：跟 GitHub 发布 / 远端仓库对比本机 */
+export interface AppUpdateState {
+  running: boolean;
+  done: boolean;
+  error: string;
+  /** download = 下载安装包；git = 源码拉取重建 */
+  kind: "download" | "git" | "";
+  message: string;
+  percent: number;
+  startedAt: number;
+  finishedAt: number;
+  /** 下载好的安装包绝对路径 */
+  file: string;
+  /** 跑完后的说明（下一步该干什么） */
+  note: string;
+  log: string[];
+}
+
+export interface AppUpdateRemoteCommit {
+  hash: string;
+  subject: string;
+}
+
+export interface AppUpdateRemote {
+  branch: string;
+  upstream: string;
+  behind: number;
+  ahead: number;
+  commits: AppUpdateRemoteCommit[];
+  files: string[];
+  upstreamExists: boolean;
+  error?: string;
+}
+
+export interface AppUpdateInfo {
+  ok: boolean;
+  repo: string;
+  current: {
+    version: string;
+    /** installed = 安装版；source = git 源码版 */
+    mode: "installed" | "source";
+    dir: string;
+    branch: string;
+    head: string;
+    commitAt: string;
+    /** 未提交的改动（data/ dist/ 这些自动产物已排除） */
+    dirty: string[];
+    isRepo: boolean;
+  };
+  latest: {
+    tag: string;
+    version: string;
+    name: string;
+    publishedAt: string;
+    notes: string;
+    htmlUrl: string;
+    assetName: string;
+    assetSize: number;
+  } | null;
+  releaseError: string;
+  updateAvailable: boolean;
+  remote: AppUpdateRemote | null;
+  state: AppUpdateState;
+}
+
 /** 启动自检的一项 */
 export interface PrecheckCheck {
   id: string;
@@ -931,6 +996,23 @@ export interface InteractiveMediaFile {
   rel: string;
   size: number;
   url: string;
+}
+
+/** 作品素材汇总里的一条（多了分类，界面按这个决定缩略图还是图标） */
+export interface InteractiveMediaEntry extends InteractiveMediaFile {
+  kind: "video" | "image" | "audio" | "other";
+}
+
+/** 一件作品的素材清单 */
+export interface InteractiveMediaGroup {
+  id: string;
+  title: string;
+  aspect: Aspect;
+  coverUrl: string;
+  updatedAt: string;
+  count: number;
+  bytes: number;
+  files: InteractiveMediaEntry[];
 }
 
 export interface InteractiveGamePayload {

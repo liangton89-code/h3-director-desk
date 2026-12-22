@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, agent as agentApi, tela as telaApi } from "./api";
+import { api, agent as agentApi, appUpdate, interactiveGames, tela as telaApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
 import type { AgentLinkStatus, InteractiveGame, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
+import { InteractiveMediaShelf } from "./views/InteractiveMediaShelf";
 import { NewProjectModal } from "./views/NewProjectModal";
 import { StoryView } from "./views/StoryView";
 import { SkillsView } from "./views/SkillsView";
@@ -68,6 +69,8 @@ export default function App() {
   const [project, setProject] = useState<Project | null>(null);
   // 互动影游是独立作品，不挂在短剧项目下
   const [game, setGame] = useState<InteractiveGame | null>(null);
+  /** 作品列表：项目管理里也要能看到这些作品（和它们的素材），不然建完不知道去哪儿找 */
+  const [games, setGames] = useState<InteractiveGame[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   // 服务端还活着吗：进程一死，SSE 只是静默断开，本地状态不会自己变，界面会一直挂着「运行中」
   const [serverAlive, setServerAlive] = useState(true);
@@ -75,6 +78,8 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>({ chapterId: "", shotId: "" });
   const [toastMsg, setToastMsg] = useState<{ text: string; error: boolean } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  // 有新版就在设置按钮上点个亮：不主动弹窗，免得打断干活
+  const [updateReady, setUpdateReady] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newStoryMode, setNewStoryMode] = useState<"idea" | "script" | null>(null);
   const [gateClosed, setGateClosed] = useState(false);
@@ -92,6 +97,27 @@ export default function App() {
     setToastMsg({ text, error });
     window.clearTimeout((notify as any)._t);
     (notify as any)._t = window.setTimeout(() => setToastMsg(null), 3200);
+  }, []);
+
+  // 启动时对一次 GitHub，有新版只点个亮；打开设置面板时那边会重新查一次
+  useEffect(() => {
+    let alive = true;
+    const check = () => {
+      void appUpdate
+        .info()
+        .then((res) => {
+          if (alive) setUpdateReady(Boolean(res.updateAvailable));
+        })
+        .catch(() => {
+          /* 没网 / 后端还没起好，静默跳过 */
+        });
+    };
+    check();
+    const timer = window.setInterval(check, 30 * 60 * 1000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(
@@ -113,8 +139,17 @@ export default function App() {
     }
   }, []);
 
-  const reloadProject = useCallback(
-    async (id: string) => {
+  const reloadGames = useCallback(async () => {
+    try {
+      const data = await interactiveGames.list();
+      setGames(data.games);
+      return data.games;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const reloadProject = useCallback(    async (id: string) => {
       try {
         const data = await api.getProject(id);
         setProject(data.project);
@@ -151,6 +186,7 @@ export default function App() {
         /* 自检失败不挡启动 */
       }
       const list = await reloadProjects();
+      void reloadGames();
       const last = localStorage.getItem("h3desk:last");
       const target = list.find((p) => p.id === last) || list[0];
       if (target) {
@@ -382,8 +418,9 @@ export default function App() {
         <div className="rail-spacer" />
         {runningJob && <span className="tag accent mono" title="正在跑">·</span>}
         <span className={`rail-dot ${telaOn ? "on" : "off"}`} title={telaOn ? `tela 在线 · 显存剩 ${telaInfo?.vramFreeGb ?? "-"} GB` : "tela 待命"} />
-        <button className="rail-btn rail-btn-settings" title="设置" onClick={() => setShowSettings(true)}>
+        <button className="rail-btn rail-btn-settings" title={updateReady ? "设置（有新版本可更新）" : "设置"} onClick={() => setShowSettings(true)}>
           <IconSettings size={18} />
+          {updateReady && <i className="rail-badge" />}
           <span className="rail-btn-label">设置</span>
         </button>
       </nav>
@@ -493,8 +530,25 @@ export default function App() {
             <ProjectsView
               projects={projects}
               currentId={project?.id || ""}
-              onRefresh={reloadProjects}
+              games={games}
+              onRefresh={async () => {
+                const list = await reloadProjects();
+                void reloadGames();
+                return list;
+              }}
               onOpen={openProject}
+              onOpenGame={(gid) => {
+                setGame(games.find((item) => item.id === gid) || null);
+                setTab("interactive");
+                void reloadGames().then((list) => {
+                  const hit = list.find((item) => item.id === gid);
+                  if (hit) setGame(hit);
+                });
+              }}
+              onNewGame={() => {
+                setGame(null);
+                setTab("interactive");
+              }}
             />
           )}
 
@@ -511,8 +565,20 @@ export default function App() {
             </div>
           )}
 
-          {tab !== "projects" && tab !== "story" && tab !== "skills" && tab !== "images" && tab !== "timeline" && !project && (
+          {tab !== "projects" && tab !== "story" && tab !== "skills" && tab !== "images" && tab !== "timeline" && tab !== "assets" && !project && (
             <div className="empty">还没有选项目</div>
+          )}
+
+          {tab === "assets" && !project && (
+            <div className="shelf" style={{ padding: 18 }}>
+              <div className="shelf-head">
+                <div>
+                  <h2 className="shelf-title">素材</h2>
+                  <div className="shelf-sub">没选短剧项目时，这里列互动影游作品的素材（作品自己的 media 目录）</div>
+                </div>
+              </div>
+              <InteractiveMediaShelf />
+            </div>
           )}
 
           {tab === "skills" && <SkillsView />}

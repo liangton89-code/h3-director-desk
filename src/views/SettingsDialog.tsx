@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { agent as agentApi, tela as telaApi } from "../api";
+import { agent as agentApi, appUpdate, tela as telaApi } from "../api";
 import { agoText, linkDetail, linkText } from "../agentLink";
 import { toast, toastError } from "../toast";
-import type { AgentLinkClient, AgentLinkStatus, TelaRuntimeConfig, TelaScanResult, TelaUpdateInfo, TelaUpdateState } from "../types";
+import type { AgentLinkClient, AgentLinkStatus, AppUpdateInfo, AppUpdateState, TelaRuntimeConfig, TelaScanResult, TelaUpdateInfo, TelaUpdateState } from "../types";
 
 /** 接入说明只取一次，弹窗和引导共用 */
 let docPromise: Promise<string> | null = null;
@@ -435,7 +435,227 @@ function ModelService() {
   );
 }
 
+/** 工作台更新：跟 GitHub 最新发布 / 远端仓库对比本机，再按「安装版 / 源码版」走对应通道 */
+function WorkbenchUpdate() {
+  const [info, setInfo] = useState<AppUpdateInfo | null>(null);
+  const [state, setState] = useState<AppUpdateState | null>(null);
+  const [downloaded, setDownloaded] = useState<{ file: string; size: number } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState("");
+  const [showNotes, setShowNotes] = useState(false);
+  const wasRunning = useRef(false);
+
+  const load = useCallback(async (refresh = false) => {
+    setChecking(true);
+    try {
+      const data = await appUpdate.info(refresh);
+      setInfo(data);
+      setState(data.state);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setChecking(false);
+    }
+    try {
+      const res = await appUpdate.status();
+      setDownloaded(res.downloaded);
+    } catch {
+      /* 老后端没有这条接口时忽略 */
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    let alive = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await appUpdate.status();
+        if (!alive) return;
+        setState(res.state);
+        setDownloaded(res.downloaded);
+        // 跑完一次就刷新版本与对比结果
+        if (wasRunning.current && !res.state.running) void load(true);
+        wasRunning.current = res.state.running;
+      } catch {
+        /* 后端重启时忽略 */
+      }
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [load]);
+
+  const running = Boolean(state?.running);
+  const current = info?.current;
+  const latest = info?.latest;
+  const remote = info ? info.remote : null;
+  const source = current?.mode === "source";
+  const hasNewRelease = Boolean(info?.updateAvailable);
+  const behind = remote?.behind || 0;
+  const dirtyCount = current?.dirty.length || 0;
+
+  const runDownload = async () => {
+    setStarting("download");
+    try {
+      const res = await appUpdate.download(true);
+      setState(res.state);
+      wasRunning.current = res.state.running;
+      toast("开始下载安装包");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setStarting("");
+    }
+  };
+
+  const runGit = async () => {
+    const ok = window.confirm(
+      `从 origin/${current?.branch || "main"} 快进拉取 ${behind} 个提交，然后补依赖、重建前端？\n\n工作台服务不会自动重启，更新完请手动关掉窗口重新打开。`
+    );
+    if (!ok) return;
+    setStarting("git");
+    try {
+      const res = await appUpdate.gitUpdate();
+      setState(res.state);
+      wasRunning.current = res.state.running;
+      toast("开始拉取更新");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setStarting("");
+    }
+  };
+
+  const openInstaller = async () => {
+    try {
+      const res = await appUpdate.install();
+      toast("安装向导已打开，装完重启工作台即可");
+      if (res.file) setDownloaded({ file: res.file, size: downloaded?.size || 0 });
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const installFile = state?.file || downloaded?.file || "";
+  const installSize = downloaded?.size || 0;
+
+  return (
+    <div className="model-service app-update">
+      <div className="model-line">
+        <span>本机版本：</span>
+        <b>v{current?.version || "-"}</b>
+        {current && (
+          <span className="muted">
+            · {source ? "源码版" : "安装版"}
+            {source && current.head ? ` · ${current.branch}@${current.head}` : ""}
+            {source && dirtyCount > 0 ? ` · ${dirtyCount} 处未提交改动` : ""}
+          </span>
+        )}
+      </div>
+      <div className="model-line">
+        <span>GitHub 最新：</span>
+        {latest ? (
+          <b>
+            {latest.tag}
+            {latest.publishedAt ? <span className="muted"> · {latest.publishedAt.slice(0, 10)}</span> : null}
+            {hasNewRelease && current && latest.version !== current.version ? <em className="update-new">有更新</em> : null}
+          </b>
+        ) : (
+          <span className="muted">{info?.releaseError ? `读取失败：${info.releaseError}` : checking ? "读取中…" : "未读取"}</span>
+        )}
+      </div>
+      {source && (
+        <div className="model-line">
+          <span>源码对比：</span>
+          {remote === null ? (
+            <span className="muted">读取中…</span>
+          ) : remote.upstreamExists === false || remote.error ? (
+            <span className="muted">对比失败：{remote.error || "远端没有这个分支"}</span>
+          ) : behind > 0 ? (
+            <b className="update-behind">
+              落后 {remote.upstream} {behind} 个提交
+              <span className="muted"> · 改动 {remote.files.length} 个文件{remote.ahead ? ` · 本地领先 ${remote.ahead} 个` : ""}</span>
+            </b>
+          ) : (
+            <b>与 {remote.upstream} 一致（已是最新）</b>
+          )}
+        </div>
+      )}
+      {source && remote && behind > 0 && remote.commits.length > 0 && (
+        <ul className="update-commit-list">
+          {remote.commits.slice(0, 6).map((c) => (
+            <li key={c.hash}>
+              <code>{c.hash}</code> {c.subject}
+            </li>
+          ))}
+          {remote.commits.length > 6 && <li className="muted">…另有 {remote.commits.length - 6} 个提交</li>}
+        </ul>
+      )}
+
+      <div className="model-actions">
+        <button className="btn sm" onClick={() => void load(true)} disabled={checking || running}>
+          {checking ? "对比中…" : "重新检查"}
+        </button>
+        <button className="btn primary sm" onClick={() => void runDownload()} disabled={running || Boolean(starting) || !latest}>
+          {running && state?.kind === "download" ? "下载中…" : latest?.assetName ? `下载安装包（${(latest.assetSize / 1048576).toFixed(0)} MB）` : "下载安装包"}
+        </button>
+        {source && (
+          <button
+            className="btn sm"
+            onClick={() => void runGit()}
+            disabled={running || Boolean(starting) || dirtyCount > 0 || behind === 0}
+            title={dirtyCount > 0 ? "本机有未提交改动，先提交或 stash" : behind === 0 ? "已经是最新" : ""}
+          >
+            {running && state?.kind === "git" ? "更新中…" : `拉取并重建（${behind}）`}
+          </button>
+        )}
+        {installFile && !running && (
+          <button className="btn sm" onClick={() => void openInstaller()}>
+            打开安装包
+          </button>
+        )}
+      </div>
+
+      {dirtyCount > 0 && source && (
+        <p className="hint warn">
+          本机有 {dirtyCount} 处未提交改动（{current?.dirty.slice(0, 3).join("、")}
+          {dirtyCount > 3 ? " 等" : ""}），源码一键更新会拒绝执行，免得冲掉你在写的东西；先 commit 或 stash 再来。
+        </p>
+      )}
+      {installFile && (
+        <p className="hint">
+          安装包：<code className="update-path">{installFile}</code>
+          {installSize ? ` · ${(installSize / 1048576).toFixed(1)} MB` : ""}
+        </p>
+      )}
+
+      {running && (
+        <>
+          <span className="progress" title={`${state?.percent ?? 0}%`}>
+            <i style={{ width: `${state?.percent ?? 0}%`, animation: "none" }} />
+          </span>
+          {state?.message && <span className="muted">{state.message}</span>}
+        </>
+      )}
+      {state?.error && <p className="hint err">失败：{state.error}</p>}
+      {!running && state?.note && <p className="hint ok">{state.note}</p>}
+
+      {latest?.notes && (
+        <div className="update-notes">
+          <button className="btn ghost sm" onClick={() => setShowNotes((v) => !v)}>
+            {showNotes ? "收起发布说明" : "看发布说明"}
+          </button>
+          {showNotes && <pre className="model-log">{latest.notes}</pre>}
+        </div>
+      )}
+      {state && state.log.length > 0 && <pre className="model-log">{state.log.slice(-10).join("\n")}</pre>}
+    </div>
+  );
+}
+
 const SECTIONS = [
+  { key: "update", label: "工作台更新" },
   { key: "support", label: "支持鼓励一下" },
   { key: "agent", label: "AI 副驾" },
   { key: "model", label: "模型服务" }
@@ -453,7 +673,7 @@ export function SettingsDialog({
   onLinkChange?: (next: AgentLinkStatus) => void;
   onClose: () => void;
 }) {
-  const [section, setSection] = useState<SectionKey>("support");
+  const [section, setSection] = useState<SectionKey>("update");
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -473,6 +693,12 @@ export function SettingsDialog({
           ))}
         </div>
         <div className="modal-body settings-body">
+          {section === "update" && (
+            <section className="settings-section">
+              <WorkbenchUpdate />
+            </section>
+          )}
+
           {section === "support" && (
             <section className="settings-section">
               <div className="qr-grid">

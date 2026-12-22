@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -423,6 +423,18 @@ export const tela = {
 };
 
 
+/* ---------------- 工作台自身更新（GitHub 发布 / 远端仓库对比） ---------------- */
+
+export const appUpdate = {
+  info: (refresh = false) => request<AppUpdateInfo>(`/api/app/update/info${refresh ? "?refresh=1" : ""}`),
+  status: () => request<{ ok: boolean; state: AppUpdateState; downloaded: { file: string; size: number } | null }>("/api/app/update/status"),
+  download: (refresh = false) =>
+    request<{ ok: boolean; state: AppUpdateState }>("/api/app/update/download", json({ refresh })),
+  install: () => request<{ ok: boolean; file: string }>("/api/app/update/install", { method: "POST", ...json({}) }),
+  gitUpdate: () => request<{ ok: boolean; state: AppUpdateState }>("/api/app/update/git", { method: "POST", ...json({}) })
+};
+
+
 /* ---------------- 从照片出四视图（/api/photoviews，本机 MiniMax H3 Image 图生图） ---------------- */
 
 export const photoviews = {
@@ -490,6 +502,8 @@ export const interactiveGames = {
   layout: (gid: string) =>
     request<{ ok: boolean; story: InteractiveStory; stats: InteractiveStats }>(`/api/interactive/games/${gid}/layout`, json({})),
   files: (gid: string) => request<{ ok: boolean; files: InteractiveMediaFile[] }>(`/api/interactive/games/${gid}/files`),
+  /** 所有作品的素材汇总：项目管理、素材管理里罗列用 */
+  media: () => request<{ ok: boolean; total: number; games: InteractiveMediaGroup[] }>("/api/interactive/media"),
   playUrl: (gid: string, stamp = Date.now()) => `/api/interactive/games/${gid}/play?t=${stamp}`,
   exportUrl: (gid: string) => `/api/interactive/games/${gid}/export`,
   sources: () => request<{ ok: boolean; projects: InteractiveSource[] }>("/api/interactive/sources"),

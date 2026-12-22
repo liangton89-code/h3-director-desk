@@ -36,6 +36,17 @@ function uploadName(file) {
 
 export const GAMES_DIR = path.join(store.DATA_DIR, "interactive");
 
+/** 素材按扩展名分类，界面用来决定画缩略图还是放个图标 */
+const MEDIA_KIND = [
+  ["video", /\.(mp4|webm|mov|m4v|mkv)$/i],
+  ["image", /\.(png|jpe?g|webp|gif|bmp)$/i],
+  ["audio", /\.(wav|mp3|m4a|aac|ogg|flac)$/i]
+];
+export function mediaKind(rel) {
+  const hit = MEDIA_KIND.find(([, re]) => re.test(String(rel || "")));
+  return hit ? hit[0] : "other";
+}
+
 /* ---------------- 路径 ---------------- */
 
 export function gameDir(id) {
@@ -755,6 +766,26 @@ export function mount(app, wrap) {
       imported: result.kind === "story" ? saved.nodes.length : result.scenes.length,
       analysis: analysisSummary(name, result, req.file.size)
     });
+  }));
+
+  /** 所有作品的素材汇总：项目管理 / 素材管理里要能看到作品带进来的片源和图片 */
+  app.get("/api/interactive/media", wrap(async (_req, res) => {
+    const games = await listGames();
+    const groups = [];
+    for (const game of games) {
+      const files = (await listMedia(game)).map((file) => ({ ...file, kind: mediaKind(file.rel) }));
+      groups.push({
+        id: game.id,
+        title: game.title,
+        aspect: game.aspect,
+        coverUrl: game.coverUrl || "",
+        updatedAt: game.updatedAt,
+        count: files.length,
+        bytes: files.reduce((sum, file) => sum + (file.size || 0), 0),
+        files
+      });
+    }
+    res.json({ ok: true, total: groups.reduce((sum, group) => sum + group.count, 0), games: groups });
   }));
 
   app.get("/api/interactive/games", wrap(async (_req, res) => {
