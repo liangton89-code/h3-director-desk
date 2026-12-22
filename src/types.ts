@@ -958,6 +958,62 @@ export interface IProductionRow {
   hasPrompt: boolean;
 }
 
+/** 分镜台里的一张参考图（能看出它是素材库里的哪条素材） */
+export interface IShotBoardRef {
+  rel: string;
+  url: string;
+  name: string;
+  type: string;
+  assetName: string;
+}
+
+/** 分镜台的一镜：一个剧情节点就是一条镜头，按播放顺序排 */
+export interface IShotBoardRow {
+  order: number;
+  nodeId: string;
+  code: string;
+  title: string;
+  kind: InteractiveNodeKind;
+  /** 关号：01-1 的 stage 是 01，一关多场景时同 stage 会连着出现 */
+  stage: string;
+  isStart: boolean;
+  prompt: string;
+  note: string;
+  dialogue: string;
+  gameplay: string;
+  refs: IShotBoardRef[];
+  image: { rel: string; url: string } | null;
+  video: { rel: string; url: string; durationMs: number } | null;
+  mediaKind: string;
+  dialogueSeconds: number;
+  choices: number;
+  choiceLabels: string[];
+  nextTitle: string;
+  linked: boolean;
+  shotLabel: string;
+  projectId: string;
+}
+
+export interface IShotBoardTotals {
+  nodes: number;
+  stages: number;
+  image: number;
+  video: number;
+  prompt: number;
+  refs: number;
+  linked: number;
+  endings: number;
+}
+
+export interface IShotBoard {
+  ok: boolean;
+  rows: IShotBoardRow[];
+  totals: IShotBoardTotals;
+  aspect: Aspect;
+  assets: number;
+  withImage: number;
+}
+
 export interface IStoryNode {
   id: string;
   code: string;

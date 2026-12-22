@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GameAsset, GameAssetSuggestResult, GameAssetTotals, GameAssetType, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, IProductionRow, IShotOptionChapter, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GameAsset, GameAssetSuggestResult, GameAssetTotals, GameAssetType, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveIssue, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, IProductionRow, IShotBoard, IShotBoardRef, IShotBoardRow, IShotOptionChapter, IStoryNode, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -533,6 +533,51 @@ export const interactiveGames = {
     request<{ ok: boolean; rows: IProductionRow[]; totals: { nodes: number; linked: number; image: number; video: number; prompt: number } }>(
       `/api/interactive/games/${gid}/production`
     ),
+  /** 分镜台：一镜一行的生产表（按播放顺序） */
+  shotBoard: (gid: string) => request<IShotBoard>(`/api/interactive/games/${gid}/shotboard`),
+  /** 分镜台上改这一镜：提示词 / 标题 / 台词 / 参考图 */
+  patchNode: (gid: string, nid: string, body: { prompt?: string; title?: string; dialogue?: string; promptRefs?: string[] }) =>
+    request<{ ok: boolean; story: InteractiveStory; node: InteractiveStory["nodes"][number] }>(
+      `/api/interactive/games/${gid}/nodes/${nid}`,
+      { ...json(body), method: "PATCH" }
+    ),
+  /** 从分镜台选一镜的画面搬过来 */
+  useNodeShot: (gid: string, nid: string, fromNodeId: string) =>
+    request<{
+      ok: boolean;
+      from: string;
+      got: string;
+      story: InteractiveStory;
+      node: InteractiveStory["nodes"][number];
+      stats: InteractiveStats;
+      issues: InteractiveIssue[];
+      errors: number;
+      warns: number;
+      files: InteractiveMediaFile[];
+    }>(`/api/interactive/games/${gid}/nodes/${nid}/use-node`, json({ fromNodeId })),
+  /** 按素材库给所有节点配参考图 */
+  autofillRefs: (gid: string, body: { overwrite?: boolean } = {}) =>
+    request<{
+      ok: boolean;
+      filled: number;
+      nodes: { nodeId: string; code: string; title: string; assets: string[] }[];
+      note?: string;
+      story?: InteractiveStory;
+      files: InteractiveMediaFile[];
+    }>(`/api/interactive/games/${gid}/shots/autofill`, json(body)),
+  /** 一键串联：按顺序绑短剧镜头 + 把图 / 片全取进作品 */
+  wireShots: (gid: string, body: { projectId: string; overwrite?: boolean }) =>
+    request<{
+      ok: boolean;
+      linked: number;
+      nodes: number;
+      shots: number;
+      pulled: { code: string; title: string; got: string[] }[];
+      missing: { code: string; title: string; why: string }[];
+      story: InteractiveStory;
+      stats: InteractiveStats;
+      files: InteractiveMediaFile[];
+    }>(`/api/interactive/games/${gid}/shots/wire`, json(body)),
   /** 节点出画面：和视频生产一个口径（提示词 + 参考图 + 首帧 + 时长） */
   generateNode: (
     gid: string,

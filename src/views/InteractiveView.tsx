@@ -1321,6 +1321,79 @@ function ShotLinkBlock({
   );
 }
 
+/* ---------------- 从分镜台选一镜的画面 ---------------- */
+
+/**
+ * 分镜台里已经把每一镜的图 / 片出好了，这一关想复用哪一条，直接从下拉里挑——
+ * 挑完把那条镜头的图 / 片复制成这一关的画面（同一个场景在几条支线上复用，不用重复出）。
+ */
+function ShotPickBlock({
+  node,
+  story,
+  gid,
+  onUpdated
+}: {
+  node: IStoryNode;
+  story: InteractiveStory;
+  gid: string;
+  onUpdated: (payload: Partial<InteractiveGamePayload>) => void;
+}) {
+  const [from, setFrom] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const options = story.nodes.filter(
+    (item) => item.id !== node.id && (item.media?.rel || item.media?.posterRel)
+  );
+
+  const use = async () => {
+    if (!from) {
+      setMsg("先挑一条已经出过图 / 片的镜头");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await interactiveGames.useNodeShot(gid, node.id, from);
+      onUpdated({
+        story: res.story,
+        stats: res.stats,
+        issues: res.issues,
+        errors: res.errors,
+        warns: res.warns,
+        files: res.files
+      } as Partial<InteractiveGamePayload>);
+      setMsg(`用「${res.from}」的${res.got}换上了`);
+    } catch (error) {
+      setMsg(error instanceof Error ? error.message : "换画面失败了");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="iv-sec">
+      <div className="iv-sec-head">
+        <span>从分镜台选画面</span>
+        <span className="iv-dim">{options.length} 镜有图 / 片可选</span>
+      </div>
+      <div className="iv-pick">
+        <select className="iv-gen-pick" value={from} onChange={(event) => setFrom(event.target.value)}>
+          <option value="">挑一条镜头…</option>
+          {options.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.code} {item.title}
+              {item.media?.kind === "video" ? " · 有片" : item.media?.rel ? " · 有图" : " · 只有首帧"}
+            </option>
+          ))}
+        </select>
+        <button className="btn sm" onClick={() => void use()} disabled={busy}>
+          {busy ? "换着…" : "用这镜的画面"}
+        </button>
+      </div>
+      {msg && <div className="iv-hint">{msg}</div>}
+    </div>
+  );
+}
+
 /* ---------------- 节点检查器 ---------------- */
 
 interface MediaOption {
@@ -1559,6 +1632,8 @@ function NodeInspector({
       ) : null}
 
       <ShotLinkBlock node={node} gid={gid} projects={projects} onUpdated={onGenerated} />
+
+      <ShotPickBlock node={node} story={story} gid={gid} onUpdated={onGenerated} />
 
       <div className="iv-sec">画面生成</div>
       <div className="iv-gen">

@@ -716,6 +716,186 @@ export async function productionList(game) {
   return { rows, totals };
 }
 
+/* ---------------- 作品分镜台：按播放顺序把所有镜头列成一条生产线 ---------------- */
+
+/**
+ * 分镜台 = 这部作品的镜头表：一镜 = 一个剧情节点（多场景就是一个关卡挂了几条节点）。
+ * 排序按播放顺序（从起点顺着默认出口走，剩下的支线按 code 补在后面），和短剧分镜台一个生产逻辑：
+ * 每行有提示词、参考图、定帧、片、玩法、绑了哪条短剧镜头，出图 / 出片 / 换参考图都在这一行里做完。
+ */
+export async function shotBoard(game) {
+  const story = await ensureStory(game);
+  const nodes = mainlineNodes(story);
+  const assets = await listAssets(game);
+  const refName = (rel) => String(rel || "").split("\\").join("/").split("/").pop() || rel;
+
+  const rows = [];
+  let order = 0;
+  for (const node of nodes) {
+    order += 1;
+    const media = node.media || {};
+    const imageRel = media.kind === "image" ? media.rel || "" : media.posterRel || "";
+    const videoRel = media.kind === "video" ? media.rel || "" : "";
+    const refs = (node.promptRefs || []).map((rel) => {
+      const hit = assets.find((asset) => asset.coverRel === rel || (asset.variants || []).some((variant) => variant.rel === rel));
+      return {
+        rel,
+        url: toMediaUrl(game.id, rel),
+        name: hit ? hit.name : refName(rel),
+        type: hit ? hit.type : "",
+        assetName: hit ? hit.name : ""
+      };
+    });
+    rows.push({
+      order,
+      nodeId: node.id,
+      code: node.code,
+      title: node.title,
+      kind: node.kind,
+      stage: String(node.code || "").split("-")[0].split(".")[0],
+      isStart: node.id === story.startNodeId,
+      prompt: node.prompt || "",
+      note: (node.note || "").replace(/\s+/g, " ").trim().slice(0, 240),
+      dialogue: (node.dialogue || "").replace(/\s+/g, " ").trim().slice(0, 160),
+      gameplay: (node.gameplay || "").replace(/\s+/g, " ").trim().slice(0, 200),
+      refs,
+      image: imageRel ? { rel: imageRel, url: toMediaUrl(game.id, imageRel) } : null,
+      video: videoRel ? { rel: videoRel, url: toMediaUrl(game.id, videoRel), durationMs: media.durationMs || 0 } : null,
+      mediaKind: media.kind || "none",
+      dialogueSeconds: Math.round((media.durationMs || 0) / 100) / 10,
+      choices: node.choices.length,
+      choiceLabels: node.choices.map((choice) => choice.label).slice(0, 4),
+      nextTitle: (story.nodes.find((item) => item.id === (node.next || node.choices[0]?.targetNodeId)) || {}).title || "",
+      linked: Boolean(node.link?.shotId || media.shotId),
+      shotLabel: node.link?.label || "",
+      projectId: node.link?.projectId || media.sourceProjectId || ""
+    });
+  }
+  const film = rows.filter((row) => row.kind !== "ending");
+  const totals = {
+    nodes: film.length,
+    stages: new Set(film.map((row) => row.stage)).size,
+    image: film.filter((row) => Boolean(row.image)).length,
+    video: film.filter((row) => Boolean(row.video)).length,
+    prompt: film.filter((row) => Boolean(String(row.prompt || "").trim())).length,
+    refs: film.filter((row) => row.refs.length > 0).length,
+    linked: film.filter((row) => row.linked).length,
+    endings: rows.length - film.length
+  };
+  return { rows, totals, aspect: story.aspect, assets: assets.length, withImage: assets.filter((asset) => asset.coverRel).length };
+}
+
+/** 分镜台上直接改这一镜的提示词 / 标题 / 台词 / 参考图（不动别的节点） */
+export async function patchNodeFields(game, nid, patch = {}) {
+  const story = await ensureStory(game);
+  const node = story.nodes.find((item) => item.id === nid);
+  if (!node) throw store.httpError(404, "作品里没有这个节点");
+  if (patch.prompt !== undefined) node.prompt = String(patch.prompt || "").trim();
+  if (patch.title !== undefined) node.title = String(patch.title || "").trim().slice(0, 120);
+  if (patch.dialogue !== undefined) node.dialogue = String(patch.dialogue || "");
+  if (Array.isArray(patch.promptRefs)) {
+    const seen = new Set();
+    node.promptRefs = patch.promptRefs
+      .map((rel) => String(rel || "").split("\\").join("/"))
+      .filter((rel) => {
+        if (!rel || seen.has(rel)) return false;
+        try {
+          if (!fs.existsSync(mediaAbs(game.id, rel))) return false;
+        } catch {
+          return false;
+        }
+        seen.add(rel);
+        return true;
+      })
+      .slice(0, 8);
+  }
+  const saved = await saveStory(game, story);
+  return { story: saved, node: saved.nodes.find((item) => item.id === nid) };
+}
+
+/**
+ * 按素材库配参考图：节点提示词 / 画面描述 / 标题里提到的角色、场景、道具，只要素材库里有带图的，
+ * 就把那张图塞进这个节点的参考图清单。只加不删（overwrite 时才替换）。
+ */
+export async function autofillRefs(game, opts = {}) {
+  const story = await ensureStory(game);
+  const assets = (await listAssets(game)).filter((asset) => asset.coverRel);
+  if (!assets.length) return { filled: 0, nodes: [], note: "素材库里还没有出过图的素材，先去素材管理出图" };
+  const overwrite = Boolean(opts.overwrite);
+  const filled = [];
+  for (const node of story.nodes) {
+    if (node.kind === "ending") continue;
+    const text = [node.prompt, node.note, node.title, node.dialogue, node.gameplay || ""].join(" ");
+    if (!text.trim()) continue;
+    const hits = assets.filter((asset) => asset.name && asset.name.length >= 2 && text.includes(asset.name)).slice(0, 4);
+    if (!hits.length) continue;
+    const refs = hits.map((asset) => asset.coverRel);
+    const current = Array.isArray(node.promptRefs) ? node.promptRefs : [];
+    const next = overwrite ? refs : Array.from(new Set([...current, ...refs]));
+    if (next.length === current.length && next.every((rel, index) => rel === current[index])) continue;
+    node.promptRefs = next.slice(0, 8);
+    filled.push({ nodeId: node.id, code: node.code, title: node.title, assets: hits.map((asset) => asset.name) });
+  }
+  if (!filled.length) return { filled: 0, nodes: [], note: "没有节点提到素材库里的名字，没配到" };
+  const saved = await saveStory(game, story);
+  return { filled: filled.length, nodes: filled, story: saved };
+}
+
+/**
+ * 从分镜台选一镜的画面搬过来：把源节点现在的图 / 片复制成这一关的画面。
+ * 互动影游里同一个场景常在几条支线上复用，出一遍、挑一镜，比重复生成省事。
+ */
+export async function useNodeMedia(game, story, node, fromNodeId) {
+  const src = story.nodes.find((item) => item.id === fromNodeId);
+  if (!src) throw store.httpError(404, "分镜台里没有这条镜头");
+  if (src.id === node.id) throw store.httpError(400, "选的还是这一镜自己");
+  const srcMedia = src.media || {};
+  const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
+  const posterRel = srcMedia.kind === "image" ? srcMedia.rel : srcMedia.posterRel;
+  if (!posterRel && !(srcMedia.kind === "video" && srcMedia.rel)) {
+    throw store.httpError(400, `「${src.code}」还没出图也没出片，先在那条镜头上出`);
+  }
+  let poster = "";
+  if (posterRel && fs.existsSync(mediaAbs(game.id, posterRel))) {
+    poster = await copyIntoGame(game, mediaAbs(game.id, posterRel), `${stem}-选图`);
+  }
+  if (srcMedia.kind === "video" && srcMedia.rel) {
+    const abs = mediaAbs(game.id, srcMedia.rel);
+    if (!fs.existsSync(abs)) throw store.httpError(400, `「${src.code}」的片找不到了`);
+    const rel = await copyIntoGame(game, abs, `${stem}-选片`);
+    const seconds = await probeDuration(mediaAbs(game.id, rel)).catch(() => 0);
+    node.media = {
+      ...(node.media || {}),
+      kind: "video",
+      rel,
+      posterRel: poster,
+      audioRel: "",
+      durationMs: Math.round((seconds || (srcMedia.durationMs || 3000) / 1000) * 1000),
+      source: "copy"
+    };
+    return { node, from: src.code, got: poster ? "片 + 首帧图" : "片" };
+  }
+  node.media = { ...(node.media || {}), kind: "image", rel: poster, posterRel: "", audioRel: "", durationMs: 0, source: "copy" };
+  return { node, from: src.code, got: "图" };
+}
+
+/**
+ * 一键串联：按顺序把关卡节点绑到短剧镜头，再把图 / 片全取进作品。
+ * 跑完这部作品就能直接试玩（缺的镜头在 missing 里列出来）。
+ */export async function wireUp(game, project, opts = {}) {
+  const overwrite = Boolean(opts.overwrite);
+  const link = await autoLink(game, project, { overwrite });
+  const pull = await pullFromShots(game, { what: "both", overwrite: overwrite || opts.pullOverwrite !== false });
+  return {
+    linked: link.linked,
+    nodes: link.nodes,
+    shots: link.shots,
+    pulled: pull.pulled,
+    missing: pull.missing,
+    story: pull.story
+  };
+}
+
 /* ---------------- 作品素材库：角色 / 场景 / 道具（图 + 提示词 + 出图） ---------------- */
 
 /**
@@ -1653,6 +1833,78 @@ export function mount(app, wrap) {
     res.json({ ok: true, ...data });
   }));
 
+  /* ---- 作品分镜台：按播放顺序把所有镜头列成一条生产线 ---- */
+
+  /** 分镜台：一镜一行的生产表 */
+  app.get("/api/interactive/games/:gid/shotboard", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await shotBoard(game);
+    res.json({ ok: true, ...data });
+  }));
+
+  /** 分镜台上直接改这一镜（提示词 / 标题 / 台词 / 参考图） */
+  app.patch("/api/interactive/games/:gid/nodes/:nid", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await patchNodeFields(game, req.params.nid, req.body || {});
+    res.json({ ok: true, ...data });
+  }));
+
+  /** 按素材库给所有节点配参考图（谁提到角色 / 场景 / 道具，就把它那张图挂上） */
+  app.post("/api/interactive/games/:gid/shots/autofill", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await autofillRefs(game, req.body || {});
+    res.json({ ok: true, ...data, files: await listMedia(game) });
+  }));
+
+  /** 从分镜台选一镜的画面搬过来（同一条支线复用图 / 片） */
+  app.post("/api/interactive/games/:gid/nodes/:nid/use-node", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const node = story.nodes.find((item) => item.id === req.params.nid);
+    if (!node) throw store.httpError(404, "作品里没有这个节点");
+    const fromNodeId = String(req.body?.fromNodeId || "");
+    if (!fromNodeId) throw store.httpError(400, "先选一条分镜");
+    const { got, from } = await useNodeMedia(game, story, node, fromNodeId);
+    const saved = await saveStory(game, story);
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      from,
+      got,
+      story: saved,
+      node: saved.nodes.find((item) => item.id === node.id),
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  /** 一键串联：按顺序绑短剧镜头 + 把图 / 片全取进作品 */
+  app.post("/api/interactive/games/:gid/shots/wire", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const projectId = String(req.body?.projectId || "");
+    if (!projectId) throw store.httpError(400, "先选一个短剧项目");
+    const project = await store.loadProject(projectId);
+    const data = await wireUp(game, project, req.body || {});
+    const { issues, errors, warns } = validateStory(data.story);
+    res.json({
+      ok: true,
+      linked: data.linked,
+      nodes: data.nodes,
+      shots: data.shots,
+      pulled: data.pulled,
+      missing: data.missing,
+      story: data.story,
+      stats: storyStats(data.story),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
   /* ---- 作品素材库：角色 / 场景 / 道具 ---- */
 
   /** 素材库清单 */
@@ -1741,7 +1993,13 @@ export function mount(app, wrap) {
     if (mode === "image") {
       const img = await gen.image({ prompt, aspect, negative, refs, seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : undefined });
       imageRel = await copyIntoGame(game, img.abs, `${stem}-定帧`);
-      node.media = { ...(node.media || {}), kind: "image", rel: imageRel, posterRel: "", audioRel: "", durationMs: 0, shotId: "", chapterId: "", source: "custom" };
+      if (node.media?.kind === "video" && node.media?.rel) {
+        // 这一镜已经有片了：定帧只当首帧图挂上去，别把片挤掉（短视频生产逻辑：图 / 片两件东西）
+        node.media = { ...node.media, posterRel: imageRel };
+        firstNote = `这一镜已有片，定帧挂成首帧图：${imageRel}`;
+      } else {
+        node.media = { ...(node.media || {}), kind: "image", rel: imageRel, posterRel: "", audioRel: "", durationMs: 0, shotId: "", chapterId: "", source: "custom" };
+      }
       node.prompt = prompt;
     } else {
       // 首帧：上一关尾帧（衔接）→ 指定的作品素材 → 节点当前那张图 → 现场按提示词出一张

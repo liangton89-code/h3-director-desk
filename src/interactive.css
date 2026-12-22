@@ -609,3 +609,10 @@
   .iv-bar-mid { display: none; }
 }
 
+
+/* 从分镜台选画面 */
+.iv-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.iv-dim { font-size: 10.5px; color: var(--faint); }
+.iv-pick { display: flex; align-items: center; gap: 6px; }
+.iv-pick .iv-gen-pick { flex: 1 1 auto; min-width: 0; }
+.iv-hint { font-size: 11px; color: var(--dim); line-height: 1.6; margin-top: 4px; }
