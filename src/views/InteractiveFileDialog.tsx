@@ -141,9 +141,9 @@ export function FileIngestDialog({
                     <span className="iv-analyze-nums">
                       {analysis.kind === "design" ? (
                         <>
-                          {stats.levels ?? stats.scenes} 关 · {stats.branches || 0} 个抉择点 · {stats.endings || 0} 个结局
+                          {stats.levels ?? stats.scenes} 关 · {stats.shots ?? stats.scenes} 镜 · {stats.branches || 0} 个抉择点 · {stats.endings || 0} 个结局
                           {stats.gameplay ? ` · ${stats.gameplay} 关有玩法` : ""}
-                          {stats.prompts ? ` · ${stats.prompts} 段提示词` : ""}
+                          {stats.prompts ? ` · ${stats.prompts} 镜有提示词` : ""}
                         </>
                       ) : (
                         <>
@@ -172,8 +172,7 @@ export function FileIngestDialog({
                       </div>
                     ))}
                     {stats && stats.scenes > analysis.preview.length ? (
-                      <div className="iv-analyze-more">…还有 {stats.scenes - analysis.preview.length} 场</div>
-                    ) : null}
+                      <div className="iv-analyze-more">…还有 {stats.scenes - analysis.preview.length} 场</div>                    ) : null}
                   </div>
                 )}
                 {!!analysis.warnings.length && (

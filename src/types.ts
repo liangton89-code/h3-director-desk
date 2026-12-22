@@ -1052,7 +1052,7 @@ export interface InteractiveAnalysis {
   usable: boolean;
   hint?: string;
   nodes?: number;
-  design?: { levels: number; branches: number; endings: number };
+  design?: { levels: number; shots?: number; branches: number; endings: number };
   stats: {
     scenes: number;
     dialogues: number;
@@ -1060,13 +1060,15 @@ export interface InteractiveAnalysis {
     speakers: string[];
     warnings: string[];
     levels?: number;
+    /** 镜数：一关写了多条分镜提示词就拆成多镜 */
+    shots?: number;
     branches?: number;
     endings?: number;
     /** 写了玩法的关卡数 */
     gameplay?: number;
     /** 其中限时 QTE（能直接生效）的关卡数 */
     qte?: number;
-    /** 带分镜提示词的关卡数 */
+    /** 带分镜提示词的镜数 */
     prompts?: number;
   };
   preview: {

@@ -609,25 +609,26 @@ export function parseDesign(raw) {
       const notes = [];
       const talks = [];
       let gameplayRaw = "";
-      const promptLines = [];
-      let inPrompt = false;
+      const promptList = [];
+      const pictureLines = [];
+      let inPrompt = -1;
       for (const line of body) {
         const plain = stripMd(line);
         if (!plain) continue;
 
-        // 分镜提示词：可以跨多行，直到撞上别的字段名
+        // 分镜提示词：一条 = 一个场景（一关可以有多条），同一条可跨多行，直到撞上别的字段名
         const promptHit = plain.match(PROMPT_LINE);
         if (promptHit) {
-          inPrompt = true;
-          if (promptHit[1] && promptHit[1].trim()) promptLines.push(promptHit[1].trim());
+          promptList.push((promptHit[1] || "").trim());
+          inPrompt = promptList.length - 1;
           continue;
         }
-        if (inPrompt) {
+        if (inPrompt >= 0) {
           if (!FIELD_KEY_LINE.test(plain) && !CHOICE_LINE.test(plain) && !isTableRow(line)) {
-            promptLines.push(plain);
+            promptList[inPrompt] = promptList[inPrompt] ? `${promptList[inPrompt]}\n${plain}` : plain;
             continue;
           }
-          inPrompt = false;
+          inPrompt = -1;
         }
 
         // 玩法
@@ -651,6 +652,8 @@ export function parseDesign(raw) {
         const hook = plain.match(HOOK_LINE);
         if (hook) {
           notes.push(`${hook[1]}：${hook[2]}`);
+          // 「画面：」「场景：」「开场：」写了几条，就是几个场景（留给没写分镜提示词的文档拆镜用）
+          if (/^(画面|场景|开场)$/.test(hook[1])) pictureLines.push(hook[2].trim());
           continue;
         }
         const speaker = plain.match(SPEAKER_RE);
@@ -660,6 +663,8 @@ export function parseDesign(raw) {
         }
         notes.push(plain);
       }
+      // 没写分镜提示词、但把「画面 / 场景」分条写了的，也按条拆镜（拿描述当这一镜的提示词底稿）
+      const shots = promptList.length ? promptList : pictureLines.length >= 2 ? pictureLines : [];
       levels.push({
         code: `关卡${levels.length + 1}`,
         title: title.slice(0, 40),
@@ -668,7 +673,8 @@ export function parseDesign(raw) {
         note: notes.join("\n").slice(0, 900) || body.slice(0, 3).map(stripMd).join("\n").slice(0, 900),
         dialogue: talks.join("\n"),
         gameplay: detectGameplay(gameplayRaw),
-        prompt: promptLines.join("\n").trim().slice(0, 6000)
+        prompts: shots.map((text) => String(text || "").trim().slice(0, 3000)).filter(Boolean),
+        prompt: promptList.map((text) => String(text || "").trim()).filter(Boolean).join("\n").slice(0, 6000)
       });
       if (choices.length >= 2) branches += 1;
       continue;
@@ -763,24 +769,45 @@ export function summarize(scenes, warnings) {
   };
 }
 
-/** 策划文档的关卡 → buildStory 认的 scene 结构 */
+/** 策划文档的关卡 → buildStory 认的 scene 结构
+ *  一关里写了多条「分镜提示词」= 这一关有多个场景：按顺序拆成多镜（01 / 01.2 / 01.3），
+ *  玩法与核心抉择只挂在最后一镜上——那才是玩家做决定的那一刻。
+ */
 function levelsToScenes(levels) {
-  return (levels || []).map((level, index) => {
-    const lines = [];
-    if (level.note) lines.push({ kind: "meta", text: level.note });
-    if (level.dialogue) lines.push({ kind: "dialogue", speaker: "", text: level.dialogue });
-    return {
-      title: level.title || `关卡 ${index + 1}`,
-      marked: true,
-      code: String(index + 1).padStart(2, "0"),
-      lines,
-      choices: level.choices || [],
-      autoChoice: Boolean(level.autoChoice),
-      gameplay: level.gameplay || null,
-      prompt: level.prompt || "",
-      durationMs: 0
-    };
+  const scenes = [];
+  (levels || []).forEach((level, levelIndex) => {
+    const levelCode = String(levelIndex + 1).padStart(2, "0");
+    const prompts = (Array.isArray(level.prompts) && level.prompts.length ? level.prompts : [level.prompt || ""])
+      .map((text) => String(text || "").trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    const shotCount = Math.max(1, prompts.length);
+    const baseTitle = level.title || `关卡 ${levelIndex + 1}`;
+    for (let shot = 0; shot < shotCount; shot += 1) {
+      const isLast = shot === shotCount - 1;
+      const lines = [];
+      // 钩子 / 碎片 / 代价这类描述是一整关的，挂在第一镜；台词也放第一镜开场
+      if (shot === 0) {
+        if (level.note) lines.push({ kind: "meta", text: level.note });
+        if (level.dialogue) lines.push({ kind: "dialogue", speaker: "", text: level.dialogue });
+      }
+      scenes.push({
+        title: shotCount === 1 ? baseTitle : `${baseTitle} · 第 ${shot + 1}/${shotCount} 镜`,
+        marked: true,
+        code: shot === 0 ? levelCode : `${levelCode}.${shot + 1}`,
+        levelCode,
+        shotIndex: shot,
+        shotCount,
+        lines,
+        choices: isLast ? level.choices || [] : [],
+        autoChoice: isLast ? Boolean(level.autoChoice) : false,
+        gameplay: isLast ? level.gameplay || null : null,
+        prompt: prompts[shot] || "",
+        durationMs: 0
+      });
+    }
   });
+  return scenes;
 }
 
 /** 文本类文件：先看是不是策划文档，不是再按剧本切 */

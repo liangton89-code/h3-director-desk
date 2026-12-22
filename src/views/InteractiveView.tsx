@@ -313,6 +313,54 @@ export function InteractiveView({
     setTab("node");
   };
 
+  /** 在同一关后面再加一镜：code 走 01 / 01.2 / 01.3，标题统一标「第 i/N 镜」 */
+  const addShot = () => {
+    if (!story) return;
+    const anchorNode = story.nodes.find((n) => n.id === selectedId) || story.nodes[0];
+    if (!anchorNode) return;
+    const baseCode = String(anchorNode.code || "01").split(".")[0];
+    const mates = story.nodes
+      .filter((n) => !String(n.code || "").includes("-") && String(n.code || "").split(".")[0] === baseCode && n.kind !== "ending")
+      .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+    const last = mates[mates.length - 1] || anchorNode;
+    const baseTitle = String(mates[0]?.title || anchorNode.title || "新关卡").replace(/\s*·\s*第\s*\d+\s*\/\s*\d+\s*镜$/, "");
+    const id = uid("n");
+    const code = `${baseCode}.${mates.length + 1}`;
+    const canChain = !last.choices.length && last.kind !== "ending";
+    const after = canChain ? last.next : "";
+    patchStory((draft) => {
+      const node: IStoryNode = {
+        id,
+        code,
+        title: baseTitle,
+        kind: "scene",
+        dialogue: "",
+        speaker: "",
+        media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 6000, shotId: "", chapterId: "", source: "" },
+        next: after,
+        choices: [],
+        events: [],
+        position: { x: (last.position.x || 80) + 340, y: last.position.y || 80 }
+      };
+      draft.nodes.push(node);
+      if (canChain) {
+        const tail = draft.nodes.find((n) => n.id === last.id);
+        if (tail) tail.next = id;
+      }
+      // 同关统一重新标镜号
+      const total = mates.length + 1;
+      const sameLevel = draft.nodes
+        .filter((n) => !String(n.code || "").includes("-") && String(n.code || "").split(".")[0] === baseCode && n.kind !== "ending")
+        .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+      sameLevel.forEach((n, index) => {
+        n.title = total > 1 ? `${baseTitle} · 第 ${index + 1}/${total} 镜` : baseTitle;
+      });
+    });
+    setSelectedId(id);
+    setTab("node");
+    toast(canChain ? `加了第 ${mates.length + 1} 镜，已接在上一镜后面` : `加了第 ${mates.length + 1} 镜；这一关最后一镜带着抉择，新镜要自己连线`);
+  };
+
   const deleteNode = (id: string) => {
     if (!story) return;
     if (!window.confirm("删掉这个节点？指向它的连线会一并清空。")) return;
@@ -518,6 +566,7 @@ export function InteractiveView({
             <button className="btn ghost sm" onClick={() => addNode("explore")}>探索</button>
             <button className="btn ghost sm" onClick={() => addNode("drag")}>解谜</button>
             <button className="btn ghost sm" onClick={() => addNode("ending")}>结局</button>
+            <button className="btn ghost sm" onClick={addShot} title="在当前这一关后面再加一镜（同一关的第二个场景）">加一镜</button>
             <span className="iv-zoom">
               <button className="btn ghost sm" onClick={() => setZoom((z) => Math.max(0.35, Math.round((z - 0.1) * 100) / 100))}>−</button>
               <span className="mono">{Math.round(zoom * 100)}%</span>
