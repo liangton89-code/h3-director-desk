@@ -1289,6 +1289,9 @@ export async function applyAssets(game, items) {
 
 /* ---------------- 作品的「生产项目」（素材库 / 分镜编辑台走短剧那套） ---------------- */
 
+/** 同一部作品同时被点两下（或开发态 / 安装版同开）时只建一个项目 */
+const projectBuilds = new Map();
+
 function gameChapterTitle(title, index) {
   const cleaned = String(title || "").replace(/^\s*关卡\s*\d+\s*[·.、:：-]\s*/, "").trim();
   return cleaned || `第${index}关`;
@@ -1316,6 +1319,15 @@ export async function ensureProjectForGame(game) {
       /* 项目被删了：重建一个 */
     }
   }
+  /* 同一个作品串起来建：连点两下不会建出两个项目 */
+  const pending = projectBuilds.get(game.id);
+  if (pending) return pending;
+  const job = buildProjectForGame(game).finally(() => projectBuilds.delete(game.id));
+  projectBuilds.set(game.id, job);
+  return job;
+}
+
+async function buildProjectForGame(game) {
   const story = await ensureStory(game);
   const project = store.emptyProject({
     title: game.title || "互动影游",
@@ -1398,6 +1410,17 @@ export async function ensureProjectForGame(game) {
       prompt: String(asset.prompt || ""),
       createdAt: String(asset.createdAt || nowIso())
     });
+  }
+
+  /* 另一个进程（安装版 / 开发态同开时）可能刚建好一个，认它，别建出两份 */
+  const fresh = await store.readJson(metaFile(game.id), null).catch(() => null);
+  const raced = fresh?.projectId && fresh.projectId !== project.id ? fresh.projectId : "";
+  if (raced) {
+    const existed = await store.loadProject(raced).catch(() => null);
+    if (existed) {
+      await fsp.rm(store.projectDir(project.id), { recursive: true, force: true }).catch(() => {});
+      return { project: existed, created: false };
+    }
   }
 
   await store.saveProject(project);
