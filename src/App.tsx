@@ -688,7 +688,7 @@ export default function App() {
           {game && (tab === "story" || tab === "director" || tab === "studio") && (
             <div className="empty">
               <p>
-                现在在作品《{game.title}》里，{TAB_TITLE[tab]} 属于短剧项目。
+                现在打开的是互动影游作品「{game.title}」，{TAB_TITLE[tab]} 属于短剧项目。
               </p>
               <div className="row" style={{ display: "flex", gap: 8, justifyContent: "center" }}>
                 <button className="btn primary" onClick={() => setTab("interactive")}>
