@@ -8,6 +8,7 @@
 // 所以这里让 Python 侧常驻（server/spark_worker.py），模型只加载一次；
 // 空闲 3 分钟后 worker 自己把权重从显存卸掉，好把卡让给 tela 出片。
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,8 +138,16 @@ export async function unload() {
   await call({ cmd: "unload" }).catch(() => {});
 }
 
-function guessGender(voice) {
-  if (voice.gender === "male" || voice.gender === "female") return voice.gender;
+/** Spark-TTS 运行时在不在（CosyVoice 缺参考音时用它造底声）。 */
+export function available() {
+  try {
+    return fs.existsSync(PYTHON);
+  } catch {
+    return false;
+  }
+}
+
+function guessGender(voice) {  if (voice.gender === "male" || voice.gender === "female") return voice.gender;
   const desc = String(voice.desc || "");
   if (/男/.test(desc)) return "male";
   if (/女/.test(desc)) return "female";

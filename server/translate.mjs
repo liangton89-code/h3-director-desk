@@ -217,8 +217,18 @@ function fieldNamesOf(text) {
     .filter((name) => H3_FIELDS.has(name));
 }
 
+/** 只取正文描述段落（三字段的 integrated… 或六段的 detailed_description）：头部参考说明与 retention 里的 [Shot] 引用不算镜头 */
+function descriptionPart(text) {
+  const s = String(text || "");
+  const start = /^(?:integrated_multimodal_description|detailed_description)\s*[:：]/m.exec(s);
+  if (!start) return s;
+  const rest = s.slice(start.index + start[0].length);
+  const next = /^(?:subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music)\s*[:：]/m.exec(rest);
+  return next ? rest.slice(0, next.index) : rest;
+}
+
 function shotCount(text) {
-  return (String(text || "").match(/\[Shot\s+\d+\]/g) || []).length;
+  return (descriptionPart(text).match(/\[Shot\s+\d+\]/g) || []).length;
 }
 
 function dialogueCount(text) {
@@ -241,7 +251,8 @@ function validateTranslation(source, translated) {
   if (shotCount(source) && shotCount(translated) < shotCount(source)) {
     throw Object.assign(new Error("译稿的镜头数比原稿少，已拦下不填入；请重试"), { status: 502 });
   }
-  if (dialogueCount(source) !== dialogueCount(translated)) {
+  // 译稿可以比原稿多（例如把引号里的旁白改写为 <d> 台词块），只有丢了台词块才拦。
+  if (dialogueCount(translated) < dialogueCount(source)) {
     throw Object.assign(new Error("译稿的台词块与原稿对不上，已拦下不填入；请重试"), { status: 502 });
   }
 }
@@ -293,7 +304,7 @@ export async function translateText(text, callAgent) {
     /(?:图|<Picture)\s*\d+\s*[=＝]\s*\S+\.(?:png|jpe?g|webp|gif|bmp)/i.test(translated) ||
     /参考图清单/.test(header);
   const withList = listLine && !keepList ? `${normalizePictureRefs(listLine)}\n\n${translated}` : translated;
-  validateTranslation(source, withList);
+  validateTranslation(body, withList);
   if (!header) return withList;
   return `${normalizePictureRefs(header)}\n\n${withList}`;
 }

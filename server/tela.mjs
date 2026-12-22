@@ -3,6 +3,7 @@
 // 0.5.19 起老的阻塞式 POST /render 已判弃用，改走 /v1/videos：提交拿 job id → 轮询 → 下载 /content。
 // 轮询与下载都用裸 http（fetch/undici 自带超时和缓冲策略，不适合长时间取流）。
 import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -28,6 +29,39 @@ function savedConfig() {
   }
 }
 
+/**
+ * 本机 tela.exe 的版本号（进程内缓存）。
+ * 用途：新开关是跟着版本加的，老引擎碰到不认识的参数会直接起不来，所以传之前先对一下版本。
+ */
+let exeVersionCache = null;
+export function exeVersion() {
+  if (exeVersionCache !== null) return exeVersionCache;
+  try {
+    const out = execFileSync(resolveConfig().exe, ["--version"], {
+      encoding: "utf8",
+      timeout: 15000,
+      windowsHide: true
+    });
+    const m = String(out).match(/(\d+)\.(\d+)\.(\d+)/);
+    exeVersionCache = m ? `${m[1]}.${m[2]}.${m[3]}` : "";
+  } catch {
+    exeVersionCache = "";
+  }
+  return exeVersionCache;
+}
+
+/** 本机版本是否 ≥ 传入版本；读不到版本号时一律按「不确定」返回 false，宁可不传参数 */
+export function atLeast(version) {
+  const cur = exeVersion();
+  if (!cur) return false;
+  const a = cur.split(".").map(Number);
+  const b = String(version).split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return true;
+}
+
 export function resolveConfig() {
   const saved = savedConfig();
   return {
@@ -35,17 +69,105 @@ export function resolveConfig() {
     exe: process.env.TELA_EXE || path.join(ROOT, ".tela", "bin", "tela.exe"),
     modelsDir: process.env.TELA_MODELS || path.join(ROOT, ".tela", "models"),
     // 默认用本机的 int8_convrot 权重；NVFP4 已装在 .tela/models，但实测不快（见 .tela/bench-results.md）
-    checkpoint: process.env.TELA_CHECKPOINT || saved.checkpoint || "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    // 2026-12-18 换成 FL2VA int8：同卡实测同一条 73 帧片子 95 s（ref2va+pika 时代）→ 84 s，
+    // 且 FL2VA 吃 ref（参考图当首帧用）与 last_frame，一条权重同时管「参考驱动」和「首尾帧」。
+    checkpoint: process.env.TELA_CHECKPOINT || saved.checkpoint || "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    /**
+     * 出图专用权重：image-int4（10.98 GB）。tela 会在同一个 daemon 里按请求的 model 换权重，
+     * 所以不需要第二个端口——实测同 daemon 1024² 出图 13 s，而为它多开一个 daemon 反而因宿主内存
+     * 被挤到 disk tier、慢到 49 s。
+     */
+    imageCheckpoint: process.env.TELA_IMAGE_CHECKPOINT || saved.imageCheckpoint || "minimax-h3-image-int4.safetensors",
     /**
      * tela 的 LoRA 写法：file[:strength[:fold|branch|ref]]。
      * fold 比 branch 快约 12%（branch 会关掉 quant_norm / swiglu_quant 两条快路径，实测 5.2 s 片 177 s vs 193 s）；
      * 但预量化 checkpoint（NVFP4/INT4）只接受 branch，换成那几个权重时要用 TELA_LORA 覆盖成 :1.0:branch。
      */
-    lora: process.env.TELA_LORA || saved.lora || "pika_h3_flex_ref2va_v1_bf16.safetensors:1.0",
+    lora: process.env.TELA_LORA || saved.lora || "none",
     // 0.5.19 的 auto 预算在这张 16 GB 卡上只算到 14119 MiB，少驻留 4 块、DiT 从 184 s 涨到 407 s；
-    // 显式给 16gb 后 resident 29/50、dit 184 s（同配方 141 帧实测）。其它卡用 TELA_VRAM_BUDGET 覆盖。
-    vramBudget: process.env.TELA_VRAM_BUDGET || saved.vramBudget || "16gb"
+    // 14gb 是实测甜点：73 帧 1312×736 出片 84 s（10gb 95 s，15/16gb 无增益、peak 已 13.8 GB）。
+    vramBudget: process.env.TELA_VRAM_BUDGET || saved.vramBudget || "14gb",
+    /**
+     * 0.5.24 起的三条加速开关，都挂在 serve 上（见 tela --help）：
+     * - stepCache=liteca：拿低秩 AdaLN 预测下一步，只在「≥10 步 + 确定性采样器（euler / dpmpp_2m /
+     *   res_multistep / piflow）」生效；6 步蒸镏 Pika、lcm / *_sde、多段 res_2s、--spectral、--slg
+     *   这些 tela 会自己跳过，所以快档默认开着也不会变慢，25 步 Base H3 才吃到 1.7–1.9 倍。
+     * - spectral：on 是粗到细 DCT（偏 T2V）；speed 额外把参照图 / 参照视频的密集潜变量也缩，
+     *   只有 Ref2VA / Remake 这类带参照的用法才用得上。Spark 同开时的音轨杂音由 0.5.25 修掉。
+     * - videoCodec：auto 走 libx264；nvenc 时配合 video-preset（p4 是 47.23dB 那档）。
+     */
+    stepCache: process.env.TELA_STEP_CACHE || saved.stepCache || "liteca",
+    spectral: process.env.TELA_SPECTRAL || saved.spectral || "off",
+    videoCodec: process.env.TELA_VIDEO_CODEC || saved.videoCodec || "auto",
+    videoPreset: process.env.TELA_VIDEO_PRESET || saved.videoPreset || "p4",
+    /**
+     * 0.5.26 的 --idle-unload-seconds：daemon 空闲这么久就把权重卸掉还显存。
+     * 0 = 不卸（老行为）。16 GB 卡上设 180~300 s 最舒服：出一批片之间不互相抢显存，
+     * 又不用每次手动掐 daemon。老引擎没有这个参数，ensureServe 里按版本闸住。
+     */
+    idleUnloadSec: process.env.TELA_IDLE_UNLOAD_SEC || saved.idleUnloadSec || "0"
   };
+}
+
+/** 可改的运行配置项（写回 .tela/config.json，下次起 daemon 生效） */
+const RUNTIME_FIELDS = {
+  checkpoint: (v) => String(v || "").trim(),
+  lora: (v) => String(v || "none").trim(),
+  vramBudget: (v) => String(v || "auto").trim(),
+  stepCache: (v) => (/^(off|reuse|tea|taylor|reuse\+tea|reuse\+taylor|liteca)$/.test(String(v)) ? String(v) : null),
+  spectral: (v) => (/^(off|on|speed)(:[^:]*)*$/.test(String(v)) ? String(v) : null),
+  videoCodec: (v) => (/^(auto|libx264|h264_nvenc)$/.test(String(v)) ? String(v) : null),
+  videoPreset: (v) => String(v || "").trim() || null,
+  idleUnloadSec: (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 3600) return null;
+    return String(Math.round(n));
+  }
+};
+
+/** 读出给前端用的运行配置（含默认值，方便下拉直接显示） */
+export function runtimeConfig() {
+  const cfg = resolveConfig();
+  return {
+    checkpoint: cfg.checkpoint,
+    lora: cfg.lora,
+    vramBudget: cfg.vramBudget,
+    stepCache: cfg.stepCache,
+    spectral: cfg.spectral,
+    videoCodec: cfg.videoCodec,
+    videoPreset: cfg.videoPreset,
+    idleUnloadSec: cfg.idleUnloadSec,
+    version: exeVersion()
+  };
+}
+
+/**
+ * 改运行配置：只认白名单字段，写回 .tela/config.json，再把 daemon 停掉。
+ * 下次出片 ensureServe 会按新参数重起（84 s 那条是热起的基线，冷启约 20 s 权重读取）。
+ */
+export async function saveRuntimeConfig(patch) {
+  const file = path.join(ROOT, ".tela", "config.json");
+  let prev = {};
+  try {
+    prev = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+  } catch {
+    prev = {};
+  }
+  const next = { ...prev };
+  const applied = [];
+  for (const [key, cast] of Object.entries(RUNTIME_FIELDS)) {
+    if (!(key in (patch || {}))) continue;
+    const value = cast(patch[key]);
+    if (value === null) throw new Error(`配置项 ${key} 的值不合法：${patch[key]}`);
+    next[key] = value;
+    applied.push(key);
+  }
+  if (!applied.length) throw new Error("没有可写的配置项");
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(file, JSON.stringify(next, null, 2));
+  // 停掉旧 daemon：serve 的开关是启动参数，不换进程就不生效
+  await killDaemon().catch(() => {});
+  return { applied, config: runtimeConfig() };
 }
 
 /** 把「秒」换成 tela 认可的帧数档位（向上取最近的 17k+5） */
@@ -112,7 +234,13 @@ export async function status() {
       renders: health?.renders ?? 0,
       abi: health?.abi_version ?? null,
       models: cfg.modelsDir,
-      checkpoint: cfg.checkpoint
+      checkpoint: cfg.checkpoint,
+      stepCache: cfg.stepCache,
+      spectral: cfg.spectral,
+      videoCodec: cfg.videoCodec,
+      videoPreset: cfg.videoPreset,
+      idleUnloadSec: cfg.idleUnloadSec,
+      version: exeVersion()
     };
   } catch (error) {
     return { ok: false, base: cfg.base, error: String(error?.message || error) };
@@ -213,6 +341,15 @@ async function ensureServeOnce({ timeoutMs }) {
   ];
   if (cfg.lora && cfg.lora !== "none") args.push("--lora", cfg.lora);
   if (cfg.vramBudget && cfg.vramBudget !== "auto") args.push("--vram-budget", cfg.vramBudget);
+  // 0.5.24+ 的加速开关：默认值不传参数就等价于 tela 自己的默认，只有显式开了才进命令行
+  if (cfg.stepCache && cfg.stepCache !== "off") args.push("--step-cache", cfg.stepCache);
+  if (cfg.spectral && cfg.spectral !== "off") args.push("--spectral", cfg.spectral);
+  if (cfg.videoCodec && cfg.videoCodec !== "auto") args.push("--video-codec", cfg.videoCodec);
+  // NVENC 的 preset（p1..p7）对 libx264 无效，别混着传
+  if (cfg.videoCodec === "h264_nvenc" && cfg.videoPreset) args.push("--video-preset", cfg.videoPreset);
+  // 0.5.26 才有的空闲卸载：老引擎不认这个参数会直接起不来，所以先对版本
+  const idle = Number(cfg.idleUnloadSec) || 0;
+  if (idle > 0 && atLeast("0.5.26")) args.push("--idle-unload-seconds", String(idle));
   // 0.5.19 在高分辨率（三视图这类 6MP+）会开 spill 会话，默认落在 %USERPROFILE%\\.cache\\h3\\spill，
   // 那个目录在本机是拒绝访问的，不给 --spill-dir 就直接 500。缓存根也一并指回项目内。
   args.push("--spill-dir", path.join(TMP_DIR, "spill"));
@@ -302,7 +439,18 @@ export async function render(body, { timeoutMs = 45 * 60 * 1000 } = {}) {
       await fsp.writeFile(body.out, body2);
       activeJob = null;
       const wallSec = +((Date.now() - started) / 1000).toFixed(1);
-      return { ok: true, jobId, frames, bytes: body2.length, wallSec, wall_ms: Math.round(wallSec * 1000) };
+      // genSec：daemon 自己记的这段任务耗时（created_at→completed_at），不含我们这边的参考图编码与下载
+      const genSec = Number(job.elapsed_s) > 0 ? Number(job.elapsed_s) : wallSec;
+      return {
+        ok: true,
+        jobId,
+        frames,
+        bytes: body2.length,
+        wallSec,
+        wall_ms: Math.round(wallSec * 1000),
+        genSec: +genSec.toFixed(1),
+        gen_ms: Math.round(genSec * 1000)
+      };
     }
     if (job.status === "failed" || job.error) {
       activeJob = null;
@@ -326,7 +474,8 @@ export async function image(body, { timeoutMs = 10 * 60 * 1000 } = {}) {
 
   const payload = {
     prompt: String(body.prompt || ""),
-    model: cfg.checkpoint,
+    // 出图走专用的 image-int4 权重，不再借视频 checkpoint 顺带出图
+    model: body.model || cfg.imageCheckpoint,
     size: `${body.width}x${body.height}`
   };
   if (Number.isInteger(body.seed) && body.seed >= 0) payload.seed = body.seed;
@@ -489,10 +638,13 @@ export async function stageInput(buffer, fileName, { size = "" } = {}) {
 }
 
 /**
- * 超分（RelayVSR / SeedVR2）：serve 的 /v1 接口没有 upscaler，只能走本地 CLI。
+ * 超分（RelayVSR / SeedVR2 / RefVSR）：serve 的 /v1 接口没有 upscaler，只能走本地 CLI。
  * 一张卡同时只能跑一个引擎，调用前先把 daemon 停掉让出显存。
+ * upscaler 传 refvsr / refvsr2k 时走 TaoMate-RefVSR 那条通路（见 refvsrUpscale）。
  */
-export async function upscale(srcAbs, outAbs, { scale = 2, detail, upscaler = "relayvsr", onProgress } = {}) {
+export async function upscale(srcAbs, outAbs, opts = {}) {
+  const { scale = 2, detail, upscaler = "relayvsr", onProgress } = opts;
+  if (/^refvsr/i.test(String(upscaler))) return refvsrUpscale(srcAbs, outAbs, { ...opts, scale });
   const cfg = resolveConfig();
   const suffix =
     detail === undefined || detail === null || detail === ""
@@ -508,36 +660,90 @@ export async function upscale(srcAbs, outAbs, { scale = 2, detail, upscaler = "r
     "--spill-dir", path.join(TMP_DIR, "spill"),
     "-o", outAbs
   ];
+  return runCli(args, outAbs, onProgress, "超分");
+}
+
+/** RefVSR 的基座：参考驱动的 2 步潜变量超分，只挂 Ref2VA（FL2VA 没这套 LoRA） */
+function refvsrCheckpoint() {
+  return (
+    process.env.TELA_REFVSR_CHECKPOINT ||
+    savedConfig().refvsrCheckpoint ||
+    "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+  );
+}
+
+/**
+ * TaoMate-RefVSR 2K（0.5.24 起 tela 原生）：把已有片子丢给 --canvas，靠 --latent-upscaler 学出来的
+ * 3D 潜变量放大器抬分辨率，再用配套 rank128 适配器 LoRA 补细节。两个权重必须成对使用。
+ * 参照图可选：给了就走「参考引导」，不给就纯放大（细节不像参考图那样被纠正）。
+ *
+ * LoRA 必须挂 :branch —— 本机基座是 int8_convrot 预量化，`:ref` 模式在这套权重上 416 个张量
+ * 一个都匹配不上（实测直接报 "0 adapter tensors matched"），`:branch` 能挂 208 组因子对。
+ */
+export async function refvsrUpscale(srcAbs, outAbs, { scale = 2, denoise, steps, prompt, refs, onProgress } = {}) {
+  const cfg = resolveConfig();
+  const upsampler = process.env.TELA_REFVSR_UPSAMPLER || savedConfig().refvsrUpsampler || "upsampler.safetensors";
+  const adapter = process.env.TELA_REFVSR_ADAPTER || savedConfig().refvsrAdapter || "adapter.safetensors";
+  const spec = [
+    `${upsampler}:x${Number(scale) || 2}`,
+    Number.isFinite(Number(steps)) && Number(steps) > 0 ? `:steps=${Math.min(2, Number(steps))}` : "",
+    denoise === undefined || denoise === null || denoise === "" ? "" : `:denoise=${Number(denoise)}`
+  ].join("");
+  const args = [
+    "render",
+    "--models", cfg.modelsDir,
+    "--checkpoint", refvsrCheckpoint(),
+    "--lora", `${adapter}:1.0:branch`,
+    "--canvas", srcAbs,
+    "--latent-upscaler", spec,
+    // 原片音轨照搬，别让 H3 重新生成一遍
+    "--audio", srcAbs,
+    "--prompt", String(prompt || "保持原片的内容、构图与运镜，按参考补齐细节"),
+    "--vram-budget", cfg.vramBudget,
+    "--spill-dir", path.join(TMP_DIR, "spill"),
+    "-o", outAbs
+  ];
+  for (const ref of Array.isArray(refs) ? refs : []) {
+    if (ref && fs.existsSync(ref)) args.splice(args.indexOf("--prompt"), 0, "--ref", ref);
+  }
+  return runCli(args, outAbs, onProgress, "RefVSR 超分");
+}
+
+/** 起一条 tela CLI、把输出按行回吐、跑完检查产物 */
+function runCli(args, outAbs, onProgress, label = "超分") {
+  const cfg = resolveConfig();
   const started = Date.now();
-  await fsp.mkdir(path.dirname(outAbs), { recursive: true });
-  return new Promise((resolve, reject) => {
-    const child = spawn(cfg.exe, args, {
-      cwd: ROOT,
-      windowsHide: true,
-      env: {
-        ...process.env,
-        TEMP: TMP_DIR,
-        TMP: TMP_DIR,
-        TELA_CACHE: process.env.TELA_CACHE || path.join(TMP_DIR, "cache")
-      }
+  return (async () => {
+    await fsp.mkdir(path.dirname(outAbs), { recursive: true });
+    return new Promise((resolve, reject) => {
+      const child = spawn(cfg.exe, args, {
+        cwd: ROOT,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TEMP: TMP_DIR,
+          TMP: TMP_DIR,
+          TELA_CACHE: process.env.TELA_CACHE || path.join(TMP_DIR, "cache")
+        }
+      });
+      let tail = "";
+      const eat = (chunk) => {
+        const text = String(chunk);
+        tail = (tail + text).slice(-4000);
+        if (!onProgress) return;
+        for (const line of text.split(/\r?\n/)) if (line.trim()) onProgress(line.trim());
+      };
+      child.stdout.on("data", eat);
+      child.stderr.on("data", eat);
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code !== 0) return reject(new Error(`tela ${label}退出码 ${code}：${tail.slice(-500)}`));
+        const stat = fs.statSync(outAbs, { throwIfNoEntry: false });
+        if (!stat) return reject(new Error(`tela ${label}跑完但没生成输出文件`));
+        resolve({ ok: true, bytes: stat.size, wallSec: Math.round((Date.now() - started) / 100) / 10, out: outAbs });
+      });
     });
-    let tail = "";
-    const eat = (chunk) => {
-      const text = String(chunk);
-      tail = (tail + text).slice(-4000);
-      if (!onProgress) return;
-      for (const line of text.split(/\r?\n/)) if (line.trim()) onProgress(line.trim());
-    };
-    child.stdout.on("data", eat);
-    child.stderr.on("data", eat);
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code !== 0) return reject(new Error(`tela 超分退出码 ${code}：${tail.slice(-500)}`));
-      const stat = fs.statSync(outAbs, { throwIfNoEntry: false });
-      if (!stat) return reject(new Error("tela 超分跑完但没生成输出文件"));
-      resolve({ ok: true, bytes: stat.size, wallSec: Math.round((Date.now() - started) / 100) / 10, out: outAbs });
-    });
-  });
+  })();
 }
 
 function sleep(ms) {

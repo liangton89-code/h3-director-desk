@@ -28,8 +28,18 @@ interface Bubble {
   text: string;
   tools?: ToolChip[];
   proposals?: Proposal[];
+  consents?: Consent[];
   failed?: boolean;
 }
+
+/** 副驾登记、等主人点头的写操作；点「执行」由工作台本机直接跑掉 */
+type Consent = {
+  id: string;
+  tool: string;
+  summary: string;
+  state: "pending" | "done" | "cancel" | "err";
+  result?: string;
+};
 
 /** 输入框里 @ 到的一个对象 */
 type Picked = { key: string; kind: "shot" | "asset" | "video"; id: string; view?: "preview" | "final"; label: string; token: string };
@@ -194,6 +204,8 @@ export function CopilotDock({
     const pickedAgents = new Map<string, (typeof allClients)[number]>();
     for (const row of allClients) {
       const name = row.label || row.name || row.key;
+      // DSH（DeepSeek Harness）已从工作台移除，历史报到记录也不显示
+      if (/dsh|deepseek\s*harness/i.test(`${row.key || ""} ${row.name || ""} ${row.label || ""}`)) continue;
       const prev = pickedAgents.get(name);
       const score = (item: typeof row) => (item.online ? 1e15 : 0) + item.lastSeen;
       if (!prev || score(row) > score(prev)) pickedAgents.set(name, row);
@@ -245,6 +257,16 @@ export function CopilotDock({
     if (!link) return;
     const clients = link.clients || [];
     if (!clients.length) return;
+    // 一次性迁移：副驾默认对象改回豆包（豆包带工具，能在左边真改项目；直连模型只会聊天）
+    const MIGRATED = "h3desk:copilot:default-doubao";
+    if (!localStorage.getItem(MIGRATED)) {
+      localStorage.setItem(MIGRATED, "1");
+      const doubao = clients.find((row) => row.key === "doubao");
+      if (doubao) {
+        pickAgent("doubao");
+        return;
+      }
+    }
     const current = clients.find((row) => row.key === agentKey);
     if (current && !current.online) {
       const same = clients.find(
@@ -266,6 +288,32 @@ export function CopilotDock({
     const t = window.setTimeout(() => inputRef.current?.focus(), 220);
     return () => window.clearTimeout(t);
   }, [open]);
+
+  // 面板上没对话时，把工作台记着的最近几轮拉回来——豆包换了会话也不至于失忆
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const pid = project?.id || "";
+    fetch(`/api/copilot/thread?projectId=${encodeURIComponent(pid)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (!alive || !data?.ok) return;
+        const turns = Array.isArray(data.turns) ? data.turns : [];
+        if (!turns.length) return;
+        setBubbles((prev) => {
+          if (prev.length) return prev;
+          return turns.slice(-8).map((turn: { role: string; text: string; at?: number }, index: number) => ({
+            id: `h-${index}-${turn.at || index}`,
+            role: turn.role === "user" ? "user" : "ai",
+            text: String(turn.text || "")
+          })) as Bubble[];
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open, project?.id]);
 
   useEffect(() => {
     const box = listRef.current;
@@ -331,6 +379,18 @@ export function CopilotDock({
       const aiId = `a-${Date.now()}`;
       setBubbles((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text }, { id: aiId, role: "ai", text: "", tools: [] }]);
       setBusy(true);
+
+      // 看门狗：豆包窗口没接住、或回复一直没回落时，别让面板永远停在「思考中」
+      window.setTimeout(() => {
+        setBubbles((prev) =>
+          prev.map((row) =>
+            row.id === aiId && !row.text
+              ? { ...row, text: "（等了 4 分钟没有回音，可能豆包窗口没接住。已自动解锁，直接再发一次这条就行。）", failed: true }
+              : row
+          )
+        );
+        setBusy(false);
+      }, 240000);
 
       const addTool = (callId: string, name: string, state: ToolChip["state"], detail?: string) => {
         patch(aiId, (row) => {
@@ -403,10 +463,33 @@ export function CopilotDock({
                 event.status === "completed" ? "ok" : "err",
                 typeof event.result === "string" ? event.result.slice(0, 2000) : ""
               );
+            } else if (event.type === "consent") {
+              const one: Consent = {
+                id: String(event.actionId || `k-${Date.now()}`),
+                tool: String(event.tool || "工具"),
+                summary: String(event.summary || "执行这个动作"),
+                state: "pending"
+              };
+              patch(aiId, (row) => ({
+                ...row,
+                consents: [...(row.consents || []), one]
+              }));
             } else if (event.type === "proposal") {
               const proposal = event.proposal as Proposal | undefined;
               if (proposal?.changes?.length) {
-                patch(aiId, (row) => ({ ...row, proposals: [...(row.proposals || []), { ...proposal, state: "pending" }] }));
+                const blockText = String((proposal as unknown as { sourceBlock?: string }).sourceBlock || "");
+                patch(aiId, (row) => {
+                  // 同一段词别既在正文里又在预览里：把代码块从正文剥掉
+                  let text = row.text || "";
+                  if (blockText && text.includes(blockText)) text = text.split(blockText).join("");
+                  text = text.replace(/```(?:prompt|分镜词|text|txt)[^\r\n]*\r?\n[\s\S]*?```/gi, "");
+                  text = text.trim();
+                  return {
+                    ...row,
+                    text: text || "已生成改动预览，确认无误点「应用」写入。",
+                    proposals: [...(row.proposals || []), { ...proposal, state: "pending" }]
+                  };
+                });
               }
             } else if (event.type === "text") {
               const piece = String(event.text || "");
@@ -454,6 +537,33 @@ export function CopilotDock({
       onApplied?.();
     } catch (error) {
       setProposalState(bubbleId, proposal.id, "err");
+      toastError(error);
+    }
+  };
+
+  const runConsent = async (bubbleId: string, consent: Consent, decision: "approve" | "cancel") => {
+    const setState = (state: Consent["state"], result?: string) =>
+      patch(bubbleId, (row) => ({
+        ...row,
+        consents: (row.consents || []).map((one) => (one.id === consent.id ? { ...one, state, result } : one))
+      }));
+    try {
+      const res = await fetch("/api/copilot/consent", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: project?.id || "", actionId: consent.id, decision })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) throw new Error(String(data?.error || `HTTP ${res.status}`));
+      if (data.cancelled) {
+        setState("cancel");
+        return;
+      }
+      setState("done", String(data.result || ""));
+      toast(`已执行：${consent.summary}`);
+      onApplied?.();
+    } catch (error) {
+      setState("err", error instanceof Error ? error.message : String(error));
       toastError(error);
     }
   };
@@ -544,6 +654,28 @@ export function CopilotDock({
                 ))}
               </div>
             )}
+            {(row.consents || []).map((consent) => (
+              <div key={consent.id} className={`dock-consent ${consent.state}`}>
+                <div className="dock-consent-head">
+                  <span className="dock-consent-tag">要你点头</span>
+                  <span className="dock-consent-tool">{consent.tool}</span>
+                </div>
+                <div className="dock-consent-summary">{consent.summary}</div>
+                {consent.state === "pending" && (
+                  <div className="dock-consent-foot">
+                    <button className="btn primary sm" onClick={() => void runConsent(row.id, consent, "approve")}>
+                      执行
+                    </button>
+                    <button className="btn ghost sm" onClick={() => void runConsent(row.id, consent, "cancel")}>
+                      取消
+                    </button>
+                  </div>
+                )}
+                {consent.state === "done" && <div className="dock-consent-note ok">已执行{consent.result ? `：${consent.result.slice(0, 300)}` : ""}</div>}
+                {consent.state === "cancel" && <div className="dock-consent-note">已取消，没动数据</div>}
+                {consent.state === "err" && <div className="dock-consent-note err">{consent.result || "执行失败"}</div>}
+              </div>
+            ))}
             {(row.proposals || []).map((proposal) => (
               <div key={proposal.id} className={`dock-proposal ${proposal.state || "pending"}`}>
                 <div className="dock-proposal-head">

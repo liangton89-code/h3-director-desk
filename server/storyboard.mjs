@@ -199,7 +199,14 @@ export async function boardContext({ project, chapter, script, targetSec }) {
   const seconds =
     Number(targetSec) > 0
       ? Math.min(600, Math.round(Number(targetSec)))
-      : Math.max(5, Math.round((chapter.shots || []).reduce((n, shot) => n + (Number(shot.length) || 0), 0) / FPS) || 30);
+      : Math.max(
+          3,
+          Math.round(
+            (Number(chapter.durationSec) ||
+              Math.round((chapter.shots || []).reduce((n, shot) => n + (Number(shot.length) || 0), 0) / FPS) ||
+              30)
+          )
+        );
   const system = await rules("storyboard-board");
   const input = boardInput({ project, chapter, script: text, targetSec: seconds });
   return { system, input, targetSec: seconds };

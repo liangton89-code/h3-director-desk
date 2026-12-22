@@ -1,0 +1,864 @@
+// 互动影游 · 独立作品库（跟短剧项目解耦）
+//
+// 一件作品 = data/interactive/<gid>/ 下的一份 game.json + story.json + media/
+// 素材是「拷进来」的：从短剧分镜导入时把片源复制到作品自己的 media 目录，
+// 之后作品就是自包含的——短剧项目删了、出片覆盖了，都不影响已经做好的互动影游。
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import express from "express";
+import multer from "multer";
+import archiver from "archiver";
+import * as store from "./store.mjs";
+import * as ingest from "./ingest.mjs";
+import { probeDuration } from "./ffmpeg.mjs";
+import { normalizeStory, validateStory, storyStats, autoLayout, STORY_VERSION } from "./interactive.mjs";
+
+const nowIso = () => new Date().toISOString();
+const nid = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const ASPECTS = ["16:9", "9:16", "1:1", "4:3"];
+
+/** 上传文件：剧本/字幕/表格都当纯内存读，32MB 够放几十万字 */
+const ingestUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 32 * 1024 * 1024 } });
+
+/** multer 把文件名按 latin1 解，中文会变乱码；能转回 UTF-8 就转 */
+function uploadName(file) {
+  const raw = String(file?.originalname || "上传文件");
+  try {
+    const fixed = Buffer.from(raw, "latin1").toString("utf8");
+    const looksBroken = /[\u00c0-\u00ff]/.test(raw);
+    if (looksBroken && !fixed.includes("\uFFFD")) return fixed;
+  } catch {
+    /* 原样 */
+  }
+  return raw;
+}
+
+export const GAMES_DIR = path.join(store.DATA_DIR, "interactive");
+
+/* ---------------- 路径 ---------------- */
+
+export function gameDir(id) {
+  return path.join(GAMES_DIR, String(id || ""));
+}
+export function metaFile(id) {
+  return path.join(gameDir(id), "game.json");
+}
+export function storyFile(id) {
+  return path.join(gameDir(id), "story.json");
+}
+export function mediaDir(id) {
+  return path.join(gameDir(id), "media");
+}
+export function mediaBase(id) {
+  return `/interactive-media/${encodeURIComponent(String(id))}/`;
+}
+export function toMediaUrl(id, rel) {
+  const clean = String(rel || "").split("\\").join("/");
+  return clean ? mediaBase(id) + clean.split("/").map(encodeURIComponent).join("/") : "";
+}
+export function mediaAbs(id, rel) {
+  const base = mediaDir(id);
+  const abs = path.resolve(base, String(rel || ""));
+  const back = path.relative(base, abs);
+  if (!back || back.startsWith("..") || path.isAbsolute(back)) throw store.httpError(400, "非法素材路径");
+  return abs;
+}
+
+/* ---------------- 作品元信息 ---------------- */
+
+function cleanMeta(input = {}) {
+  const now = nowIso();
+  return {
+    id: String(input.id || store.newId("game")),
+    title: String(input.title || "未命名互动影游").slice(0, 120),
+    intro: String(input.intro || "").slice(0, 600),
+    aspect: ASPECTS.includes(input.aspect) ? input.aspect : "16:9",
+    cover: String(input.cover || ""),
+    createdAt: String(input.createdAt || now),
+    updatedAt: String(input.updatedAt || now)
+  };
+}
+
+export async function loadGame(id) {
+  const meta = await store.readJson(metaFile(id), null);
+  if (!meta) throw store.httpError(404, "互动影游不存在");
+  return cleanMeta(meta);
+}
+
+export async function saveGameMeta(game) {
+  const clean = cleanMeta({ ...game, updatedAt: nowIso() });
+  await fsp.mkdir(gameDir(clean.id), { recursive: true });
+  await store.writeJson(metaFile(clean.id), clean);
+  return clean;
+}
+
+export async function listGames() {
+  await fsp.mkdir(GAMES_DIR, { recursive: true });
+  const entries = await fsp.readdir(GAMES_DIR, { withFileTypes: true }).catch(() => []);
+  const out = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const meta = await store.readJson(metaFile(entry.name), null);
+    if (!meta) continue;
+    const raw = await store.readJson(storyFile(entry.name), null);
+    const stats = raw ? storyStats(normalizeStory(raw, { projectId: entry.name })) : null;
+    out.push({
+      ...cleanMeta(meta),
+      coverUrl: meta.cover ? toMediaUrl(meta.id, meta.cover) : "",
+      stats
+    });
+  }
+  return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+/* ---------------- story ---------------- */
+
+export function blankStory(game, opts = {}) {
+  const now = nowIso();
+  const startId = nid("n");
+  const endId = nid("n");
+  return {
+    version: STORY_VERSION,
+    id: nid("story"),
+    projectId: game.id,
+    title: opts.title || game.title,
+    intro: game.intro || "",
+    aspect: game.aspect || "16:9",
+    cover: game.cover || "",
+    source: opts.source || "blank",
+    startNodeId: startId,
+    variables: [],
+    items: [],
+    nodes: [
+      {
+        id: startId,
+        code: "01",
+        title: "开场",
+        kind: "scene",
+        dialogue: "",
+        speaker: "",
+        media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 8000 },
+        next: endId,
+        choices: [],
+        events: [],
+        position: { x: 80, y: 80 }
+      },
+      {
+        id: endId,
+        code: "02",
+        title: "结局 · 未命名",
+        kind: "ending",
+        dialogue: "",
+        speaker: "",
+        media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 0 },
+        next: "",
+        choices: [],
+        events: [],
+        position: { x: 400, y: 80 }
+      }
+    ],
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+export async function loadStory(game) {
+  const raw = await store.readJson(storyFile(game.id), null);
+  if (!raw) return null;
+  return normalizeStory(raw, { projectId: game.id });
+}
+
+export async function saveStory(game, story) {
+  const clean = normalizeStory({ ...story, projectId: game.id, updatedAt: nowIso() }, { projectId: game.id });
+  await fsp.mkdir(gameDir(game.id), { recursive: true });
+  await store.writeJson(storyFile(game.id), clean);
+  await saveGameMeta({ ...game, title: clean.title || game.title, aspect: clean.aspect || game.aspect, cover: clean.cover || "" });
+  return clean;
+}
+
+export async function ensureStory(game) {
+  const existing = await loadStory(game);
+  if (existing) return existing;
+  const story = blankStory(game);
+  await store.writeJson(storyFile(game.id), story);
+  return story;
+}
+
+export async function createGame({ title, intro, aspect } = {}) {
+  await fsp.mkdir(GAMES_DIR, { recursive: true });
+  const game = await saveGameMeta({ id: store.newId("game"), title: title || "未命名互动影游", intro, aspect });
+  const story = blankStory(game);
+  await store.writeJson(storyFile(game.id), story);
+  return game;
+}
+
+export async function deleteGame(id) {
+  await fsp.rm(gameDir(id), { recursive: true, force: true });
+  return { ok: true };
+}
+
+export async function duplicateGame(id) {
+  const src = await loadGame(id);
+  const copy = await createGame({ title: `${src.title} 副本`, intro: src.intro, aspect: src.aspect });
+  const story = await loadStory(src);
+  if (story) {
+    await store.writeJson(storyFile(copy.id), normalizeStory({ ...story, title: copy.title, projectId: copy.id }, { projectId: copy.id }));
+  }
+  // 素材整份复制
+  const from = mediaDir(id);
+  if (fs.existsSync(from)) await fsp.cp(from, mediaDir(copy.id), { recursive: true });
+  if (src.cover) await saveGameMeta({ ...copy, cover: src.cover });
+  return loadGame(copy.id);
+}
+
+/* ---------------- 素材 ---------------- */
+
+export async function listMedia(game) {
+  const base = mediaDir(game.id);
+  const out = [];
+  const walk = async (dir, prefix) => {
+    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(abs, prefix ? `${prefix}/${entry.name}` : entry.name);
+      } else {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const stat = await fsp.stat(abs).catch(() => null);
+        out.push({ rel, size: stat?.size || 0, url: toMediaUrl(game.id, rel) });
+      }
+    }
+  };
+  await walk(base, "");
+  return out.sort((a, b) => b.size - a.size);
+}
+
+/** 把一个绝对路径的文件拷进作品素材目录，返回作品内相对路径 */
+async function copyIntoGame(game, absSource, hint) {
+  if (!fs.existsSync(absSource)) return "";
+  const ext = path.extname(absSource) || "";
+  const stem = store.safeName(hint || path.basename(absSource, ext), "media");
+  let rel = `shots/${stem}${ext}`;
+  let seq = 1;
+  // 同名不同内容时换个后缀，别覆盖别人
+  while (fs.existsSync(mediaAbs(game.id, rel))) {
+    const exist = path.join(mediaDir(game.id), rel);
+    const [a, b] = await Promise.all([fsp.stat(exist).catch(() => null), fsp.stat(absSource).catch(() => null)]);
+    if (a && b && a.size === b.size) return rel; // 同一份文件，直接复用
+    seq += 1;
+    rel = `shots/${stem}-${seq}${ext}`;
+  }
+  await fsp.mkdir(path.dirname(mediaAbs(game.id, rel)), { recursive: true });
+  await fsp.copyFile(absSource, mediaAbs(game.id, rel));
+  return rel;
+}
+
+function pickShotMedia(shot, source) {
+  const order = source === "final" ? ["final"] : source === "preview" ? ["preview"] : source === "upscale" ? ["upscale"] : ["final", "preview", "upscale"];
+  for (const key of order) {
+    const ref = shot[key];
+    if (ref?.rel) return { ref, source: key };
+  }
+  return null;
+}
+
+/* ---------------- 从短剧项目导入 ---------------- */
+
+/**
+ * 把某个项目的分镜导入成互动影游的剧情节点。
+ * 素材会复制进作品自己的 media/，导入后与短剧项目无关。
+ * mode: "replace" 重建整部 / "append" 接在现有剧情后面
+ */
+export async function importShots(game, project, opts = {}) {
+  const source = ["auto", "final", "preview", "upscale"].includes(opts.source) ? opts.source : "auto";
+  const mode = opts.mode === "append" ? "append" : "replace";
+  const chapterIds = Array.isArray(opts.chapterIds) && opts.chapterIds.length ? new Set(opts.chapterIds) : null;
+
+  const story = (await loadStory(game)) || blankStory(game);
+  const imported = [];
+  let seq = 0;
+
+  for (const chapter of project.chapters || []) {
+    if (chapterIds && !chapterIds.has(chapter.id)) continue;
+    for (const shot of chapter.shots || []) {
+      const pick = pickShotMedia(shot, source);
+      seq += 1;
+      const code = `${String((project.chapters || []).indexOf(chapter) + 1).padStart(2, "0")}-${String(shot.no || seq).padStart(2, "0")}`;
+      let rel = "";
+      let durationMs = 0;
+      if (pick) {
+        const abs = store.mediaAbsPath(project.id, pick.ref.rel);
+        const seconds = await probeDuration(abs).catch(() => 0);
+        durationMs = Math.round((seconds || (shot.length || 80) / 25) * 1000);
+        rel = await copyIntoGame(game, abs, `${code}-${shot.title || path.basename(abs, path.extname(abs))}`);
+      }
+      imported.push({
+        id: nid("n"),
+        code,
+        title: shot.title || `镜头 ${seq}`,
+        kind: "scene",
+        dialogue: String(shot.dialogue || ""),
+        speaker: String((shot.characterNames || [])[0] || ""),
+        media: {
+          kind: rel ? "video" : "none",
+          rel,
+          posterRel: "",
+          audioRel: "",
+          durationMs,
+          shotId: shot.id || "",
+          chapterId: chapter.id || "",
+          source: pick?.source || "",
+          sourceProjectId: project.id
+        },
+        shotId: shot.id || "",
+        next: "",
+        choices: [],
+        events: [],
+        position: { x: 80 + seq * 300, y: 80 }
+      });
+    }
+  }
+
+  const endingId = nid("n");
+  const ending = {
+    id: endingId,
+    code: String(imported.length + 1).padStart(2, "0"),
+    title: "结局 · 未命名",
+    kind: "ending",
+    dialogue: "",
+    speaker: "",
+    media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 0 },
+    next: "",
+    choices: [],
+    events: [],
+    position: { x: 80 + (imported.length + 1) * 300, y: 80 }
+  };
+
+  if (mode === "append") {
+    const keep = story.nodes.filter((n) => n.kind !== "ending");
+    // 现有最后一个节点挂到新导入的第一条上（只有它原来没出口时才接）
+    const last = keep[keep.length - 1];
+    if (last && !last.next && !(last.choices || []).length && imported.length) last.next = imported[0].id;
+    // 原有结局保留在后面
+    const oldEndings = story.nodes.filter((n) => n.kind === "ending");
+    story.nodes = [...keep, ...imported, ...(oldEndings.length ? oldEndings : [ending])];
+    if (!oldEndings.length) story.nodes.push(ending);
+  } else {
+    imported.forEach((node, index) => {
+      node.next = index < imported.length - 1 ? imported[index + 1].id : endingId;
+    });
+    story.nodes = imported.length ? [...imported, ending] : [ending];
+    story.startNodeId = imported.length ? imported[0].id : endingId;
+    story.source = "shots";
+  }
+
+  autoLayout(story);
+  const saved = await saveStory(game, story);
+  return { story: saved, imported: imported.length };
+}
+
+/** 短剧那边重新出片后，把作品里引用的镜头片源换成最新版 */
+export async function syncMedia(game, source = "auto") {
+  const story = await ensureStory(game);
+  let changed = 0;
+  for (const node of story.nodes) {
+    if (!node.media?.shotId || !node.media?.sourceProjectId) continue;
+    let project;
+    try {
+      project = await store.loadProject(node.media.sourceProjectId);
+    } catch {
+      continue;
+    }
+    const found = store.findShot(project, node.media.shotId);
+    if (!found) continue;
+    const pick = pickShotMedia(found.shot, source);
+    if (!pick) continue;
+    const abs = store.mediaAbsPath(project.id, pick.ref.rel);
+    if (!fs.existsSync(abs)) continue;
+    const rel = await copyIntoGame(game, abs, path.basename(node.media.rel || abs, path.extname(node.media.rel || abs)));
+    const seconds = await probeDuration(mediaAbs(game.id, rel)).catch(() => 0);
+    if (rel && rel !== node.media.rel) {
+      node.media.rel = rel;
+      changed += 1;
+    }
+    if (seconds) node.media.durationMs = Math.round(seconds * 1000);
+    node.media.source = pick.source;
+  }
+  const saved = await saveStory(game, story);
+  return { story: saved, changed };
+}
+
+/* ---------------- 播放 / 导出 ---------------- */
+
+export function decorateForPlay(story, game, opts = {}) {
+  const base = opts.assetBase || mediaBase(game.id);
+  const enc = (rel) => String(rel).split("/").map(encodeURIComponent).join("/");
+  const wrap = (rel) => (rel ? (/^https?:|^data:|^\.?\//.test(rel) ? rel : base + enc(rel)) : "");
+  const nodes = story.nodes.map((node) => ({
+    ...node,
+    media: {
+      ...node.media,
+      src: wrap(node.media.rel),
+      poster: wrap(node.media.posterRel),
+      audio: wrap(node.media.audioRel)
+    }
+  }));
+  return { ...story, nodes, coverUrl: wrap(story.cover) };
+}
+
+function escapeHtml(text) {
+  return String(text || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+export async function playerHtml(game) {
+  const story = await ensureStory(game);
+  const playable = decorateForPlay(story, game);
+  const payload = JSON.stringify({
+    story: playable,
+    config: { mode: "studio", projectTitle: game.title, home: `/api/interactive/games/${game.id}` }
+  }).replace(/</g, "\\u003c");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>${escapeHtml(playable.title)} · 互动影游试玩</title>
+<link rel="stylesheet" href="/interactive/player.css" />
+</head>
+<body>
+<div id="iv-root"></div>
+<script>window.__INTERACTIVE__ = ${payload};</script>
+<script src="/interactive/player.js"></script>
+</body>
+</html>`;
+}
+
+export async function exportZip(game, story, res) {
+  const copy = new Map();
+  const want = new Set();
+  for (const node of story.nodes) {
+    for (const rel of [node.media?.rel, node.media?.posterRel, node.media?.audioRel]) if (rel) want.add(rel);
+  }
+  if (story.cover) want.add(story.cover);
+
+  let seq = 0;
+  for (const rel of want) {
+    let abs;
+    try {
+      abs = mediaAbs(game.id, rel);
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(abs)) continue;
+    seq += 1;
+    const ext = path.extname(abs) || "";
+    const stem = store.safeName(path.basename(abs, ext), `media${seq}`);
+    copy.set(rel, `assets/${String(seq).padStart(3, "0")}-${stem}${ext}`);
+  }
+
+  const exported = normalizeStory(
+    {
+      ...story,
+      cover: story.cover && copy.has(story.cover) ? copy.get(story.cover) : "",
+      nodes: story.nodes.map((node) => ({
+        ...node,
+        media: {
+          ...node.media,
+          rel: node.media?.rel ? copy.get(node.media.rel) || "" : "",
+          posterRel: node.media?.posterRel ? copy.get(node.media.posterRel) || "" : "",
+          audioRel: node.media?.audioRel ? copy.get(node.media.audioRel) || "" : ""
+        }
+      }))
+    },
+    { projectId: game.id }
+  );
+  const playable = decorateForPlay(exported, game, { assetBase: "./" });
+  const stats = storyStats(exported);
+  const assets = [...copy.values()];
+
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>${escapeHtml(playable.title)}</title>
+<link rel="stylesheet" href="./player.css" />
+</head>
+<body>
+<div id="iv-root"></div>
+<script>window.__INTERACTIVE__ = ${JSON.stringify({ story: playable, config: { mode: "offline" } }).replace(/</g, "\\u003c")};</script>
+<script src="./player.js"></script>
+</body>
+</html>`;
+
+  const readme = `《${playable.title}》· 互动影游离线包
+====================================
+
+打开方式
+  双击 index.html 用浏览器打开即可游玩（Chrome / Edge / Safari 都行）。
+  不要只把 index.html 单独拖出去——assets 目录要跟它放在一起。
+
+内容
+  节点 ${stats.nodes} · 选项 ${stats.choices} · 结局 ${stats.endings} · 素材 ${assets.length}
+  存档与结局解锁记录存在浏览器 localStorage 里（换浏览器 = 重新开始）。
+
+分享
+  整个文件夹打包发给别人，或上传到任意静态托管（OSS / GitHub Pages / Netlify），
+  index.html 就是入口；手机浏览器可直接玩。
+
+声明
+  由 H3 导演工作台导出（互动影游 · 独立作品）。`;
+
+  res.attachment(`${store.safeName(playable.title)}-互动影游.zip`);
+  const archive = archiver("zip", { zlib: { level: 6 } });
+  archive.on("error", (error) => res.destroy(error));
+  archive.pipe(res);
+  archive.append(html, { name: "index.html" });
+  archive.append(JSON.stringify(playable, null, 2), { name: "story.json" });
+  archive.append(readme, { name: "README.txt" });
+  archive.file(path.join(store.ROOT, "public", "interactive", "player.js"), { name: "player.js" });
+  archive.file(path.join(store.ROOT, "public", "interactive", "player.css"), { name: "player.css" });
+  for (const [rel, target] of copy) {
+    archive.file(mediaAbs(game.id, rel), { name: target });
+  }
+  await archive.finalize();
+  return stats;
+}
+
+/* ---------------- 路由 ---------------- */
+
+/* ---------------- 上传文件 → 分析 / 建作品 ---------------- */
+
+function stemOf(name) {
+  return String(name || "未命名").replace(/\.[^.]+$/, "") || "未命名";
+}
+
+function analysisSummary(name, result, size) {
+  const stats = ingest.summarize(result.scenes || [], result.warnings || []);
+  const preview = (result.scenes || []).slice(0, 6).map((scene, index) => ({
+    code: scene.code || String(index + 1).padStart(2, "0"),
+    title: scene.title,
+    lines: (scene.lines || []).slice(0, 3).map((line) => ({
+      kind: line.kind,
+      speaker: line.speaker || "",
+      text: String(line.text || "").slice(0, 60)
+    })),
+    choices: scene.choices?.length || 0
+  }));
+  const kindLabel = {
+    txt: "剧本文本",
+    md: "剧本文本",
+    docx: "Word 剧本",
+    srt: "字幕稿",
+    vtt: "字幕稿",
+    csv: "分镜表",
+    tsv: "分镜表",
+    xlsx: "Excel 分镜表",
+    json: "JSON",
+    story: "互动 story"
+  };
+  return {
+    name,
+    kind: result.kind,
+    kindLabel: kindLabel[result.kind] || "文件",
+    size,
+    title: stemOf(name),
+    usable: true,
+    stats,
+    preview,
+    warnings: result.warnings || [],
+    nodes: result.kind === "story" ? (result.story?.nodes || []).length : undefined
+  };
+}
+
+/** 把新生成的一段接到已有故事后面（保留原分支和结局） */
+function appendStory(base, incoming) {
+  const fresh = (incoming.nodes || []).filter((node) => node.kind !== "ending");
+  if (!fresh.length) return base;
+  const endings = base.nodes.filter((node) => node.kind === "ending");
+  const ending = endings[0] || null;
+  const scopes = base.nodes.filter((node) => node.kind !== "ending");
+  // 优先插在「原来直接指向结局的那个节点」和结局之间，其次找没有出口的尾巴
+  const beforeEnding = ending
+    ? [...scopes].reverse().find((node) => node.next === ending.id && !(node.choices || []).length)
+    : null;
+  const openTail = [...scopes].reverse().find((node) => !node.next && !(node.choices || []).length);
+  const anchor = beforeEnding || openTail;
+  if (anchor) anchor.next = fresh[0].id;
+  if (ending) fresh[fresh.length - 1].next = ending.id;
+
+  // 编号顺延，别和已有节点撞号
+  const maxCode = scopes.reduce((max, node) => {
+    const n = Number(String(node.code).match(/^\d+/)?.[0] || 0);
+    return Number.isFinite(n) ? Math.max(max, n) : max;
+  }, 0);
+  for (const node of fresh) {
+    const match = String(node.code).match(/^(\d+)(.*)$/);
+    if (!match) continue;
+    node.code = `${String(maxCode + Number(match[1])).padStart(2, "0")}${match[2]}`;
+  }
+  // 结局跟着往后排，别和新来的节点撞号
+  const freshSpan = fresh.reduce((max, node) => {
+    const n = Number(String(node.code).match(/^\d+/)?.[0] || 0);
+    return Number.isFinite(n) ? Math.max(max, n) : max;
+  }, maxCode);
+  endings.forEach((node, index) => {
+    node.code = String(freshSpan + index + 1).padStart(2, "0");
+  });
+
+  base.nodes = [...scopes, ...fresh, ...endings];
+  if (!base.startNodeId) base.startNodeId = scopes[0]?.id || fresh[0].id;
+  return base;
+}
+
+export function mount(app, wrap) {
+  // 作品自己的素材目录
+  app.use(
+    "/interactive-media/:gid",
+    (req, res, next) => {
+      const gid = String(req.params.gid || "");
+      if (!/^game_[A-Za-z0-9_-]+$/.test(gid)) {
+        res.status(400).json({ ok: false, error: "作品标识不合法" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-cache");
+      express.static(mediaDir(gid), { index: false })(req, res, next);
+    }
+  );
+
+  /* 只分析不落盘：先让人看看切成了几场、认了多少台词 */
+  app.post("/api/interactive/analyze", ingestUpload.single("file"), wrap(async (req, res) => {
+    if (!req.file?.buffer) throw store.httpError(400, "没有收到文件");
+    const name = uploadName(req.file);
+    const result = ingest.analyzeFile(name, req.file.buffer);
+    const analysis = analysisSummary(name, result, req.file.size);
+    if (result.kind === "project") {
+      analysis.usable = false;
+      analysis.hint = "这是 H3 的项目导出文件：素材和镜头都在项目里，直接用「导入分镜」按项目导入更快";
+    }
+    res.json({ ok: true, analysis });
+  }));
+
+  /* 上传一个文件直接建作品：分析 → 生成骨架 → 落盘 */
+  app.post("/api/interactive/games/from-file", ingestUpload.single("file"), wrap(async (req, res) => {
+    if (!req.file?.buffer) throw store.httpError(400, "没有收到文件");
+    const name = uploadName(req.file);
+    const body = req.body || {};
+    const result = ingest.analyzeFile(name, req.file.buffer);
+    if (result.kind === "project") throw store.httpError(400, "这是 H3 项目导出，请用「导入分镜」按项目导入");
+
+    const title = String(body.title || "").trim() || stemOf(name);
+    const aspect = ASPECTS.includes(body.aspect) ? body.aspect : "16:9";
+
+    // 先把故事在内存里拼好，确认能出东西再建作品，避免留下空壳
+    let draft;
+    if (result.kind === "story") {
+      draft = normalizeStory({ ...result.story, id: nid("story"), title, aspect, source: "file" });
+    } else {
+      if (!result.scenes?.length) throw store.httpError(400, "这个文件里没读到剧情内容（是不是空文件或纯图片？）");
+      draft = ingest.buildStory({
+        title,
+        aspect,
+        intro: String(body.intro || "").slice(0, 200),
+        scenes: result.scenes,
+        branch: ["linear", "auto", "checkpoint"].includes(body.branch) ? body.branch : "auto",
+        interval: Number(body.interval) || 4
+      });
+    }
+
+    const game = await createGame({ title, aspect, intro: String(body.intro || "").slice(0, 200) });
+    let saved;
+    try {
+      draft.projectId = game.id;
+      saved = await saveStory(game, draft);
+    } catch (error) {
+      await deleteGame(game.id).catch(() => {});
+      throw error;
+    }
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      game: await loadGame(game.id),
+      story: saved,
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game),
+      analysis: analysisSummary(name, result, req.file.size)
+    });
+  }));
+
+  /* 把上传的文件并进现有作品 */
+  app.post("/api/interactive/games/:gid/import-file", ingestUpload.single("file"), wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    if (!req.file?.buffer) throw store.httpError(400, "没有收到文件");
+    const name = uploadName(req.file);
+    const body = req.body || {};
+    const result = ingest.analyzeFile(name, req.file.buffer);
+    if (result.kind === "project") throw store.httpError(400, "这是 H3 项目导出，请用「导入分镜」按项目导入");
+    if (result.kind !== "story" && !result.scenes?.length) throw store.httpError(400, "这个文件里没读到剧情内容");
+
+    const base = await ensureStory(game);
+    const incoming =
+      result.kind === "story"
+        ? normalizeStory({ ...result.story, projectId: game.id, source: "file" }, { projectId: game.id })
+        : normalizeStory(
+            ingest.buildStory({
+              title: base.title,
+              aspect: base.aspect,
+              intro: base.intro,
+              scenes: result.scenes,
+              branch: ["linear", "auto", "checkpoint"].includes(body.branch) ? body.branch : "auto",
+              interval: Number(body.interval) || 4
+            }),
+            { projectId: game.id }
+          );
+
+    let merged;
+    if (body.mode === "append" && base.nodes?.length) {
+      merged = appendStory({ ...base, nodes: base.nodes.map((node) => ({ ...node })) }, incoming);
+    } else {
+      merged = { ...incoming, startNodeId: incoming.startNodeId };
+    }
+    if (!merged.title) merged.title = base.title;
+    merged.projectId = game.id;
+    autoLayout(merged);
+    const saved = await saveStory(game, merged);
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      game: await loadGame(game.id),
+      story: saved,
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game),
+      imported: result.kind === "story" ? saved.nodes.length : result.scenes.length,
+      analysis: analysisSummary(name, result, req.file.size)
+    });
+  }));
+
+  app.get("/api/interactive/games", wrap(async (_req, res) => {
+    res.json({ ok: true, games: await listGames() });
+  }));
+
+  app.post("/api/interactive/games", wrap(async (req, res) => {
+    const body = req.body || {};
+    const game = await createGame({ title: body.title, intro: body.intro, aspect: body.aspect });
+    res.json({ ok: true, game });
+  }));
+
+  app.get("/api/interactive/games/:gid", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const { issues, errors, warns } = validateStory(story);
+    res.json({
+      ok: true,
+      game,
+      story,
+      stats: storyStats(story),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  app.put("/api/interactive/games/:gid", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const body = req.body || {};
+    if (body.title || body.intro !== undefined || body.aspect) {
+      await saveGameMeta({ ...game, title: body.title ?? game.title, intro: body.intro ?? game.intro, aspect: body.aspect ?? game.aspect });
+    }
+    if (!body.story) {
+      const fresh = await loadGame(req.params.gid);
+      return res.json({ ok: true, game: fresh, story: await ensureStory(fresh) });
+    }
+    const saved = await saveStory(game, body.story);
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      game: await loadGame(req.params.gid),
+      story: saved,
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  app.delete("/api/interactive/games/:gid", wrap(async (req, res) => {
+    await loadGame(req.params.gid);
+    await deleteGame(req.params.gid);
+    res.json({ ok: true });
+  }));
+
+  app.post("/api/interactive/games/:gid/duplicate", wrap(async (req, res) => {
+    const game = await duplicateGame(req.params.gid);
+    res.json({ ok: true, game });
+  }));
+
+  // 从短剧分镜导入（素材复制进作品）
+  app.post("/api/interactive/games/:gid/import", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const body = req.body || {};
+    if (!body.projectId) throw store.httpError(400, "请先选一个短剧项目");
+    const project = await store.loadProject(String(body.projectId));
+    const { story, imported } = await importShots(game, project, body);
+    const { issues, errors, warns } = validateStory(story);
+    res.json({
+      ok: true,
+      game: await loadGame(game.id),
+      story,
+      imported,
+      stats: storyStats(story),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  app.post("/api/interactive/games/:gid/sync-media", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const source = ["final", "preview", "upscale", "auto"].includes(req.body?.source) ? req.body.source : "auto";
+    const { story, changed } = await syncMedia(game, source);
+    res.json({ ok: true, story, changed, stats: storyStats(story), files: await listMedia(game) });
+  }));
+
+  app.post("/api/interactive/games/:gid/layout", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    autoLayout(story);
+    const saved = await saveStory(game, story);
+    res.json({ ok: true, story: saved, stats: storyStats(saved) });
+  }));
+
+  app.get("/api/interactive/games/:gid/files", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    res.json({ ok: true, files: await listMedia(game) });
+  }));
+
+  app.get("/api/interactive/games/:gid/play", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(await playerHtml(game));
+  }));
+
+  app.get("/api/interactive/games/:gid/export", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    await exportZip(game, story, res);
+  }));
+
+  // 导入素材时用的项目清单（只要 id / 标题 / 镜头数）
+  app.get("/api/interactive/sources", wrap(async (_req, res) => {
+    const list = await store.listProjects();
+    res.json({ ok: true, projects: list.map((p) => ({ id: p.id, title: p.title, aspect: p.aspect, chapters: p.chapters, shots: p.shots })) });
+  }));
+}

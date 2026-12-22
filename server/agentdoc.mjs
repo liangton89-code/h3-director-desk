@@ -132,7 +132,8 @@ ${list}
 - 往资产库放图：先 asset_list 看有什么，再 asset_add 一次给一批本地绝对路径（或 http 链接）；不要一张调一次，也不要传 base64。同内容的图按 sha1 跳过，断了直接重试。
 - 改时间线一律走 timeline_edit 的 operations 批；revision 冲突时它内部会重取一次，你不用管。
 - 一次只做用户要的那件事；做完用一两句中文说结果，不要把工具参数念一遍。
-- 产物地址（图片 /api/gen/file/xxx.png、成片 /api/media/xxx.mp4）要原样给出来，用户可以点开看。
+- 产物地址（图片 /api/gen/file/xxx.png、片子 /api/gen/file/xxx.mp4）要原样给出来，用户可以点开看。
+- 图像视图里出图（POST /api/gen/image）和图生视频（POST /api/gen/video，第一张 ref 当首帧、3–15 秒）不必先建项目；要进项目分镜再走分镜台那套。
 - 出图、导出都是重活（几十秒到几分钟），失败就先看顶栏 tela 状态，再看服务日志。
 
 ## 四、工作台自己的网页
@@ -154,10 +155,32 @@ export function connect(lang = "zh") {
 const LINK_FILE = path.join(DATA_DIR, "agent-link.json");
 const OFFLINE_MS = 90 * 1000;
 
+const normName = (value) => String(value || "").trim().toLowerCase();
+
 // 心跳可能由别的进程（例如同时跑着的开发服务）写入，每次现读，不能进程内缓存
 async function loadLink() {
   const raw = await readJson(LINK_FILE, null);
-  return { lastSeen: 0, clients: {}, ...(raw || {}) };
+  const link = { lastSeen: 0, clients: {}, ...(raw || {}) };
+  // 主人删掉的副驾记在这里：keys 是具体客户端，names 是名字（同名的一批 pid 一起删）
+  const hidden = link.hidden && typeof link.hidden === "object" ? link.hidden : {};
+  link.hidden = {
+    keys: Array.isArray(hidden.keys) ? hidden.keys.map((k) => String(k)).filter(Boolean) : [],
+    names: Array.isArray(hidden.names) ? hidden.names.map(normName).filter(Boolean) : []
+  };
+  return link;
+}
+
+async function saveLink(link) {
+  await fsp.mkdir(DATA_DIR, { recursive: true });
+  await writeJson(LINK_FILE, link);
+}
+
+/** 这条客户端是不是被主人删掉了（按 key 或名字匹配） */
+function isHidden(hidden, row) {
+  const keys = hidden?.keys || [];
+  const names = hidden?.names || [];
+  if (keys.includes(String(row?.key || ""))) return true;
+  return [row?.name, row?.label].map(normName).filter(Boolean).some((name) => names.includes(name));
 }
 
 export async function beat(info = {}) {
@@ -172,14 +195,18 @@ export async function beat(info = {}) {
     lastSeen: now
   };
   link.lastSeen = now;
+  // 主人点名删掉的客户端不再上报，心跳直接忽略，列表里不会自己回来
+  if (isHidden(link.hidden, { key, name: String(info.name || "") })) {
+    await saveLink(link);
+    return status();
+  }
   // 只记最近 10 个客户端，避免反复启停攒成垃圾场
   link.clients = Object.fromEntries(
     Object.entries(link.clients)
       .sort((a, b) => b[1].lastSeen - a[1].lastSeen)
       .slice(0, 10)
   );
-  await fsp.mkdir(DATA_DIR, { recursive: true });
-  await writeJson(LINK_FILE, link);
+  await saveLink(link);
   return status();
 }
 
@@ -195,15 +222,47 @@ export async function status() {
       online: now - row.lastSeen < OFFLINE_MS,
       ageSec: Math.max(0, Math.round((now - row.lastSeen) / 1000))
     }))
+    .filter((row) => !isHidden(link.hidden, row))
     .sort((a, b) => b.lastSeen - a.lastSeen);
   const online = clients.filter((row) => row.online).length;
   return {
     state: !clients.length ? "unconfigured" : online ? "online" : "offline",
     online,
     clients,
+    hidden: link.hidden,
     lastSeen: link.lastSeen || 0,
     offlineMs: OFFLINE_MS
   };
+}
+
+/** 删掉不要的副驾：key 与名字一起记，同名客户端下次报到也不会自己回来 */
+export async function hideClient({ key = "", name = "" } = {}) {
+  const link = await loadLink();
+  const wantedKey = String(key || "").trim().slice(0, 80);
+  const wantedName = normName(name).slice(0, 80);
+  if (!wantedKey && !wantedName) throw new Error("不知道要删哪一个副驾");
+  if (wantedKey && !link.hidden.keys.includes(wantedKey)) link.hidden.keys.push(wantedKey);
+  if (wantedName && !link.hidden.names.includes(wantedName)) link.hidden.names.push(wantedName);
+  // 只留最近 30 条，别让这张黑名单越攒越长
+  link.hidden.keys = link.hidden.keys.slice(-30);
+  link.hidden.names = link.hidden.names.slice(-30);
+  // 已经报到过的记录立刻清掉，列表不用等下一次心跳
+  for (const [ck, row] of Object.entries(link.clients || {})) {
+    if ((wantedKey && ck === wantedKey) || (wantedName && normName(row?.name) === wantedName)) delete link.clients[ck];
+  }
+  await saveLink(link);
+  return status();
+}
+
+/** 把删掉的副驾放回列表（它下次报到就能看到） */
+export async function unhideClient({ key = "", name = "" } = {}) {
+  const link = await loadLink();
+  const wantedKey = String(key || "").trim().slice(0, 80);
+  const wantedName = normName(name).slice(0, 80);
+  link.hidden.keys = link.hidden.keys.filter((k) => k !== wantedKey);
+  link.hidden.names = link.hidden.names.filter((n) => n !== wantedName);
+  await saveLink(link);
+  return status();
 }
 
 export { meta };

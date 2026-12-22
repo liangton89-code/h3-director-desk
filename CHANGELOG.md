@@ -1,5 +1,96 @@
 # 更新记录
 
+## 未发布 — 2026-12-21
+
+**互动影游改成独立入口：跟短剧项目解耦**
+
+- 互动影游不再挂在「项目 / 章 / 镜头」下面：新增独立作品库，一件作品 = 自己的剧情 + 自己的素材库，数据在 `data/interactive/<gid>/`（`game.json` / `story.json` / `media/`），跟短剧项目并存但互不依赖。
+- `server/games.mjs`（新）：作品 CRUD、连素材整份复制、从短剧导入分镜、同步片源、排版、作品素材静态服务、试玩页、离线包导出，13 条接口挂在 `/api/interactive` 下；媒体走 `/interactive-media/<gid>/<rel>`。
+- 短剧降级为素材来源：「导入分镜」选项目 + 口径（重建整部 / 接在后面）+ 片源版本（自动 / 预览 / 成片 / 超分），片源**复制**进作品自己的 `media/shots/`，文件名带 `章-镜-镜头名`，同名不同内容自动加序号不覆盖；节点保留 `shotId/chapterId/sourceProjectId` 以便「同步片源」重新取最新出片。
+- `src/views/InteractiveHubView.tsx`（新）：作品库列表（封面 / 简介 / 节点·选项·结局数 / 总时长 / 修改时间）、新建、编辑、试玩、复制、删除。
+- 编辑器改绑作品：`InteractiveView` 从 `project` 换成 `game`，「生成骨架」换成「导入分镜」弹窗，片源下拉从「项目里的镜头」换成「作品里的素材」（带体积），左上「‹ 作品」回列表。
+- 导航 rail 的「互动影游」不再要求先选项目（加进 standalone），没项目也能直接进作品库。
+- 早期挂在项目下的 `/api/projects/:id/interactive` 保留但不再出现在 UI 上，只为兼容 `data/projects/<pid>/interactive/` 里的旧数据。
+
+**互动影游：把 OpenTV 的互动影游搬进 H3**
+
+- 新增导航 tab「互动影游（分支剧情 / 多结局 / 离线网页包）」：一把项目里的镜头变成可点着玩的互动影游，不用另外渲染。
+- `server/interactive.mjs`（新）：story 读写与容错清洗、校验、统计、按分镜建骨架（时长走 ffprobe）、层级自动排版、试玩页、离线包导出，7 条接口挂在 `/api/projects/:id/interactive` 下；数据单独存 `data/projects/<pid>/interactive/story.json`，不跟着 project.json 每次重写。
+- `public/interactive/player.js` + `player.css`（新）：在线试玩与导出包**共用同一份播放器**——标题页、字幕、选项（条件锁 / 隐藏路线 / 只能选一次）、QTE 倒计时、移动探索（WASD / 点击行走 / 热点靠近提示 / 空格确认）、道具拖拽（指针拖拽 + 点选两步）、五类结局卡、剧情树覆盖层、localStorage 存档与结局解锁、回上次选择。
+- `src/views/InteractiveView.tsx`（新）：SVG 贝塞尔连线画布（按出口类型分色、节点拖拽、平移缩放、`适应` 一屏看全）、生成骨架 / 同步片源 / 自动排版 / 校验 / 导出 / 试玩浮层，右侧检查器四个 tab（节点、变量·道具、结局、校验）。
+- 导出包结构：`index.html`（内嵌 story）、`player.js`、`player.css`、`story.json`、`assets/001-xxx.mp4`、`README.txt`；在线是 `/media/<pid>/<rel>`，导出时改写成 `./assets/...`，播放器不用改。
+- 修：手写/导入的 story 没有坐标时所有节点叠在一点——服务端读到「全部同坐标」会自动按层级排一次。
+- 修：编辑器时长输入改成 0.05 步长并保留两位小数，3.75 秒不会再显示成 3.8。
+- 修：结局卡上残留的「跳过 ›」按钮、选项挡住台词条、道具托盘压住字幕、剧情树半透明漏底与节点挤在一起——一并处理。
+- 修：探索行走除了 `requestAnimationFrame` 再加定时器兜底，动画/渲染被浏览器节流时也能走；入场动画改成只做位移不做透明度，避免被节流时内容停在透明态。
+
+## 未发布 — 2026-12-22
+
+**互动影游：上传项目文件，自动分析成剧情骨架**
+
+- `server/ingest.mjs`（新）：不引第三方库，自己解 zip 读 XML——`docx` 抽 `word/document.xml` 文本、`xlsx` 读 `xl/sharedStrings.xml` + `xl/worksheets/sheetN.xml` 按 A1 坐标对齐；另有 `csv`（引号感知、自动判 `\t` `,` `;` `|`）、`srt` / `vtt`、`txt` / `md`，以及 `json`（含 `nodes+startNodeId` 当 story、含 `chapters` 当 project）。编码 UTF-8 优先，出现替换字符再按 gb18030 兜底。
+- 结构分析：场次标记（`第N集` / `场N` / `场景` / `SCENE` / `INT.` / `EXT.` / `#` / `N.`）、元信息行（时间地点景别，外加日期 / 金额 / 联系人 / 工期 / 甲方乙方 / 报价等业务字段）、`角色：台词` 说话人、旁白 / 画外音 / OS / VO、以及 `A.` `①` `选项1` `分支A` 这类并列选项行；分镜表按表头映射（镜号 / 场次 / 时长 / 画面 / 台词 / 角色 / 景别 / 标题），认不出表头就按「镜号 / 画面 / 台词」硬解并给警告。
+- 三档分支策略：`auto`（按文件里的选项行造真分支，每个选项挂一个「〈待补分支〉」节点再接回主线）、`linear`、`checkpoint`（每 N 场埋一个「继续 / 另一条路」的选择点）。
+- `server/games.mjs` 新增三条接口：`POST /api/interactive/analyze`（只分析不落盘）、`POST /api/interactive/games/from-file`（上传即建作品）、`POST /api/interactive/games/:gid/import-file`（追加进现有作品，`replace` / `append`）；multer 内存上传，文件名 latin1→UTF-8 还原中文。
+- 追加会把新节点插在「原来指向结局的那个节点」与结局之间，编号按已有最大号顺延、结局跟着重编；找不到明确尾巴就接在无出口节点后面。中途失败先在内存拼好再建作品，保存剧情失败则回滚删掉刚建的空壳。
+- 前端：新增 `src/views/InteractiveFileDialog.tsx`（拖拽 / 选文件 → 自动分析 → 识别类型 + 场·台词·选项数 + 角色 + 警告 + 前 6 场预览 → 作品名 / 画幅 / 导进口径 / 分支策略 → 提交），作品库顶部加「从文件建作品」，编辑器「导入分镜」弹窗底部加「没有分镜？上传剧本 / 分镜表」入口。
+- 节点新增 `note`（画面描述）：从文件带进来的原文（时间 / 地点 / 动作）存这里，检查器里可看可改；`normalizeStory` 之前会剥掉未登记字段，一并保留。
+- 修：分镜表「台词」列自带 `角色：台词` 前缀、又填了「角色」列时，生成出「老周：老周：……」，现在解析时拆掉前缀当说话人，拼台词也不再重复加。
+- 修：报价单类文档里「报价日期：…」这类行被当成台词——扩了元信息关键词表。
+- 实测：剧本文本 2 场 4 句 2 选项 → `auto` 5 节点 / 2 选项 / 0 error；`checkpoint(2)` 4 节点；24KB Word 报价单抽出 1658 字 15 场；真实 Excel 分镜归并表 592 行建出 592 场、试玩页 200、导出 zip 正常；空文件返回「这个文件里没读到剧情内容」且不留作品；追加后链路 `04 → 05(新) → 06 → 07(结局)` 正确。
+
+**语音合成接入 VoiceStudio 服务**
+
+- 新增第三个试音引擎 `voicestudio`：工作台的「声音素材库」直接调机上的 VoiceStudio 后端（`http://127.0.0.1:3900`，OpenAI 兼容 `POST /v1/audio/speech`），音色用 VoiceStudio 里建的音色档案，语速跟资产档位映射。新增 `server/voicestudio.mjs` 与 `GET /api/voicestudio/status`、`GET /api/voicestudio/voices`。
+- 引擎选择顺序改为 `voicestudio → cosy → spark`（不传 engine 时的自动挑法）；角色选过的音色存进 `asset.voice.vsVoice`，下次默认沿用。
+- 资产详情页引擎下拉变成三档，选 VoiceStudio 时多一个音色档案下拉；样音会标出引擎与音色档案名。
+- 实测：冷启一句 2.7 秒台词 41 秒（含 OmniVoice 进显存），热态 2.6 秒台词 2.3 秒出；VoiceStudio 没开时自动退回 CosyVoice / Spark。
+
+**设置里能罗列 AI 副驾、删掉不要的**
+
+- 设置 · AI 副驾页新增副驾列表：一条一行，标出在线 / 断开、pid、工具数、最后心跳，内置通道（直连模型 / 豆包）标「内置」不可删。
+- 「删除」把那条从列表里屏蔽：`agent-link.json` 里记 `hidden.keys` / `hidden.names`（同名的一批 pid 一起屏蔽），已报到的记录同时清掉；被删的客户端之后再来心跳也直接忽略，列表不会自己长回来。
+- 新增 `POST /api/agent/clients/hide`、`POST /api/agent/clients/unhide`；列表右上「取消屏蔽」可以放回来（下次接入才重新出现）。黑名单只留最近 30 条。
+- `agentdoc.status()` 自带隐藏过滤，副驾面板下拉与顶栏接入状态跟着同一份数据走；设置里删完立即回灌 `App` 的 link 状态。
+- 豆包 / 直连模型不管是从哪条路径报到的，都按内置处理，避免误删后对话通道还在、列表里却看不到。
+
+**图像视图支持图生视频**
+
+- 图像视图拆成「出图 / 改图」与「图生视频」两种模式，同一个页面里垫一张图当首帧就能直接出片，不用再进项目建镜头。
+- 新增 `POST /api/gen/video`（同步等渲染）：`refs` 第一张当首帧、后面最多 3 张当人物/场景参考，`seconds` 3–15 秒按内容给，`aspect` 缺省跟首帧走；产物 `vid_*.mp4` 落 `data/out`，与出图共用 `/api/gen/file/:file`。
+- `server/gen.mjs` 新增 `video()`：走 tela 的 `/v1/videos`，采样器默认 lcm 4 步（euler 回落到 25 步），片长经 `tela.framesFor()` 就近取档，返回真实片长与渲染耗时。
+- 前端：首帧图自动纠正画幅（竖图不会被压成横片）、上传图先缩到长边 1600 再发（请求体不爆）、出片过程带已等秒数；产出区任何一张图悬停即可「做成视频」，视频格子悬停自动试播、点击看片。
+- `GET /api/gen/library` 现在连 `mp4` 一起返回，并带 `kind`（`image` / `video`），产出区按「出片历史 / 出图历史」分栏。
+- 产出区加了「打开文件夹」：新增 `POST /api/gen/reveal`，不带 `file` 直接打开 `data/out`，带 `file` 就用 `explorer /select,` 在目录里把那个文件选亮（路径只允许落在 `data/out` 内）；每格右上角和看片弹窗里都能直接定位文件。
+
+## 未发布 — 2026-12-20
+
+**素材的声音生成接入 VoiceStudio**
+
+- 资产（素材）里的「声音素材库」现在可选用 VoiceStudio 的 CosyVoice3-0.5B 出试音：`POST /api/projects/:id/assets/:aid/sound` 新增 `engine`（`cosy` / `spark`），不传时按可用性自动选（VoiceStudio 装好就走它，否则退回 Spark-TTS）。
+- 四个档位（性别 / 年龄 / 音高 / 语速）加音色描述会拼成自然语言指令喂给 CosyVoice，语速档位映射成 `speed`（慢 0.9 / 自然 1.0 / 快 1.12）；资产上已设参考音时，自动拿那段 wav 走零样本克隆，克隆结果音色随参考音。
+- 试音产物直接落进该资产自己的目录（`data/projects/<pid>/assets/<aid>/snd_*.wav`），照样能「设为参考音」，出片时给 H3 用。
+- 资产详情页加了引擎选择与 VoiceStudio 状态提示，声音列表标出「VoiceStudio / 克隆」；`server/cosy.mjs` 的 `speak()` 支持指定 `outPath`，并新增 `candidates()` / `instructFromVoice()`。
+- **修「设了男声却出女声」**：CosyVoice3 无内置音色，不垫参考音时一律落到权重自带的女声提示音（实测 267 Hz），指令改不了性别。现在没设参考音时按 `性别-年龄-音高` 用 Spark-TTS 现造底声并缓存到 `data/voice-bases/`（实测男声底声 107 Hz、输出 102 Hz），Spark 缺失才按性别退回自带男/女提示音；样音上标「克隆 / 底声 / 示例音」，接口返回 `refSource` 与 `baseVoice`。
+
+**tela 0.5.24/0.5.25 的新加速开关接通**
+
+- `.tela/config.json` 新增 `stepCache` / `spectral` / `videoCodec` / `videoPreset` 四项，`server/tela.mjs` 起 daemon 时按值拼 `--step-cache` / `--spectral` / `--video-codec` / `--video-preset`；默认 `liteca` + `off` + `auto`，等于不开也能跑，开了才进命令行。
+- `liteca` 只在「≥10 步 + 确定性采样器（euler / dpmpp_2m / res_multistep / piflow）」生效，6 步 Pika、lcm、SDE 系列由 tela 自动跳过，所以快档不受影响；25 步 Base H3 才是它的收益区（作者实测 DiT 1.7–1.9 倍）。
+- 新增 `GET/POST /api/tela/runtime`：白名单校验后写回 `.tela/config.json`，并停掉旧 daemon，下次出片按新参数重起。
+- 设置 · 模型服务里加「加速」一行：采样缓存 / spectral / 编码器三个下拉 + 「应用（重启引擎）」，会二次确认正在渲染的任务会失败。
+- 模型清单补上 RefVSR 的一对权重（`latent_upscale_models/upsampler.safetensors`、`loras/adapter.safetensors`，「更新并补齐模型」能识别缺失并下载）。
+- 超分接上 RefVSR：`tela.upscale()` 收到 `upscaler: "refvsr"` 时走 `refvsrUpscale()` ——`--canvas 源片 + --latent-upscaler upsampler:x2 + --lora adapter:1.0:branch + --audio 源片`，基座固定 `Ref2VA int8`（RefVSR 只挂 Ref2VA）。分镜台超分按钮旁加了 RelayVSR 2× / RefVSR 2K 下拉。
+- 坑：适配器 LoRA 不能挂 `:ref`，本机 int8_convrot 基座上 416 个张量一个都匹配不上（`0 adapter tensors matched`），必须 `:branch`（208 组因子对）。已实测：480×272 · 22 帧 → 960×544，58.7 s，音轨保留。
+
+**tela 引擎升级到 0.5.26**
+
+- 包：`tela-windows-x86_64-cu134.zip`（463 MB，SHA-256 与官方 `2c7bd3c4…3fd8e` 一致），本机驱动 621.24 / RTX 5060 Ti (sm_120) 走 cu134 分支。
+- 旧的 `bin` / `lib` / `assets` / `presets` / `include` 整体备份成 `*.v0.5.25`，可随时回滚。
+- 新增 `idleUnloadSec` 配置（默认 0 = 不卸），起 daemon 时按 `atLeast("0.5.26")` 决定要不要传 `--idle-unload-seconds`——老引擎不认这个参数会直接起不来。当前配置为 180 秒。
+- `runtimeConfig()` / `status()` 增加 `version` / `idleUnloadSec`，设置面板底部显示当前引擎版本。
+- 冷启实测：`tela v0.5.26 ready in 26.5 s`，`int8.base.mma_fp8.mma_fp8`，5 帧 736×416 冒烟出片通过（`weight_spill reason=tight_host_ram`，主机内存偏紧时会走 NVMe 流式，加载 35.8 s）。
+
 ## v2.0.0 — 2026-12-16
 
 AI 副驾重做 + 剧本创作流程 + 技能包体系 + 翻译/分镜体验升级 + Windows 桌面安装包。

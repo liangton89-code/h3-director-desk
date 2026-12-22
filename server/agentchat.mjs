@@ -7,8 +7,10 @@ import { spawn } from "node:child_process";
 import * as store from "./store.mjs";
 import * as agentdoc from "./agentdoc.mjs";
 import * as refs from "./refs.mjs";
-import { beginPreviewTurn, endPreviewTurn } from "./tools.mjs";
+import { beginPreviewTurn, endPreviewTurn, runTool } from "./tools.mjs";
 import { chatDoubao } from "./doubao.mjs";
+import * as llm from "./llm.mjs";
+import * as copilotThread from "./copilotthread.mjs";
 import { translateText } from "./translate.mjs";
 import * as storyline from "./storyline.mjs";
 
@@ -91,8 +93,70 @@ function patchFile({ preview = false, scope = null } = {}) {
 
 function pickClient(link, agentKey) {
   const all = link?.clients || [];
-  if (agentKey) return all.find((row) => row.key === agentKey) || null;
+  const wanted = String(agentKey || "");
+  if (isDirectKey(wanted)) return DIRECT_CLIENT;
+  if (wanted === "doubao" || /^豆包$/.test(wanted)) return DOUBAO_CLIENT;
+  // 老设置里存的是 dsh：直接把这类请求收到豆包，不再启动 DSH
+  if (/^dsh/i.test(wanted)) return DOUBAO_CLIENT;
+  if (wanted) return all.find((row) => row.key === wanted) || null;
   return all.find((row) => row.online) || null;
+}
+
+// 豆包是「窗口驱动」通道，不靠 MCP 报到，所以给它一条虚拟 client 让面板能选中它
+const DOUBAO_CLIENT = {
+  key: "doubao",
+  name: "豆包",
+  label: "豆包（桌面端）",
+  virtual: true,
+  online: true,
+  tools: null
+};
+
+// 直连模型：工作台自己发 HTTP 请求，不碰任何窗口，和 OpenTV 一样是「本机服务直调」
+const DIRECT_CLIENT = {
+  key: "api",
+  name: "直连模型",
+  label: "直连模型（API）",
+  virtual: true,
+  online: true,
+  tools: null
+};
+
+const isDirectKey = (key) =>
+  /^(api|direct|llm|deepseek)$/i.test(String(key || "").trim()) || /直连|deepseek/i.test(String(key || ""));
+const isDirectName = (name) => /直连|^直连模型|deepseek api/i.test(String(name || ""));
+
+const SETTINGS_FILE = () => path.join(store.DATA_DIR, "copilot-settings.json");
+const AGENT_KEYS = ["api", "doubao"]; // DSH 已从工作台移除
+
+/** 没显式选过副驾时：有 key 就用直连模型，否则退回豆包窗口 */
+function fallbackAgent() {
+  // 主人要用豆包：没显式选过也默认它（豆包带工具，能真改项目；直连模型只会聊天）
+  return "doubao";
+}
+
+export function readSettings() {
+  try {
+    const raw = fs.readFileSync(SETTINGS_FILE(), "utf8").replace(/^\uFEFF/, "");
+    const data = JSON.parse(raw);
+    const stored = String(data?.defaultAgent || "");
+    return { defaultAgent: AGENT_KEYS.includes(stored) ? stored : fallbackAgent() };
+  } catch {
+    return { defaultAgent: fallbackAgent() };
+  }
+}
+
+export function writeSettings(patch = {}) {
+  const next = { ...readSettings(), ...patch };
+  const wanted = String(next.defaultAgent || "");
+  next.defaultAgent = AGENT_KEYS.includes(wanted) ? wanted : fallbackAgent();
+  try {
+    fs.mkdirSync(store.DATA_DIR, { recursive: true });
+    fs.writeFileSync(SETTINGS_FILE(), JSON.stringify(next), "utf8");
+  } catch {
+    /* 写不进去就用内存里的默认值 */
+  }
+  return next;
 }
 
 function dshPrompt({ message, projectId, projectTitle, preview }) {
@@ -198,34 +262,53 @@ const PREVIEW_PROMPT = [
   "如果用户不是要改这一镜的分镜词，按正常方式完成即可。"
 ].join("\n");
 
-function buildShotProposal(text, target) {
-  const raw = String(text || "");
-  const blocks = [...raw.matchAll(/```([^\r\n`]*)\r?\n([\s\S]*?)```/g)].map((m) => ({
-    lang: m[1].trim(),
-    body: m[2].trim()
-  }));
-  const preferred =
-    blocks.find((b) => /^(prompt|分镜词|text|txt|json)$/i.test(b.lang)) || (blocks.length === 1 ? blocks[0] : null);
-  if (!preferred) return null;
-  let after = preferred.body;
-  if (/^json$/i.test(preferred.lang) || after.startsWith("{")) {
+const FENCE_RE = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
+/** 这些代码块不是分镜词：确认动作、命令行、脚本，看到就跳过 */
+const NOT_PROMPT_LANG = /^(h3-confirm|h3_confirm|bash|sh|shell|powershell|ps1|cmd|js|jsx|ts|tsx|python|py|html|css|xml)$/i;
+
+/** 从一段回复里挑出分镜词正文：认 ```prompt 优先，其次唯一代码块，再次整段像分镜词的正文 */
+function pickShotPromptBody(raw) {
+  const text = String(raw || "");
+  const blocks = [...text.matchAll(FENCE_RE)]
+    .map((m) => ({ lang: m[1].trim(), body: m[2].trim(), whole: m[0] }))
+    .filter((b) => b.body && !NOT_PROMPT_LANG.test(b.lang));
+  const named =
+    blocks.find((b) => /^prompt$/i.test(b.lang)) ||
+    blocks.find((b) => /^(分镜词|text|txt|markdown|md)$/i.test(b.lang)) ||
+    blocks.find((b) => /^json$/i.test(b.lang));
+  const chosen = named || (blocks.length ? blocks.sort((a, b) => b.body.length - a.body.length)[0] : null);
+  let body = chosen ? chosen.body : "";
+  if (chosen && (/^json$/i.test(chosen.lang) || /^\{/.test(body))) {
     try {
-      const parsed = JSON.parse(after);
+      const parsed = JSON.parse(body);
       const value = parsed?.prompt ?? parsed?.["分镜词"];
-      if (typeof value === "string") after = value;
+      if (typeof value === "string") body = value;
     } catch {
       /* 不是 JSON，按原文处理 */
     }
   }
-  after = after.replace(/\r\n/g, "\n").trim();
-  if (!after || after === String(target.before || "").trim()) return null;
+  // 没有代码块（或代码块都不像词）时：整段回复本身就是分镜词的情况也要认
+  if (!body) {
+    const bare = text.replace(FENCE_RE, "").trim();
+    if (bare.length > 200 && /(<Subject\s*\d|参考图清单|\[Shot\s*\d)/i.test(bare)) body = bare;
+  }
+  return { body: body.replace(/\r\n/g, "\n").trim(), block: chosen };
+}
+
+function buildShotProposal(text, target) {
+  const raw = String(text || "");
+  const { body, block } = pickShotPromptBody(raw);
+  if (!body) return null;
+  if (body === String(target.before || "").trim()) return null;
   return {
     id: `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     kind: "shot",
     projectId: target.projectId,
     targetId: target.shotId,
     label: target.label,
-    changes: [{ field: "prompt", fieldLabel: "分镜词", before: target.before, after }]
+    changes: [{ field: "prompt", fieldLabel: "分镜词", before: target.before, after: body }],
+    // 面板据此把回复里那段代码块从正文里剥掉，别让同一段词既在正文又在预览里出现
+    sourceBlock: block?.whole || ""
   };
 }
 
@@ -238,19 +321,21 @@ export async function translate({ text, agentKey, sessionId, projectId, projectT
   if (wantedKey && !client) {
     throw Object.assign(new Error("所选的 agent 已不在接入列表里，请重新选择"), { status: 400 });
   }
-  const useDsh = !name || /dsh/i.test(name);
-  const useDoubao = !useDsh && /豆包|doubao/i.test(name);
-  if (!useDsh && !useDoubao) {
-    throw Object.assign(
-      new Error(`所选 agent（${client?.label || name}）暂不支持在面板内翻译，请改选 DeepSeek Harness 或豆包`),
-      { status: 400 }
-    );
-  }
 
   let child = null;
   let cancelled = false;
-  const runAgent = (prompt) =>
-    new Promise((resolve, reject) => {
+  // 翻译是纯文字活儿：优先走本机直连模型（点一下就出，不抢豆包窗口、不切画面）；
+  // 直连没配 key 或报错时才回退豆包窗口。
+  const runAgent = async (prompt) => {
+    if (llm.status().ready) {
+      try {
+        return await llm.chat({ user: prompt, temperature: 0.2 });
+      } catch (error) {
+        // 直连失败（限流 / 超时）再走豆包窗口，别让整批翻译直接挂掉
+        console.log(`  [translate] 直连失败，改走豆包：${String(error?.message || error)}`);
+      }
+    }
+    return new Promise((resolve, reject) => {
       let finalText = "";
       let streamedText = "";
       let errorMessage = "";
@@ -259,27 +344,14 @@ export async function translate({ text, agentKey, sessionId, projectId, projectT
         else if (event?.type === "text" && event.text) streamedText += String(event.text);
         else if (event?.type === "error") errorMessage = String(event.message || "未知错误");
       };
-      const done = () => {
-        if (errorMessage) reject(new Error(errorMessage));
-        else resolve(finalText || streamedText);
-      };
-      if (useDsh) {
-        dshChat(
-          // 翻译是无状态任务：每次开新会话，避免几十个镜头共用一个副驾会话把上下文撑爆后批量失败
-          { message: prompt, projectId, projectTitle, sessionId: "", preview: false, rawPrompt: prompt },
-          onLine,
-          (proc) => {
-            child = proc;
-          }
-        )
-          .then(done)
-          .catch(reject);
-      } else {
-        chatDoubao({ message: prompt, projectId, projectTitle }, onLine, () => cancelled)
-          .then(done)
-          .catch(reject);
-      }
+      chatDoubao({ message: prompt, projectId, projectTitle }, onLine, () => cancelled)
+        .then(() => {
+          if (errorMessage) reject(new Error(errorMessage));
+          else resolve(finalText || streamedText);
+        })
+        .catch(reject);
     });
+  };
 
   beginPreviewTurn();
   try {
@@ -346,6 +418,21 @@ export async function analyzeScriptTopic({ project, projectTitle, agentKey, sess
   const fallback = (note) => ({ topic: storyline.basicTopic(project), fallback: true, note });
   const link = await agentdoc.status();
   const wantedKey = String(agentKey || "");
+
+  // 直连模型：跳过窗口与会话，一次 HTTP 直接产出选题草稿
+  if (wantedKey === "api" || wantedKey === "llm") {
+    if (!llm.status().ready) return fallback("直连模型未配置");
+    const ctx = await storyline.topicFromScriptContext({ project });
+    const raw = await llm.chat({
+      user: `${ctx.system}\n\n${ctx.input}\n\n【回复要求】只输出一个 JSON 对象，不要解释，不要 markdown 代码块。`,
+      temperature: 0.4,
+      timeoutMs: 5 * 60 * 1000
+    });
+    const data = extractJsonObject(raw);
+    if (!data || typeof data !== "object") throw new Error("直连模型没有返回可用的选题 JSON");
+    return { topic: { ...storyline.basicTopic(project), ...data }, fallback: false };
+  }
+
   const client = pickClient(link, wantedKey);
   if (wantedKey && !client) {
     throw Object.assign(new Error("所选的 agent 已不在接入列表里，请重新选择"), { status: 400 });
@@ -430,20 +517,27 @@ export async function pickOnlineAgent(agentKey) {
     throw Object.assign(new Error("AI 副驾未接入或不在线（请先接入 DeepSeek Harness 或豆包）"), { status: 400 });
   }
   const name = client.name || "";
-  const useDsh = /dsh/i.test(name);
-  const useDoubao = !useDsh && /豆包|doubao/i.test(name);
-  if (!useDsh && !useDoubao) {
+  const useApi = isDirectName(name) || client.key === DIRECT_CLIENT.key;
+  const useDsh = !useApi && /dsh/i.test(name);
+  const useDoubao = !useApi && !useDsh && /豆包|doubao/i.test(name);
+  if (!useApi && !useDsh && !useDoubao) {
     throw Object.assign(
-      new Error(`所选 agent（${client.label || name}）暂不支持在工作台内自动生成，请改选 DeepSeek Harness 或豆包`),
+      new Error(`所选 agent（${client.label || name}）暂不支持在工作台内自动生成，请改选直连模型、DeepSeek Harness 或豆包`),
       { status: 400 }
     );
   }
-  return { client, name, useDsh, useDoubao };
+  return { client, name, useApi, useDsh, useDoubao };
 }
 
 /** 让当前副驾直接回答一段提示词，返回最终文本（不做任何写入）。 */
 export async function runAgentText({ prompt, projectId, projectTitle, agentKey, sessionId }) {
-  const { useDsh } = await pickOnlineAgent(agentKey);
+  const { useApi, useDsh } = await pickOnlineAgent(agentKey);
+  // 直连模型：一次 HTTP 就完事，没有窗口、没有粘贴、没有会话轨迹要读
+  if (useApi) {
+    const text = await llm.chat({ user: prompt, temperature: 0.5, timeoutMs: 8 * 60 * 1000 });
+    if (!String(text || "").trim()) throw new Error("直连模型没有返回内容");
+    return String(text);
+  }
   let child = null;
   let cancelled = false;
   let timer = null;
@@ -507,6 +601,38 @@ export async function runAgentText({ prompt, projectId, projectTitle, agentKey, 
 }
 
 const VIEW_LABEL = { shots: "分镜编辑台", director: "3D 导演台", assets: "资产库", story: "创作流程" };
+
+/** 面板点「执行」时，直接在本机把副驾登记的动作跑掉；点「取消」就丢弃 */
+export async function runConsent({ projectId, actionId, decision }) {
+  const key = String(projectId || "") || "_";
+  const action = copilotThread.getPending(key, String(actionId || ""));
+  if (!action) throw Object.assign(new Error("这个动作已经失效了，让副驾重新登记一次"), { status: 404 });
+  if (String(decision || "") !== "approve") {
+    copilotThread.clearPending(key, action.id);
+    copilotThread.appendTurn(key, "tool", `主人取消了动作：${action.summary}`);
+    return { ok: true, cancelled: true, summary: action.summary };
+  }
+  copilotThread.clearPending(key, action.id);
+  let result = "";
+  try {
+    const out = await runTool(action.tool, action.args || {});
+    result = typeof out === "string" ? out : JSON.stringify(out, null, 2);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    copilotThread.appendTurn(key, "tool", `执行 ${action.tool} 失败：${message}`);
+    throw Object.assign(new Error(message), { status: 500 });
+  }
+  copilotThread.appendTurn(key, "tool", `主人同意并已执行 ${action.tool}（${action.summary}）。结果：${result.slice(0, 800)}`);
+  return { ok: true, tool: action.tool, summary: action.summary, result };
+}
+
+export function threadView(projectId) {
+  const row = copilotThread.readThread(String(projectId || ""));
+  return {
+    turns: row.turns.filter((turn) => turn.role !== "note").map((turn) => ({ role: turn.role, text: turn.text, at: turn.at })),
+    pending: row.pending || null
+  };
+}
 
 const STORY_SCOPE_LABEL = {
   story_topic: "选题",
@@ -616,7 +742,10 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
   const agentMessage = [text, context, previewShot ? PREVIEW_PROMPT : ""].filter(Boolean).join("\n\n");
   const link = await agentdoc.status();
   const wantedKey = String(agentKey || "");
-  const client = pickClient(link, wantedKey);
+  const settings = readSettings();
+  // 面板没指定 agent 时按设置走：默认项由设置决定（有 key 时默认直连模型，不再依赖豆包窗口）
+  const defaultKey = !wantedKey ? settings.defaultAgent : wantedKey;
+  const client = pickClient(link, defaultKey);
   const name = client?.name || "";
   res.writeHead(200, {
     "content-type": "application/x-ndjson; charset=utf-8",
@@ -649,12 +778,15 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
     if (wantedKey && !client) {
       send({ type: "error", message: "所选的 agent 已不在接入列表里，请重新选择" });
       return;
-    }
-    if (previewShot) {
+    }    if (previewShot) {
       beginPreviewTurn();
       previewStarted = true;
     }
-    if (!name || /dsh/i.test(name)) {
+    if (isDirectName(name) || client?.key === DIRECT_CLIENT.key) {
+      // 直连模型：面板里也是一次 HTTP 出结果，不碰豆包窗口
+      const answer = await llm.chat({ user: agentMessage, temperature: 0.6, timeoutMs: 8 * 60 * 1000 });
+      send({ type: "final", text: answer });
+    } else if (!name || /dsh/i.test(name)) {
       const result = await dshChat(
         { message: agentMessage, projectId, projectTitle, sessionId, preview: Boolean(previewShot), scope: scopeLocked },
         send,
@@ -666,7 +798,16 @@ export async function chat({ message, projectId, projectTitle, sessionId, agentK
     } else if (/豆包|doubao/i.test(name)) {
       writeDoubaoScope(scopeLocked);
       try {
-        await chatDoubao({ message: agentMessage, projectId, projectTitle }, send, () => closed || res.destroyed);
+        await chatDoubao(
+          {
+            message: agentMessage,
+            projectId,
+            projectTitle,
+            threadKey: project?.id || String(projectId || "") || "_"
+          },
+          send,
+          () => closed || res.destroyed
+        );
       } finally {
         clearDoubaoScope();
       }

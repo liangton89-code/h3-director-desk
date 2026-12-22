@@ -38,6 +38,18 @@ export const IconCube = ({ size }: P) => (
   </svg>
 );
 
+/** 互动影游：分叉的剧情线 */
+export const IconBranch = ({ size }: P) => (
+  <svg {...base(size)}>
+    <circle cx="6" cy="5.5" r="2" />
+    <circle cx="6" cy="18.5" r="2" />
+    <circle cx="18" cy="9" r="2" />
+    <path d="M6 7.5v9" />
+    <path d="M8 12.5h4.5A3.5 3.5 0 0 0 16 9" />
+    <path d="M18 11v2.5a3.5 3.5 0 0 1-3.5 3.5H8" />
+  </svg>
+);
+
 export const IconFactory = ({ size }: P) => (
   <svg {...base(size)}>
     <path d="M3 20.5V10l6 3.6V10l6 3.6V6.5h6v14z" />

@@ -27,6 +27,8 @@ export interface AssetVoice {
   referenceFile?: string;
   referenceStart?: number;
   referenceDuration?: number;
+  /** VoiceStudio 里给这个角色选的音色档案 id / 名字 */
+  vsVoice?: string;
 }
 
 export interface AssetSound {
@@ -37,8 +39,19 @@ export interface AssetSound {
   url?: string;
   bytes?: number;
   seconds?: number;
-  /** 生成这条变体的引擎：tela / upload（旧数据可能记成 comfy） */
-  source?: "comfy" | "upload" | "tela";
+  /** 生成这条声音的引擎：voicestudio / cosyvoice3 / spark-tts / upload（旧数据可能记成 comfy） */
+  source?: "comfy" | "upload" | "tela" | "cosyvoice3" | "spark-tts" | "voicestudio";
+  /** 试音引擎：voicestudio = 直接调 VoiceStudio 服务；cosy = 本机 CosyVoice3；spark = 本机 Spark-TTS */
+  engine?: "voicestudio" | "cosy" | "spark";
+  /** VoiceStudio 音色档案 */
+  vsVoice?: string;
+  /** 这条用了资产上的参考音做克隆 */
+  cloned?: boolean;
+  /** 音色来源：reference = 角色自己的参考音；base = 按档位造的底声；default-clip = 权重自带示例音 */
+  refSource?: "reference" | "base" | "default-clip";
+  /** 底声缓存键，例如 male-middle_age-low */
+  baseVoice?: string;
+  tts?: Record<string, unknown>;
   workflowKey?: string;
   seed?: number;
   createdAt: string;
@@ -58,6 +71,8 @@ export interface Asset {
   canvas?: AssetCanvas | null;
   /** 定妆出图提示词（智能分析 / 补全信息写的，出定妆图时用） */
   prompt?: string;
+  /** 出图主体性别（只管画面，不管配音）：male / female，空=按描述来 */
+  sex?: "male" | "female" | "";
   /** 锁住这条：不再被「补全信息 / 生成全部图」动，也不允许删 */
   locked?: boolean;
   createdAt: string;
@@ -86,6 +101,12 @@ export interface MediaRef {
   length?: number;
   width?: number;
   height?: number;
+  /** 纯生成耗时（毫秒）：不含 tela 冷启动、参考图落盘等启动开销 */
+  renderMs?: number;
+  /** 这次之前 daemon 的起机耗时（毫秒），单独记，不计入 renderMs */
+  startupMs?: number;
+  /** true=吃的是热 daemon，没有启动开销 */
+  hotServed?: boolean;
 }
 
 export interface From3D {
@@ -337,6 +358,8 @@ export interface StoryEpisode {
   props: StoryProp[];
   review?: StoryReview;
   updatedAt?: string;
+  /** 手动改过剧本的时间戳（有值就说明不是 AI 原稿） */
+  editedAt?: string;
 }
 
 export interface StoryData {
@@ -438,6 +461,10 @@ export interface Job {
   startedAt?: string;
   finishedAt?: string;
   elapsed: number;
+  /** 纯生成耗时（毫秒）：从 tela 真正开始算片起算，不含启动 */
+  renderMs?: number;
+  /** 开始算片的时刻（epoch 毫秒，0 = 还在启动） */
+  renderStartedAt?: number;
   url: string;
   file: string;
   error: string;
@@ -498,10 +525,28 @@ export interface GenImage {
   seconds: number;
 }
 
+/** 图生视频出来的一条（POST /api/gen/video） */
+export interface GenVideo {
+  file: string;
+  abs?: string;
+  url: string;
+  width: number;
+  height: number;
+  /** 片长（秒） */
+  duration?: number;
+  frames?: number;
+  /** 这次渲染花的时间（秒） */
+  seconds: number;
+  bytes?: number;
+  seed?: number;
+}
+
 /** 出图历史里的一条（GET /api/gen/library） */
 export interface GenLibraryItem {
   file: string;
   url: string;
+  /** 图片还是视频；老数据没有这个字段，当图片 */
+  kind?: "image" | "video";
   bytes?: number;
   mtime?: string;
 }
@@ -581,7 +626,29 @@ export interface TelaStatus {
   abi?: number | null;
   models?: string;
   checkpoint?: string;
+  /** 0.5.24+ 的 serve 级加速开关（当前生效值） */
+  stepCache?: string;
+  spectral?: string;
+  videoCodec?: string;
+  videoPreset?: string;
+  /** 0.5.26 起：空闲多少秒卸权重（0 = 不卸） */
+  idleUnloadSec?: string;
+  /** 本机 tela.exe 版本号 */
+  version?: string;
   error?: string;
+}
+
+/** tela 运行配置（写回 .tela/config.json，改完停 daemon，下次出片按新参数重起） */
+export interface TelaRuntimeConfig {
+  checkpoint: string;
+  lora: string;
+  vramBudget: string;
+  stepCache: string;
+  spectral: string;
+  videoCodec: string;
+  videoPreset: string;
+  idleUnloadSec: string;
+  version?: string;
 }/* ---------------- 接入任意 agent ---------------- */
 
 export interface AgentInfo {
@@ -604,16 +671,27 @@ export interface AgentLinkClient {
   pid: number;
   name: string;
   label: string;
-  tools: number;
+  /** 虚拟通道（直连模型 / 豆包）没有工具数，也没有 pid */
+  tools: number | null;
+  virtual?: boolean;
   lastSeen: number;
   ageSec: number;
   online: boolean;
+}
+
+/** 设置里删掉的副驾：keys 按客户端、names 按名字（同名的一批 pid 一起删） */
+export interface AgentLinkHidden {
+  keys: string[];
+  names: string[];
 }
 
 export interface AgentLinkStatus {
   state: AgentLinkState;
   online: number;
   clients: AgentLinkClient[];
+  hidden?: AgentLinkHidden;
+  /** 面板没显式选 agent 时用哪个（api / doubao） */
+  defaultAgent?: string;
   lastSeen: number;
   offlineMs: number;
 }
@@ -685,4 +763,211 @@ export interface PrecheckResult {
   errors: number;
   warns: number;
   checks: PrecheckCheck[];
+}
+
+/* ---------------- 互动影游（分支剧情工程） ---------------- */
+
+export type InteractiveNodeKind = "scene" | "qte" | "explore" | "drag" | "ending";
+export type EndingKind = "good" | "bad" | "true" | "hidden" | "neutral";
+
+export interface IStoryVariable {
+  id: string;
+  name: string;
+  type: "number" | "bool";
+  initial: number | boolean;
+  desc: string;
+}
+
+export interface IStoryItem {
+  id: string;
+  name: string;
+  icon: string;
+  desc: string;
+}
+
+/** 条件：变量比较（>= <= > < == !=）或道具持有（has / not） */
+export interface IStoryCondition {
+  varId: string;
+  itemId: string;
+  op: ">=" | "<=" | ">" | "<" | "==" | "!=" | "has" | "not";
+  value: number;
+}
+
+export interface IStoryEffect {
+  kind: "set" | "add" | "item" | "dropItem";
+  varId: string;
+  itemId: string;
+  value: number;
+}
+
+export interface IStoryChoice {
+  id: string;
+  label: string;
+  targetNodeId: string;
+  conditions: IStoryCondition[];
+  effects: IStoryEffect[];
+  hidden: boolean;
+  once: boolean;
+  note: string;
+}
+
+export interface IStoryHotspot {
+  id: string;
+  label: string;
+  hint: string;
+  x: number;
+  y: number;
+  targetNodeId: string;
+  conditions: IStoryCondition[];
+  effects: IStoryEffect[];
+}
+
+export interface IStoryDragTarget {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  acceptItemId: string;
+  targetNodeId: string;
+  failNodeId: string;
+  effects: IStoryEffect[];
+}
+
+export interface IStoryMedia {
+  kind: "video" | "image" | "none";
+  rel: string;
+  posterRel: string;
+  audioRel: string;
+  durationMs: number;
+  shotId: string;
+  chapterId: string;
+  source: string;
+  /** 播放时由服务端补齐 */
+  src?: string;
+  poster?: string;
+  audio?: string;
+}
+
+export interface IStoryNode {
+  id: string;
+  code: string;
+  title: string;
+  kind: InteractiveNodeKind;
+  dialogue: string;
+  speaker: string;
+  /** 拍摄/画面描述：从剧本或分镜表带进来的原文，只给编辑看 */
+  note?: string;
+  media: IStoryMedia;
+  shotId?: string;
+  next: string;
+  choices: IStoryChoice[];
+  events: IStoryEffect[];
+  qte?: { timeLimitMs: number; timeoutNodeId: string };
+  explore?: { walk: boolean; hotspots: IStoryHotspot[] };
+  drag?: { targets: IStoryDragTarget[]; items: string[] };
+  ending?: { kind: EndingKind; title: string; text: string };
+  position: { x: number; y: number };
+}
+
+export interface InteractiveStory {
+  version: number;
+  id: string;
+  projectId: string;
+  title: string;
+  intro: string;
+  aspect: Aspect;
+  cover: string;
+  coverUrl?: string;
+  source: string;
+  startNodeId: string;
+  variables: IStoryVariable[];
+  items: IStoryItem[];
+  nodes: IStoryNode[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InteractiveIssue {
+  level: "error" | "warn";
+  message: string;
+  nodeId: string;
+  fix: string;
+}
+
+export interface InteractiveStats {
+  nodes: number;
+  choices: number;
+  endings: number;
+  endingKinds: Record<string, number>;
+  maxDepth: number;
+  variables: number;
+  items: number;
+  seconds: number;
+}
+
+export interface InteractivePayload {
+  ok: boolean;
+  story: InteractiveStory;
+  stats: InteractiveStats;
+  issues: InteractiveIssue[];
+  errors: number;
+  warns: number;
+}
+
+/** 互动影游作品（独立于短剧项目） */
+export interface InteractiveGame {
+  id: string;
+  title: string;
+  intro: string;
+  aspect: Aspect;
+  cover: string;
+  coverUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+  stats?: InteractiveStats | null;
+}
+
+export interface InteractiveMediaFile {
+  rel: string;
+  size: number;
+  url: string;
+}
+
+export interface InteractiveGamePayload {
+  ok: boolean;
+  game: InteractiveGame;
+  story: InteractiveStory;
+  stats: InteractiveStats;
+  issues: InteractiveIssue[];
+  errors: number;
+  warns: number;
+  files: InteractiveMediaFile[];
+}
+
+export interface InteractiveSource {
+  id: string;
+  title: string;
+  aspect: Aspect;
+  chapters: number;
+  shots: number;
+}
+
+/** 上传文件的分析结果（只给界面看，不落盘） */
+export interface InteractiveAnalysis {
+  name: string;
+  kind: string;
+  kindLabel: string;
+  size: number;
+  title: string;
+  usable: boolean;
+  hint?: string;
+  nodes?: number;
+  stats: { scenes: number; dialogues: number; choices: number; speakers: string[]; warnings: string[] };
+  preview: {
+    code: string;
+    title: string;
+    choices: number;
+    lines: { kind: string; speaker: string; text: string }[];
+  }[];
+  warnings: string[];
 }

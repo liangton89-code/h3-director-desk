@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { StyleSelect } from "../StyleSelect";
 import { api } from "../api";
 import { toast, toastError } from "../toast";
-import type { Project, StoryAutoStatus, StoryData, StoryEpisode, StoryReview, StorySource, StoryTopic } from "../types";
+import type { Project, StoryAutoStatus, StoryData, StoryEpisode, StoryLine, StoryReview, StoryScene, StorySource, StoryTopic } from "../types";
 import { IconPlus } from "../icons";
 import "../skills-story.css";
 
@@ -162,6 +162,9 @@ export function StoryView({
   const [activeSection, setActiveSection] = useState<StorySection>("topic");
   const sectionTouched = useRef(false);
   const [review, setReview] = useState<StoryReview | null>(null);
+  const [editingScript, setEditingScript] = useState(false);
+  const [draft, setDraft] = useState<StoryScene[]>([]);
+  const [rechooseOpen, setRechooseOpen] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
   const [sourceName, setSourceName] = useState("");
   const [topicDraft, setTopicDraft] = useState<StoryTopic | null>(null);
@@ -239,6 +242,11 @@ export function StoryView({
   useEffect(() => {
     setReview(episode?.review || null);
   }, [episode?.review]);
+
+  // 切集就退出编辑态，免得把上一集的草稿存到别的集
+  useEffect(() => {
+    setEditingScript(false);
+  }, [no, project.id]);
 
   useEffect(() => {
     const kind = SECTION_SCOPE[activeSection];
@@ -382,7 +390,7 @@ export function StoryView({
       setReimport(false);
       try {
         const auto = await api.storyTopicAuto(project.id, {
-          agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+          agentKey: "api"
         });
         setTopicDraft(auto.topic);
         if (auto.fallback) {
@@ -442,10 +450,22 @@ export function StoryView({
     await doImport(combined, combinedName);
   };
 
+  /** 停止卡住的自动流程：服务端下一处就抛「已取消」，面板立刻不再显示“写剧本中” */
+  const stopAuto = async () => {
+    try {
+      const st = await api.storyAutoStop(project.id);
+      setAuto(st);
+      setBusy("");
+      toast("已停止自动生成");
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
   const startAuto = async () => {
     try {
       const st = await api.storyAuto(project.id, {
-        agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+        agentKey: "api"
       });
       setAuto(st);
       if (st.running) {
@@ -455,6 +475,36 @@ export function StoryView({
         toastError(`自动生成未启动：${st.error}`);
       }
     } catch (error) {
+      toastError(error);
+    }
+  };
+
+  // 分步生成：哪一步还空着就点那一步的按钮，服务端只跑到这一步就停
+  const startStage = async (stage: "outline" | "episode" | "review", fromEpisode = 0) => {
+    if (busy) return;
+    setBusy("auto");
+    try {
+      const st = await api.storyAuto(project.id, {
+        agentKey: "api",
+        only: stage,
+        fromEpisode
+      });
+      setAuto(st);
+      if (st.running) {
+        toast(
+          stage === "outline"
+            ? "已开始生成大纲"
+            : stage === "episode"
+              ? `已开始写第 ${fromEpisode} 集剧本`
+              : `已开始审核第 ${fromEpisode} 集`
+        );
+      } else {
+        setBusy("");
+        if (st.error) toastError(`没启动：${st.error}`);
+        else toast(st.message || "这一步已经完成，不用再生成");
+      }
+    } catch (error) {
+      setBusy("");
       toastError(error);
     }
   };
@@ -475,7 +525,7 @@ export function StoryView({
       toast("已写入正式选题，开始自动生成后续步骤");
       try {
         const st = await api.storyAuto(project.id, {
-          agentKey: localStorage.getItem("h3desk:copilot:agent") || ""
+          agentKey: "api"
         });
         setAuto(st);
         if (st.running) setBusy("auto");
@@ -506,7 +556,75 @@ export function StoryView({
   const apply = () =>
     run("apply", async () => {
       const res = await api.storyApply(project.id, { number: no });
-      toast(`${res.chapters.length} 场已落成章节，去分镜台拆分镜表`);
+      // 落章只带正文；分镜表与逐镜提示词在这里立刻接着补，别让分镜台空着等
+      try {
+        const st = await api.storyAuto(project.id, { only: "storyboard", fromEpisode: no, agentKey: "" });
+        setAuto(st);
+        toast(`${res.chapters.length} 场已落章，正在拆分镜并生成提示词…`);
+      } catch (error) {
+        toastError(error);
+      }
+      return res.project;
+    });
+
+  /* ---------------- 剧本手改 ---------------- */
+
+  const beginEditScript = () => {
+    if (!episode) return;
+    setDraft(episode.scenes.map((scene) => ({ ...scene, lines: scene.lines.map((line) => ({ ...line })) })));
+    setEditingScript(true);
+  };
+
+  const patchScene = (index: number, patch: Partial<StoryScene>) =>
+    setDraft((list) => list.map((scene, i) => (i === index ? { ...scene, ...patch } : scene)));
+
+  const patchLine = (sceneIndex: number, lineIndex: number, patch: Partial<StoryLine>) =>
+    setDraft((list) =>
+      list.map((scene, i) =>
+        i === sceneIndex
+          ? { ...scene, lines: scene.lines.map((line, j) => (j === lineIndex ? { ...line, ...patch } : line)) }
+          : scene
+      )
+    );
+
+  const addLine = (sceneIndex: number) =>
+    setDraft((list) =>
+      list.map((scene, i) =>
+        i === sceneIndex
+          ? { ...scene, lines: [...scene.lines, { type: "action", speaker: "", text: "", emotion: "" }] }
+          : scene
+      )
+    );
+
+  const removeLine = (sceneIndex: number, lineIndex: number) =>
+    setDraft((list) =>
+      list.map((scene, i) =>
+        i === sceneIndex ? { ...scene, lines: scene.lines.filter((_, j) => j !== lineIndex) } : scene
+      )
+    );
+
+  const addScene = () =>
+    setDraft((list) => [
+      ...list,
+      {
+        number: list.length + 1,
+        heading: "",
+        durationSec: 10,
+        lines: [{ type: "action", speaker: "", text: "", emotion: "" }]
+      }
+    ]);
+
+  const removeScene = (index: number) =>
+    setDraft((list) => list.filter((_, i) => i !== index).map((scene, i) => ({ ...scene, number: i + 1 })));
+
+  const saveScript = () =>
+    run("apply", async () => {
+      const res = await api.storyEpisodeSave(project.id, {
+        number: no,
+        scenes: draft.map((scene, i) => ({ ...scene, number: i + 1 }))
+      });
+      setEditingScript(false);
+      toast(`第 ${no} 集剧本已保存，可以点「落成章节」`);
       return res.project;
     });
 
@@ -523,6 +641,24 @@ export function StoryView({
     setMode(next);
     if (next === "idea" && !topic && !topicDraft) openIdea();
   };
+
+  /** 重选创作方式：清四步结果，从剧本时保留已导入原文 */
+  const rechoose = (next: Mode) =>
+    run("apply", async () => {
+      const res = await api.storyReset(project.id, { keepSource: next === "script" });
+      setMode(next);
+      setRechooseOpen(false);
+      setEditingScript(false);
+      setReview(null);
+      setNo(1);
+      if (next === "idea") openIdea();
+      toast(
+        next === "script"
+          ? "已清空选题 / 大纲 / 剧本 / 审核，原文保留，可以重新分析"
+          : "已清空原文和四步结果，可以重新聊想法"
+      );
+      return res.project;
+    });
 
   const patchIdea = (patch: Partial<IdeaForm>) => setIdeaForm((f) => ({ ...f, ...patch }));
 
@@ -637,6 +773,14 @@ export function StoryView({
                 从剧本创作
               </button>
             </div>
+            <button className="btn sm" onClick={() => setRechooseOpen(true)} disabled={Boolean(busy)}>
+              重选创作方式
+            </button>
+            {autoRunning ? (
+              <button className="btn sm" onClick={() => void stopAuto()}>
+                停止生成
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -966,6 +1110,17 @@ export function StoryView({
                 {outline ? `${outline.episodes?.length || 0} 集 · ${outline.characters?.length || 0} 个角色` : "还没生成"}
               </span>
               <span style={{ flex: 1 }} />
+              {topic && !outline ? (
+                <button
+                  className="btn sm primary"
+                  onClick={() => void startStage("outline")}
+                  disabled={Boolean(busy)}
+                >
+                  {autoRunning && auto?.stage === "outline" ? "生成中…" : "开始生成大纲"}
+                </button>
+              ) : !topic ? (
+                <span className="st-sub">先完成①选题</span>
+              ) : null}
             </div>
             {outline ? (
               <>
@@ -1030,13 +1185,118 @@ export function StoryView({
                 ))}
               </select>
               <span className="st-chip">{episode ? `${episode.scenes.length} 场 · ${sceneSeconds}/${seconds} 秒` : "还没写"}</span>
+              {episode?.editedAt ? <span className="st-chip">已手改</span> : null}
               {isScript && sourceInfo ? <span className="st-chip">原文 {sourceInfo.sections[no - 1]?.chars || 0} 字</span> : null}
               <span style={{ flex: 1 }} />
-              <button className="btn sm" onClick={apply} disabled={!episode || Boolean(busy)}>
+              {outline && !episode ? (
+                <button
+                  className="btn sm primary"
+                  onClick={() => void startStage("episode", no)}
+                  disabled={Boolean(busy)}
+                >
+                  {autoRunning && auto?.stage === "script" && auto?.episode === no ? "写剧本中…" : "写本集剧本"}
+                </button>
+              ) : null}
+              {editingScript ? (
+                <>
+                  <button className="btn sm primary" onClick={saveScript} disabled={Boolean(busy)}>
+                    {busy === "apply" ? "在存…" : "保存剧本"}
+                  </button>
+                  <button className="btn sm" onClick={() => setEditingScript(false)} disabled={Boolean(busy)}>
+                    取消
+                  </button>
+                </>
+              ) : episode ? (
+                <button className="btn sm" onClick={beginEditScript} disabled={Boolean(busy)}>
+                  改剧本
+                </button>
+              ) : null}
+              <button className="btn sm" onClick={apply} disabled={!episode || Boolean(busy) || editingScript}>
                 {busy === "apply" ? "在落…" : "落成章节"}
               </button>
             </div>
-            {episode ? (
+            {editingScript ? (
+              <div className="st-scroll">
+                {draft.map((scene, si) => (
+                  <div key={si} className="st-scene">
+                    <div className="st-scene-head" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <span style={{ flex: "none" }}>{si + 1}.</span>
+                      <input
+                        className="st-textarea"
+                        style={{ flex: 1, height: 28, minHeight: 28, padding: "2px 6px" }}
+                        value={scene.heading}
+                        placeholder="场次标题：地点 · 时间 · 内外"
+                        onChange={(e) => patchScene(si, { heading: e.target.value })}
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={600}
+                        style={{ width: 64, height: 28 }}
+                        value={scene.durationSec}
+                        onChange={(e) => patchScene(si, { durationSec: Math.max(1, Number(e.target.value) || 1) })}
+                      />
+                      <span className="hint">秒</span>
+                      <button className="btn sm" onClick={() => removeScene(si)}>
+                        删场
+                      </button>
+                    </div>
+                    {scene.lines.map((line, li) => (
+                      <div key={li} style={{ display: "flex", gap: 6, marginTop: 4, alignItems: "flex-start" }}>
+                        <select
+                          className="st-select"
+                          style={{ width: 74, flex: "none" }}
+                          value={line.type}
+                          onChange={(e) =>
+                            patchLine(si, li, { type: e.target.value as StoryLine["type"] })
+                          }
+                        >
+                          <option value="action">动作</option>
+                          <option value="dialogue">对白</option>
+                          <option value="voiceover">旁白</option>
+                        </select>
+                        {line.type === "dialogue" ? (
+                          <>
+                            <input
+                              style={{ width: 70, height: 28, flex: "none" }}
+                              value={line.speaker}
+                              placeholder="角色"
+                              onChange={(e) => patchLine(si, li, { speaker: e.target.value })}
+                            />
+                            <input
+                              style={{ width: 70, height: 28, flex: "none" }}
+                              value={line.emotion}
+                              placeholder="情绪"
+                              onChange={(e) => patchLine(si, li, { emotion: e.target.value })}
+                            />
+                          </>
+                        ) : null}
+                        <textarea
+                          className="st-textarea"
+                          style={{ flex: 1, minHeight: 28 }}
+                          rows={2}
+                          value={line.text}
+                          placeholder={line.type === "dialogue" ? "台词原句" : "画面动作 / 描述"}
+                          onChange={(e) => patchLine(si, li, { text: e.target.value })}
+                        />
+                        <button className="btn sm" onClick={() => removeLine(si, li)}>
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    <button className="btn sm" style={{ marginTop: 4 }} onClick={() => addLine(si)}>
+                      + 一行
+                    </button>
+                  </div>
+                ))}
+                <button className="btn sm" style={{ marginTop: 6 }} onClick={addScene}>
+                  + 一场
+                </button>
+                <div className="st-sub" style={{ marginTop: 6 }}>
+                  改完点「保存剧本」，再点「落成章节」，这几场才会进分镜台。
+                </div>
+              </div>
+            ) : episode ? (
               <>
                 <div className="st-scroll">
                   {episode.scenes.map((scene) => (
@@ -1080,6 +1340,15 @@ export function StoryView({
               <span className="st-card-title">审核</span>
               <span className="st-chip">{review ? (review.needsRevision ? "要改" : "通过") : "还没查"}</span>
               <span style={{ flex: 1 }} />
+              {episode && !review ? (
+                <button
+                  className="btn sm primary"
+                  onClick={() => void startStage("review", no)}
+                  disabled={Boolean(busy)}
+                >
+                  {autoRunning && auto?.stage === "review" && auto?.episode === no ? "审核中…" : "审核本集"}
+                </button>
+              ) : null}
             </div>
             {isScript ? (
               <div className="st-sub" style={{ marginBottom: 8 }}>
@@ -1165,6 +1434,35 @@ export function StoryView({
           </div>
         </aside>
       </div>
+      {rechooseOpen ? (
+        <div className="overlay" onClick={() => setRechooseOpen(false)}>
+          <div className="modal st-idea-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="重选创作方式">
+            <div className="modal-head">
+              <h3>重选创作方式</h3>
+              <span style={{ flex: 1 }} />
+              <button className="st-filechip__x" title="关闭" onClick={() => setRechooseOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="st-sub" style={{ marginBottom: 10, lineHeight: 1.75 }}>
+                当前走的是{isScript ? "「从剧本创作」" : "「从想法创作」"}。重选会清空这次的选题、大纲、剧本和审核结果，分镜台里已经落成的章节不动。
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button className="btn sm primary" onClick={() => void rechoose("script")} disabled={Boolean(busy)}>
+                  从剧本创作{sourceInfo ? "（保留已导入原文）" : ""}
+                </button>
+                <button className="btn sm" onClick={() => void rechoose("idea")} disabled={Boolean(busy)}>
+                  从想法创作（原文一起清空）
+                </button>
+              </div>
+              <div className="st-sub" style={{ marginTop: 10, lineHeight: 1.7 }}>
+                要留哪一集的剧本，先复制出来；清空后不可恢复。只想换一下集数或时长，用①选题卡里的编辑，不用重选。
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {ideaOpen ? (
         <div className="overlay" onClick={() => setIdeaOpen(false)}>
           <div className="modal st-idea-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="从想法创作引导">

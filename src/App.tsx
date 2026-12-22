@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, agent as agentApi, tela as telaApi } from "./api";
 import { subscribeToast, toast, toastError } from "./toast";
-import type { AgentLinkStatus, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
+import type { AgentLinkStatus, InteractiveGame, Job, PrecheckResult, Project, ProjectSummary, TelaStatus } from "./types";
 import { ProjectsView } from "./views/ProjectsView";
 import { NewProjectModal } from "./views/NewProjectModal";
 import { StoryView } from "./views/StoryView";
@@ -9,18 +9,20 @@ import { SkillsView } from "./views/SkillsView";
 import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
+import { InteractiveView } from "./views/InteractiveView";
+import { InteractiveHubView } from "./views/InteractiveHubView";
 import { StudioView } from "./views/StudioView";
 import { PrecheckDialog } from "./views/PrecheckDialog";
 import { ImageView } from "./views/ImageView";
 import TimelineView from "./views/TimelineView";
 import { SettingsDialog, OnboardingGate } from "./views/SettingsDialog";
 import { CopilotDock } from "./views/CopilotDock";
-import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload, IconImage, IconSpark, IconSettings } from "./icons";
+import { IconFolder, IconLayers, IconFilm, IconCube, IconFactory, IconDownload, IconImage, IconSpark, IconSettings, IconBranch } from "./icons";
 
-export type Tab = "projects" | "story" | "skills" | "assets" | "images" | "timeline" | "shots" | "director" | "studio";
+export type Tab = "projects" | "story" | "skills" | "assets" | "images" | "timeline" | "shots" | "director" | "interactive" | "studio";
 
-/** 不依赖当前项目的栏目：项目管理、创作流程、技能包、图像视图都能单独用 */
-const STANDALONE: Tab[] = ["projects", "story", "skills", "images"];
+/** 不依赖当前项目的栏目：项目管理、创作流程、技能包、图像视图、互动影游都能单独用 */
+const STANDALONE: Tab[] = ["projects", "story", "skills", "images", "interactive"];
 
 const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Element }[] = [
   { key: "story", label: "创作流程", icon: IconSpark },
@@ -29,6 +31,7 @@ const TABS: { key: Tab; label: string; icon: (p: { size?: number }) => JSX.Eleme
   { key: "images", label: "图像视图", icon: IconImage },
   { key: "shots", label: "分镜编辑台", icon: IconFilm },
   { key: "director", label: "3D 导演台", icon: IconCube },
+  { key: "interactive", label: "互动影游", icon: IconBranch },
   { key: "studio", label: "生产台", icon: IconFactory }
 ];
 
@@ -37,10 +40,11 @@ const TAB_TITLE: Record<Tab, string> = {
   story: "创作流程（选题 → 大纲 → 剧本 → 审核）",
   skills: "技能包与提示词模板",
   assets: "资产库",
-  images: "图像视图（出图与修图）",
+  images: "图像视图（出图 / 修图 / 图生视频）",
   timeline: "剪辑时间线",
   shots: "分镜编辑台与预览",
   director: "3D 导演台",
+  interactive: "互动影游（分支剧情 / 多结局 / 离线网页包）",
   studio: "生产台"
 };
 
@@ -62,6 +66,8 @@ export default function App() {
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project | null>(null);
+  // 互动影游是独立作品，不挂在短剧项目下
+  const [game, setGame] = useState<InteractiveGame | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   // 服务端还活着吗：进程一死，SSE 只是静默断开，本地状态不会自己变，界面会一直挂着「运行中」
   const [serverAlive, setServerAlive] = useState(true);
@@ -556,6 +562,13 @@ export default function App() {
             />
           )}
 
+          {tab === "interactive" &&
+            (game ? (
+              <InteractiveView game={game} onBack={() => setGame(null)} />
+            ) : (
+              <InteractiveHubView onOpen={(next) => setGame(next)} />
+            ))}
+
           {project && tab === "studio" && (
             <StudioView project={project} setProject={setProject} jobs={jobs} />
           )}
@@ -577,7 +590,7 @@ export default function App() {
       )}
       {showPrecheck && <PrecheckDialog onClose={() => setShowPrecheck(false)} />}
       {showSettings && (
-        <SettingsDialog link={link} onClose={() => setShowSettings(false)} />
+        <SettingsDialog link={link} onLinkChange={setLink} onClose={() => setShowSettings(false)} />
       )}
       {newProjectOpen && (
         <NewProjectModal onClose={() => setNewProjectOpen(false)} onCreated={newProjectCreated} />

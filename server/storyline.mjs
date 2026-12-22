@@ -17,8 +17,34 @@ function text(value) {
   return String(value ?? "").trim();
 }
 
-/** 每集时长：从选题里那句「3分钟」「90秒」读秒数，读不出就按 90 秒 */
-export function episodeSeconds(topic) {
+/**
+ * 原文里写死的成片时长。广告/竖屏短片多半在正文里就标了「25 秒」「duration_seconds: 25」，
+ * 这种必须优先用，不能再按选题里那个空值掉到默认 90 秒。
+ */
+export function sourceSeconds(raw) {
+  const body = String(raw || "");
+  if (!body.trim()) return 0;
+  const patterns = [
+    /duration_seconds\s*[:=]\s*(\d+(?:\.\d+)?)/i,
+    /(?:total_)?duration\s*[:=]\s*(\d+(?:\.\d+)?)/i,
+    /(?:时长|片长|总时长|成片时长|成片长度)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:秒|s\b)/i,
+    /(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:竖屏|横屏|短片|广告|成片|视频|片长)/i,
+    /(\d+(?:\.\d+)?)\s*(?:秒|s)\s*[·・/|]\s*\d+\s*镜/i,
+    /\d+\s*镜\s*[·・/|]\s*(\d+(?:\.\d+)?)\s*(?:秒|s\b)/i,
+    /(\d+(?:\.\d+)?)\s*(?:秒|s\b)\s*(?:的)?(?:竖屏|短片|广告|成片|视频)/i
+  ];
+  for (const re of patterns) {
+    const hit = body.match(re);
+    const num = Number(hit?.[1]);
+    if (Number.isFinite(num) && num >= 5 && num <= 600) return Math.round(num);
+  }
+  return 0;
+}
+
+/** 每集时长：原文写死的时长 > 选题里那句「3分钟 / 90秒」 > 默认 90 秒 */
+export function episodeSeconds(topic, sourceText = "") {
+  const fromSource = sourceSeconds(sourceText);
+  if (fromSource) return fromSource;
   const raw = text(topic?.episodeDuration);
   const num = Number((raw.match(/\d+(?:\.\d+)?/) || [])[0]);
   if (!Number.isFinite(num) || num <= 0) return 90;
@@ -191,7 +217,7 @@ export async function episodeContext({ project, number, extra }) {
   const total = Math.max(1, Math.min(200, Number(story.topic?.totalEpisodes) || 1));
   const no = Math.max(1, Math.min(total, Number(number) || 1));
   const brief = (story.outline.episodes || []).find((item) => item.number === no) || {};
-  const seconds = episodeSeconds(story.topic);
+  const seconds = episodeSeconds(story.topic, story.source?.text);
   const prior = priorScripts(project, no);
   const { knownPlaceNames, knownPropNames } = knownNames(story);
 
@@ -207,7 +233,7 @@ export async function episodeContext({ project, number, extra }) {
     knownPropNames.length ? `【已有道具名】${knownPropNames.join("、")}` : "",
     prior.length ? `【priorEpisodeScripts】\n${prior.join("\n\n")}` : "",
     extra ? `【额外要求】\n${text(extra)}` : "",
-    "【输出】只输出一个 JSON 对象，键只用 scenes、places、props。一场只做一件事，各场 durationSec 相加要贴近 episodeDurationSec。"
+    "【输出】只输出一个 JSON 对象，键只用 scenes、places、props。一场只做一件事，各场 durationSec 相加要贴近 episodeDurationSec；单场 3–15 秒，不要给一整场写超过 15 秒，也不要为了凑数把场次拉长。"
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -243,6 +269,24 @@ export async function saveEpisode({ project, number, json }) {
   };
   if (!episode.scenes.length) throw new Error("没有给到场次（scenes），按技能规则补出场次后再保存");
   project.story = { ...story, episodes: { ...story.episodes, [String(no)]: episode }, updatedAt: new Date().toISOString() };
+  await store.saveProject(project);
+  return episode;
+}
+
+/**
+ * 手动改本集剧本：只覆盖 scenes（场标题、时长、每行台词/动作），
+ * 标题、场景卡、道具卡保持原样，并打 editedAt 标记，方便提示重新审核。
+ */
+export async function updateEpisode({ project, number, scenes }) {
+  const story = storyOf(project);
+  const no = Math.max(1, Number(number) || 1);
+  const current = story.episodes?.[String(no)];
+  if (!current) throw new Error(`第${no}集还没有剧本，先写出来再手改`);
+  const next = normalizeScenes({ scenes: Array.isArray(scenes) ? scenes : current.scenes });
+  if (!next.length) throw new Error("至少留一场，且每场至少留一行有字的描述");
+  const stamp = new Date().toISOString();
+  const episode = { ...current, scenes: next, updatedAt: stamp, editedAt: stamp };
+  project.story = { ...story, episodes: { ...story.episodes, [String(no)]: episode }, updatedAt: stamp };
   await store.saveProject(project);
   return episode;
 }
@@ -325,11 +369,28 @@ export async function applyEpisode({ project, number, replace = false }) {
     id: store.newId("ch"),
     title: `${prefix} 场${scene.number} · ${scene.heading}`,
     script: sceneToScript(scene),
+    durationSec: Math.max(1, Math.round(Number(scene.durationSec) || 0)),
     shots: []
   })).filter((chapter) => !existing.has(chapter.title));
   project.chapters = [...(project.chapters || []), ...made];
   await store.saveProject(project);
   return made;
+}
+
+/* ---------------- 重选创作方式（清空四步结果，可保留导入的原文） ---------------- */
+
+export async function resetStory({ project, keepSource = true }) {
+  const story = storyOf(project);
+  const source = keepSource ? story.source : null;
+  project.story = {
+    topic: null,
+    outline: null,
+    episodes: {},
+    source,
+    updatedAt: new Date().toISOString()
+  };
+  await store.saveProject(project);
+  return project.story;
 }
 
 /* ---------------- 从剧本创作（导演大师 pack 原生技能） ---------------- */
@@ -469,7 +530,7 @@ export async function episodeFromScriptContext({ project, number, extra, adapt =
   const sec = sections.find((s) => s.number === no) || sections[no - 1];
   if (!sec) throw new Error(`导入的剧本里没有第${no}集`);
   const brief = (story.outline.episodes || []).find((item) => item.number === no) || {};
-  const seconds = episodeSeconds(story.topic);
+  const seconds = episodeSeconds(story.topic, story.source?.text);
   const prior = priorScripts(project, no);
   const { knownPlaceNames, knownPropNames } = knownNames(story);
   const characters = (story.outline.characters || []).map((c) => ({ name: c.name, aliases: [] }));

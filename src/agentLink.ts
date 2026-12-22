@@ -17,6 +17,11 @@ export const linkText = (link: AgentLinkStatus | null) => {
 export const linkDetail = (link: AgentLinkStatus | null) => {
   if (!link || !link.clients.length) return "把下面的说明给一个支持 MCP 的 agent，它启动后这里会变绿";
   return link.clients
-    .map((row) => `${row.name || "未报名 agent"} · pid ${row.pid} · ${row.online ? "在线" : `${agoText(row.ageSec)}断开`} · ${row.tools} 个工具`)
+    .map(
+      (row) =>
+        `${row.name || "未报名 agent"} · ${row.virtual ? "内置通道" : `pid ${row.pid}`} · ${
+          row.online ? "在线" : `${agoText(row.ageSec)}断开`
+        }${row.tools ? ` · ${row.tools} 个工具` : ""}`
+    )
     .join("\n");
 };

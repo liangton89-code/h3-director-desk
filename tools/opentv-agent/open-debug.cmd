@@ -1,0 +1,5 @@
+@echo off
+rem ??????? OpenTV?? cdp.mjs ????/????
+taskkill /IM OpenTV.exe /F >nul 2>nul
+timeout /t 2 >nul
+start "" "D:\opentv\OpenTV.exe" --remote-debugging-port=9333

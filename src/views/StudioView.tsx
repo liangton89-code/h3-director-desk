@@ -572,7 +572,9 @@ export function StudioView({ project, setProject, jobs }: Props) {
                               : "排队"}
                       </span>
                     )}
-                    <div className="label mono">{job.elapsed ? `${job.elapsed}s` : ""}</div>
+                    <div className="label mono">
+                      {job.renderMs ? `生成 ${(job.renderMs / 1000).toFixed(1)}s` : job.elapsed ? `${job.elapsed}s` : ""}
+                    </div>
                     {job.status === "queued" && (
                       <button
                         className="btn ghost sm"

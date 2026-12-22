@@ -1,6 +1,7 @@
 ﻿param(
   [string]$Action = "send",
   [string]$TextBase64 = "",
+  [string]$TextFile = "",
   [switch]$NoSend
 )
 $ErrorActionPreference = "Stop"
@@ -134,7 +135,11 @@ try {
       Start-Sleep -Milliseconds 150
     }
 
-    $text = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($TextBase64))
+    $text = if ($TextFile) {
+      [System.IO.File]::ReadAllText($TextFile, [System.Text.Encoding]::UTF8)
+    } else {
+      [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($TextBase64))
+    }
     $hadText = $false
     $oldText = ""
     try {

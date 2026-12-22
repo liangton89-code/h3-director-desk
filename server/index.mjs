@@ -16,16 +16,20 @@ import * as telaupdate from "./telaupdate.mjs";
 import * as jobs from "./jobs.mjs";
 import * as workflows from "./workflows.mjs";
 import * as pictures from "./pictures.mjs";
+import * as refplan from "./refplan.mjs";
 import * as gen from "./gen.mjs";
 import * as edits from "./edits.mjs";
 import * as agentdoc from "./agentdoc.mjs";
 import * as agentchat from "./agentchat.mjs";
+import * as llm from "./llm.mjs";
 import * as storyauto from "./storyauto.mjs";
 import * as precheck from "./precheck.mjs";
 import * as portrait from "./portrait.mjs";
 import * as photoviews from "./photoviews.mjs";
 import * as cardfour from "./cardfour.mjs";
 import * as i2i from "./i2i.mjs";
+import * as voicestudio from "./voicestudio.mjs";
+import * as cosy from "./cosy.mjs";
 import { FFMPEG, extractFrame, extractTail, probeDuration, probeHasAudio, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { VOICE_AGE_TO_TTS, VOICE_PACE_TO_TTS, VOICE_PITCH_TO_TTS, buildVoiceState, buildVoiceStateForPrompt, voiceStateExtra } from "./voice.mjs";
 import { splitByShots } from "./segments.mjs";
@@ -33,6 +37,8 @@ import * as tts from "./tts.mjs";
 import { renderEdit } from "./edit.mjs";
 import * as storyboard from "./storyboard.mjs";
 import * as storyline from "./storyline.mjs";
+import * as interactive from "./interactive.mjs";
+import * as games from "./games.mjs";
 import * as skillpack from "./skillpack.mjs";
 import { stripCaptionMeta, withNoSubtitleGuard } from "./caption.mjs";
 
@@ -77,6 +83,9 @@ app.get("/api/health", wrap(async (_req, res) => {
 }));
 
 app.get("/api/tela/status", wrap(async (_req, res) => res.json(await tela.status())));
+// 运行配置（采样器缓存 / spectral / 编码器）：serve 的启动参数，改完会停掉旧 daemon
+app.get("/api/tela/runtime", wrap(async (_req, res) => res.json({ ok: true, config: tela.runtimeConfig() })));
+app.post("/api/tela/runtime", wrap(async (req, res) => res.json({ ok: true, ...(await tela.saveRuntimeConfig(req.body || {})) })));
 app.post("/api/tela/free", wrap(async (_req, res) => res.json({ ok: true, result: await tela.free() })));
 // tela 更新与模型补齐（后台跑，前端轮询状态）
 app.get("/api/tela/update/info", wrap(async (_req, res) => res.json({ ok: true, ...(await telaupdate.info()) })));
@@ -265,10 +274,18 @@ app.patch("/api/projects/:id/shots/:sid", wrap(async (req, res) => {
     const sec = storyboard.promptDurationSec(found.shot.prompt, found.shot.fields);
     if (sec > 0) found.shot.length = Math.round(sec * storyboard.FPS);
   }
-  // 真的改过词，钉死的参考图编号就失效了：丢掉，出片时按正文重新认（并补权威清单）
+  // 改过词：用正文重新认一遍图号（保持原文号不动，只换 refPlan）。
+  // 不能直接把 refPlan 丢掉——丢了之后只剩文本，模型写的清单又是空的就会瞎猜图。
   if (promptChanged) {
-    delete found.shot.refPlan;
-    delete found.shot.refBase;
+    const base = found.shot.firstFrame || found.shot.useTail ? 1 : 0;
+    const pinned = refplan.pinFromPrompt(project, found.shot.prompt, base);
+    if (pinned.plan.length) {
+      found.shot.refPlan = pinned.plan;
+      found.shot.refBase = base;
+    } else {
+      delete found.shot.refPlan;
+      delete found.shot.refBase;
+    }
   }
   // 改镜头画幅 = 同时改项目默认画幅：还没单独设过的镜头一起沿用，不用逐个再选
   if (body.aspect !== undefined && body.aspect !== project.aspect) {
@@ -365,7 +382,7 @@ app.get("/api/projects/:id/story", wrap(async (req, res) => {
     ok: true,
     story: storyline.storyOf(project),
     source: storyline.sourceMeta(project),
-    episodeSeconds: storyline.episodeSeconds(project.story?.topic),
+    episodeSeconds: storyline.episodeSeconds(project.story?.topic, project.story?.source?.text),
     title: project.title,
     project
   });
@@ -375,6 +392,24 @@ app.post("/api/projects/:id/story/apply", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const chapters = await storyline.applyEpisode({ project, number: req.body?.number, replace: Boolean(req.body?.replace) });
   res.json({ ok: true, chapters, project });
+}));
+
+/* 手动改本集剧本：场景标题、时长、每行台词/动作逐条编辑后直接落盘，再点「落成章节」 */
+app.post("/api/projects/:id/story/episode-save", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const episode = await storyline.updateEpisode({
+    project,
+    number: req.body?.number,
+    scenes: req.body?.scenes
+  });
+  res.json({ ok: true, episode, project });
+}));
+
+/* 重选创作方式：清空选题/大纲/剧本/审核，keepSource=true 时保留已导入原文 */
+app.post("/api/projects/:id/story/reset", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const story = await storyline.resetStory({ project, keepSource: req.body?.keepSource !== false });
+  res.json({ ok: true, story, project });
 }));
 
 /* ---------------- 从剧本创作（导入原文 → 导演大师 pack 技能） ---------------- */
@@ -411,9 +446,16 @@ app.post("/api/projects/:id/story/auto", wrap(async (req, res) => {
   const result = await storyauto.start({
     projectId: req.params.id,
     agentKey: req.body?.agentKey,
-    sessionId: req.body?.sessionId
+    sessionId: req.body?.sessionId,
+    only: req.body?.only,
+    fromEpisode: req.body?.fromEpisode
   });
   res.json({ ok: true, ...result });
+}));
+
+/* 停止卡住的自动流程 */
+app.post("/api/projects/:id/story/auto-stop", wrap(async (req, res) => {
+  res.json(storyauto.cancel(req.params.id));
 }));
 
 /* ---------------- 技能包仓库（80 个 skill 原文 + 六条链路模板，可改可换绑） ---------------- */
@@ -807,7 +849,11 @@ app.get("/api/projects/:id/assets/:aid/sheet", wrap(async (req, res) => {
   });
 }));
 
-/* 试音：按角色的音色描述合成一句样音，存进该资产的声音素材库 */
+/* 试音：按角色的音色描述合成一句样音，存进该资产的声音素材库
+ * engine：voicestudio = 直接调机上的 VoiceStudio 服务（音色用它建的档案，默认）；
+ *         cosy = 本机 CosyVoice3-0.5B（借 VoiceStudio 的权重，自己拉 sidecar）；
+ *         spark = 本机 Spark-TTS（按四个档位造声线）。
+ * 不传 engine 时按可用性挑：VoiceStudio 开着就用它，其次 CosyVoice，最后 Spark。 */
 app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
   const project = await store.loadProject(req.params.id);
   const asset = project.assets.find((a) => a.id === req.params.aid);
@@ -817,30 +863,115 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
 
   const voice = asset.voice || {};
   const baseLabel = String(req.body?.label || text.slice(0, 12));
+  const wanted = String(req.body?.engine || "").trim().toLowerCase();
+  const count = Math.max(1, Math.min(4, Number(req.body?.count) || 3));
+  const PACE_SPEED = { slow: 0.9, natural: 1, fast: 1.12 };
 
-  // 已绑定音色就只出一条；没绑定则一次给 3 条候选（也可用 count 指定 1–4）
-  const picks = voice.tts ? [tts.resolve(voice)] : tts.candidates(voice, Number(req.body?.count) || 3);
+  // 选引擎：显式指定的照做；没指定就看谁在线
+  let engine = ["spark", "cosy", "voicestudio"].includes(wanted) ? wanted : "";
+  if (!engine) {
+    const vs = await voicestudio.status().catch(() => ({ ok: false }));
+    if (vs.ok) {
+      engine = "voicestudio";
+    } else {
+      const cs = await cosy.status().catch(() => ({ ok: false }));
+      engine = cs.ok ? "cosy" : "spark";
+    }
+  }
+  if (engine === "voicestudio") {
+    const vs = await voicestudio.status().catch((error) => ({ ok: false, error: String(error?.message || error) }));
+    if (!vs.ok) {
+      throw store.httpError(400, `VoiceStudio 服务没连上（${vs.baseUrl || "127.0.0.1:3900"}）：先把它打开，或把引擎换成 CosyVoice / SparkTTS`);
+    }
+  }
+  if (engine === "cosy") {
+    const status = await cosy.status().catch((error) => ({ ok: false, log: [String(error?.message || error)] }));
+    if (!status.ok) {
+      throw store.httpError(400, `CosyVoice 不可用（python=${status.python ? "有" : "缺"}，权重=${status.weights ? "有" : "缺"}），可改用 VoiceStudio 或 SparkTTS`);
+    }
+  }
+
+  // VoiceStudio 用它的音色档案；资产上记住选过哪个音色，下次默认还用它
+  const vsVoice = String(req.body?.voice || voice.vsVoice || "").trim() || "default";
+
+  // 已绑定音色就只出一条；没绑定则一次给 1–4 条候选
+  const picks = engine === "voicestudio"
+    ? Array.from({ length: count }, (_, i) => ({ id: `vs-${i + 1}`, label: `版本 ${i + 1}`, seed: i + 1 }))
+    : engine === "cosy"
+      ? cosy.candidates(voice, voice.tts?.engine === "cosy" ? 1 : count)
+      : (voice.tts ? [tts.resolve(voice)] : tts.candidates(voice, count));
+
+  // CosyVoice 走克隆：资产上已设参考音就拿那段 wav 垫音色；
+  // 没设就按性别/年龄/音高造一段底声（Spark 现造，缓存复用），不再一律用女声示例音。
+  const refName = String(voice.referenceFile || "").trim();
+  const ownRef = engine === "cosy" && refName ? store.assetPath(project.id, asset.id, refName) : "";
+  let refAudio = "";
+  let refSource = "";
+  let baseKey = "";
+  if (engine === "cosy") {
+    if (ownRef && fs.existsSync(ownRef)) {
+      refAudio = ownRef;
+      refSource = "reference";
+    } else {
+      const base = await cosy.ensureBaseRef(voice);
+      refAudio = base.path;
+      baseKey = base.key;
+      refSource = base.fallback ? "default-clip" : "base";
+    }
+  }
 
   const created = [];
   for (const pick of picks) {
     const soundId = store.newId("snd");
     const absPath = store.assetPath(project.id, asset.id, `${soundId}.wav`);
-    const { bytes, seconds } = await tts.synth({
-      text,
-      voice,
-      pick,
-      outPath: absPath
-    });
+    let bytes = 0;
+    let seconds = 0;
+    if (engine === "voicestudio") {
+      const out = await voicestudio.speak({
+        text,
+        voice: vsVoice,
+        speed: PACE_SPEED[voice.pace] || 1,
+        seed: pick.seed,
+        outPath: absPath
+      });
+      bytes = out.bytes;
+      seconds = out.sec;
+    } else if (engine === "cosy") {
+      const out = await cosy.speak({
+        text,
+        refAudio: refAudio && fs.existsSync(refAudio) ? refAudio : undefined,
+        instruct: pick.instruct,
+        speed: pick.speed,
+        seed: pick.seed,
+        outPath: absPath
+      });
+      bytes = (await fsp.stat(absPath)).size;
+      seconds = Number(out.sec) || 0;
+    } else {
+      const out = await tts.synth({ text, voice, pick, outPath: absPath });
+      bytes = out.bytes;
+      seconds = out.seconds;
+    }
     asset.sounds = asset.sounds || [];
     const entry = {
       id: soundId,
       label: picks.length > 1 ? `${baseLabel} · ${pick.label}` : baseLabel,
       text,
-      source: tts.SOURCE,
+      source: engine === "voicestudio" ? voicestudio.SOURCE : engine === "cosy" ? "cosyvoice3" : tts.SOURCE,
+      engine,
       file: path.basename(absPath),
       url: store.toMediaUrl(project.id, absPath),
-      voice: { ...voice, tts: pick },
-      tts: pick,
+      voice: { ...voice },
+      tts: engine === "voicestudio"
+        ? { engine, voice: vsVoice, speed: PACE_SPEED[voice.pace] || 1, seed: pick.seed }
+        : engine === "cosy"
+          ? { engine: "cosy", instruct: pick.instruct, speed: pick.speed, seed: pick.seed }
+          : pick,
+      // cloned = 用角色自己的参考音；base = 按档位造的底声；default-clip = 权重自带提示音
+      refSource,
+      baseVoice: baseKey,
+      vsVoice: engine === "voicestudio" ? vsVoice : "",
+      cloned: refSource === "reference",
       seed: pick.seed || 0,
       bytes,
       seconds: seconds || 0,
@@ -853,10 +984,14 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
     const target = fresh.assets.find((a) => a.id === asset.id);
     if (!target) throw store.httpError(404, "资产不存在");
     target.sounds = [...(target.sounds || []), ...created];
+    // 记住这个角色在 VoiceStudio 里选的是哪副嗓音
+    if (engine === "voicestudio") {
+      target.voice = { ...(target.voice || {}), vsVoice };
+    }
   });
-  // 样音已经落盘，Spark 的权重不必再占显存：卸掉，把卡让给后面的 tela 出片
-  tts.unload();
-  res.json({ ok: true, sounds: created, bound: Boolean(voice.tts), candidates: !voice.tts });
+  // Spark 的权重不必占着显存：卸掉，把卡让给后面的 tela 出片（CosyVoice / VoiceStudio 不动）
+  if (engine === "spark") tts.unload();
+  res.json({ ok: true, engine, sounds: created, bound: Boolean(voice.tts), candidates: !voice.tts });
 }));
 
 /* 绑定试音音色：把选中的那条样音的 {voice, rate, pitch} 固定到资产上 */
@@ -970,7 +1105,7 @@ app.patch("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
   const latest = await store.updateProject(req.params.id, (fresh) => {
     const asset = fresh.assets.find((a) => a.id === req.params.aid);
     if (!asset) throw store.httpError(404, "资产不存在");
-    for (const key of ["name", "desc", "type", "cover", "tags", "voice", "canvas", "prompt", "locked"]) {
+    for (const key of ["name", "desc", "type", "cover", "tags", "voice", "canvas", "prompt", "locked", "sex"]) {
       if (body[key] !== undefined) asset[key] = body[key];
     }
     return asset;
@@ -2349,7 +2484,7 @@ app.post("/api/projects/:id/reveal", wrap(async (req, res) => {
 
   const opener = process.platform === "win32" ? "explorer.exe"
     : process.platform === "darwin" ? "open" : "xdg-open";
-  const child = spawn(opener, [target], { detached: true, stdio: "ignore", windowsHide: true });
+  const child = spawn(opener, [target], { detached: true, stdio: "ignore" });
   child.on("error", (error) => console.warn(`[reveal] 打开失败：${error.message}`));
   child.unref();
   res.json({ ok: true, path: target });
@@ -2387,11 +2522,95 @@ app.post("/api/agent/beat", wrap(async (req, res) => {
   res.json({ ok: true, status: await agentdoc.beat(req.body || {}) });
 }));
 
+// 面板/设置里看到的副驾列表：外部 agent 报到记录 + 两条虚拟通道（直连模型 / 豆包）
+async function agentStatusForUi() {
+  const status = await agentdoc.status();
+  // 豆包走的是窗口驱动通道，不会像 MCP 客户端那样报到；这里补一条虚拟条目，面板才选得到它
+  const clients = (Array.isArray(status.clients) ? status.clients : [])
+    // 主人要求：工作台里不再出现 DSH（DeepSeek Harness），它报到多少条都过滤掉
+    .filter((row) => !/dsh|deepseek\s*harness/i.test(String([row?.key, row?.name, row?.label].filter(Boolean).join(" "))));
+  // 直连模型也不报到：工作台自己发 HTTP，补一条虚拟条目让面板能选、能当默认
+  const llmInfo = llm.status();
+  clients.unshift({
+    key: "api",
+    name: "直连模型",
+    label: `直连模型（${llmInfo.model}）`,
+    online: llmInfo.ready,
+    virtual: true,
+    tools: null,
+    lastSeen: Date.now(),
+    ageSec: 0
+  });
+  if (!clients.some((row) => /豆包|doubao/i.test(String(row?.name || "")))) {
+    clients.unshift({
+      key: "doubao",
+      name: "豆包",
+      label: "豆包（桌面端）",
+      online: true,
+      virtual: true,
+      tools: null,
+      lastSeen: Date.now(),
+      ageSec: 0
+    });
+  }
+  // 主人删掉的副驾不再露面（虚拟通道也照此过滤，删了就删了）
+  const hidden = status.hidden || { keys: [], names: [] };
+  const norm = (value) => String(value || "").trim().toLowerCase();
+  const visible = clients.filter(
+    (row) =>
+      !hidden.keys.includes(String(row.key || "")) &&
+      ![row.name, row.label].map(norm).filter(Boolean).some((name) => hidden.names.includes(name))
+  );
+  const online = visible.filter((row) => row.online).length;
+  return {
+    ...status,
+    clients: visible,
+    online,
+    state: !visible.length ? "unconfigured" : online ? "online" : "offline"
+  };
+}
+
 app.get("/api/agent/status", wrap(async (_req, res) => {
-  res.json({ ok: true, status: await agentdoc.status() });
+  res.json({ ok: true, status: { ...(await agentStatusForUi()), defaultAgent: agentchat.readSettings().defaultAgent } });
 }));
 
-// 右侧 AI 副驾：把面板消息交给当前已接入的 agent 执行
+// 设置里删掉不要的副驾 / 把删掉的放回来
+app.post("/api/agent/clients/hide", wrap(async (req, res) => {
+  const body = req.body || {};
+  await agentdoc.hideClient({ key: body.key, name: body.name });
+  res.json({ ok: true, status: { ...(await agentStatusForUi()), defaultAgent: agentchat.readSettings().defaultAgent } });
+}));
+
+app.post("/api/agent/clients/unhide", wrap(async (req, res) => {
+  const body = req.body || {};
+  await agentdoc.unhideClient({ key: body.key, name: body.name });
+  res.json({ ok: true, status: { ...(await agentStatusForUi()), defaultAgent: agentchat.readSettings().defaultAgent } });
+}));
+
+/* ---------------- 副驾记忆 / 待确认动作 ---------------- */
+// 面板每轮对话前后都能读到这条线程，豆包不再「不知道你刚才同意了啥」
+app.get("/api/copilot/thread", wrap(async (req, res) => {
+  res.json({ ok: true, ...agentchat.threadView(String(req.query.projectId || "")) });
+}));
+
+app.post("/api/copilot/consent", wrap(async (req, res) => {
+  const body = req.body || {};
+  const result = await agentchat.runConsent({
+    projectId: body.projectId,
+    actionId: body.actionId,
+    decision: body.decision
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.get("/api/copilot/settings", wrap(async (_req, res) => {
+  res.json({ ok: true, ...agentchat.readSettings() });
+}));
+
+app.post("/api/copilot/settings", wrap(async (req, res) => {
+  res.json({ ok: true, ...agentchat.writeSettings(req.body || {}) });
+}));
+// 右侧 AI 副驾：把面板消息交给当前已接入的 agent 执行
 app.post("/api/copilot/chat", (req, res) => {
   void agentchat.chat(req.body || {}, res);
 });
@@ -2403,15 +2622,54 @@ app.post("/api/copilot/translate", wrap(async (req, res) => {
 }));
 
 /* ---------------- 自己出图（tela 引擎） ---------------- */
+/** 前端垫进来的参考图：data:image/...;base64 或 { name, dataUrl }，落成本机临时文件再交给 tela */
+async function stageRefs(raw) {
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const out = [];
+  for (const [index, item] of list.slice(0, 4).entries()) {
+    const dataUrl = String(typeof item === "string" ? item : item?.dataUrl || item?.data || "");
+    const match = /^data:(image\/[\w.+-]+);base64,(.+)$/i.exec(dataUrl);
+    if (!match) throw store.httpError(400, `第 ${index + 1} 张参考图不是 data URL`);
+    const bytes = Buffer.from(match[2], "base64");
+    if (!bytes.length) throw store.httpError(400, `第 ${index + 1} 张参考图是空的`);
+    if (bytes.length > 24 * 1024 * 1024) throw store.httpError(400, `第 ${index + 1} 张参考图超过 24 MB`);
+    const ext = match[1].split("/")[1].replace("jpeg", "jpg").replace(/[^\w]/g, "");
+    const name = String((typeof item === "object" && item?.name) || `ref${index + 1}.${ext}`);
+    out.push(await tela.stageInput(bytes, name));
+  }
+  return out;
+}
+
 app.post("/api/gen/image", wrap(async (req, res) => {
+  const refs = await stageRefs(req.body?.refs);
   const result = await gen.image({
     prompt: req.body?.prompt,
     aspect: req.body?.aspect,
     negative: req.body?.negative,
     seed: req.body?.seed,
-    steps: req.body?.steps
+    steps: req.body?.steps,
+    refs
   });
-  res.json({ ok: true, image: result });
+  res.json({ ok: true, image: result, i2i: refs.length > 0 });
+}));
+
+/* 图生视频：图像视图里拿一张图当首帧，直接出一条 3–15 秒的片子（同步等渲染，几分钟内出片） */
+app.post("/api/gen/video", wrap(async (req, res) => {
+  const body = req.body || {};
+  const refs = await stageRefs(body.refs);
+  if (!refs.length) throw store.httpError(400, "图生视频至少要垫一张图当首帧");
+  const result = await gen.video({
+    prompt: body.prompt,
+    aspect: body.aspect,
+    seconds: body.seconds,
+    seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : undefined,
+    steps: Number(body.steps) || undefined,
+    sampler: body.sampler,
+    cfg: body.cfg,
+    audio: body.audio,
+    refs
+  });
+  res.json({ ok: true, video: result });
 }));
 
 app.get("/api/gen/file/:file", wrap(async (req, res) => {
@@ -2449,24 +2707,93 @@ app.get("/api/gen/status", wrap(async (_req, res) => {
   res.json({ ok: true, tela: await tela.status() });
 }));
 
-/* 工作台自己的出图历史：直接读 data/out 目录，按修改时间倒序，最多 120 条 */
+/* 配音：本机 CosyVoice3-0.5B（借用 VoiceStudio 已装的代码与权重，默认 CPU，不抢 tela 的显存） */
+app.get("/api/cosy/status", wrap(async (_req, res) => {
+  res.json({ ok: true, voice: await cosy.status() });
+}));
+
+app.post("/api/cosy/warm", wrap(async (_req, res) => {
+  res.json({ ok: true, voice: await cosy.warm() });
+}));
+
+app.post("/api/cosy/speak", wrap(async (req, res) => {
+  const body = req.body || {};
+  const voice = body.voice && typeof body.voice === "object" ? body.voice : {};
+  let refAudio = String(body.refAudio || "").trim();
+  if (refAudio && !path.isAbsolute(refAudio)) throw store.httpError(400, "refAudio 必须是本地绝对路径");
+  // 不传参考音就按 voice 的性别/年龄/音高造底声，避免一律落回权重自带的女声示例音
+  let refSource = refAudio ? "reference" : "";
+  if (!refAudio) {
+    const base = await cosy.ensureBaseRef(voice);
+    refAudio = base.path;
+    refSource = base.fallback ? "default-clip" : "base";
+  }
+  const preset = cosy.candidates(voice, 1)[0];
+  const instruct = String(body.instruct || "").trim() || (Object.keys(voice).length ? preset.instruct : "");
+  const result = await cosy.speak({
+    text: body.text,
+    refAudio,
+    refText: body.refText,
+    instruct,
+    speed: Number(body.speed) || preset.speed,
+    seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : undefined
+  });
+  res.json({ ok: true, voice: result, clone: refSource === "reference", refSource });
+}));
+
+/* VoiceStudio 服务：直接借它正在跑的 TTS（默认 127.0.0.1:3900），音色用它的音色档案 */
+app.get("/api/voicestudio/status", wrap(async (_req, res) => {
+  res.json({ ok: true, voicestudio: await voicestudio.status() });
+}));
+
+app.get("/api/voicestudio/voices", wrap(async (_req, res) => {
+  try {
+    res.json({ ok: true, voices: await voicestudio.voices() });
+  } catch (error) {
+    res.json({ ok: false, voices: [], error: String(error?.message || error) });
+  }
+}));
+
+/* 工作台自己的出图 / 出片历史：直接读 data/out 目录，按修改时间倒序，最多 120 条 */
 app.get("/api/gen/library", wrap(async (_req, res) => {
   const names = await fsp.readdir(gen.OUT_DIR).catch(() => []);
   const items = [];
   for (const name of names) {
-    if (!/\.(png|jpe?g|webp)$/i.test(name)) continue;
+    if (!/\.(png|jpe?g|webp|mp4|webm)$/i.test(name)) continue;
     const abs = path.join(gen.OUT_DIR, name);
     const stat = await fsp.stat(abs).catch(() => null);
     if (!stat) continue;
     items.push({
       file: name,
       url: `/api/gen/file/${encodeURIComponent(name)}`,
+      kind: /\.(mp4|webm)$/i.test(name) ? "video" : "image",
       bytes: stat.size,
       mtime: stat.mtime.toISOString()
     });
   }
   items.sort((a, b) => String(b.mtime).localeCompare(String(a.mtime)));
   res.json({ ok: true, items: items.slice(0, 120) });
+}));
+
+/* 在系统文件管理器里打开 data/out（出图/出片目录）；带 file 就在里面选中那个文件 */
+app.post("/api/gen/reveal", wrap(async (req, res) => {
+  const outDir = path.resolve(gen.OUT_DIR);
+  await fsp.mkdir(outDir, { recursive: true }).catch(() => {});
+  const name = String(req.body?.file || "").replace(/[\\/]+/g, "");
+  let target = outDir;
+  if (name) {
+    target = path.resolve(outDir, name);
+    if (path.dirname(target) !== outDir) throw store.httpError(400, "文件名不对");
+    if (!fs.existsSync(target)) throw store.httpError(404, "这个文件不在了（可能被清理了）");
+  }
+  const opener = process.platform === "win32" ? "explorer.exe"
+    : process.platform === "darwin" ? "open" : "xdg-open";
+  // Windows 的 explorer 用 /select, 才能真正把文件选亮，直接给目录就只是打开
+  const args = process.platform === "win32" && name ? [`/select,${target}`] : [target];
+  const child = spawn(opener, args, { detached: true, stdio: "ignore" });
+  child.on("error", (error) => console.warn(`[reveal] 打开失败：${error.message}`));
+  child.unref();
+  res.json({ ok: true, path: target });
 }));
 
 /* ---------------- 自己的剪辑时间线（data/edits + 本机 ffmpeg） ---------------- */
@@ -2503,6 +2830,12 @@ app.post("/api/edits/media", edUpload.single("file"), wrap(async (req, res) => {
 app.get("/api/media/:file", wrap(async (req, res) => {
   res.sendFile(edits.resolveMedia(req.params.file));
 }));
+
+/* ---------------- 互动影游 ---------------- */
+// 独立的互动影游作品库（data/interactive/<gid>），跟短剧项目解耦；素材导入时复制进作品自己的 media
+games.mount(app, wrap);
+// 兼容：早期挂在短剧项目下的互动工程
+interactive.mount(app, wrap);
 
 app.use("/api", (req, res) => {
   console.warn(`[404] ${req.method} ${req.originalUrl}`);

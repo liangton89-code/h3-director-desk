@@ -67,6 +67,7 @@ function serializableJob(job) {
     tailError: job.tailError || "",
     promptId: job.promptId || "",
     renderMs: job.renderMs || 0,
+    renderStartedAt: job.renderStartedAt || 0,
     spool: job.spool || null
   };
 }
@@ -192,6 +193,8 @@ async function restoreQueue() {
       job.status = "queued";
       job.startedAt = "";
       job.finishedAt = "";
+      job.renderStartedAt = 0;
+      job.renderMs = 0;
       job.error = "";
       job.promptId = "";
       if (!(await hydrateBuffers(job))) {
@@ -241,6 +244,9 @@ export function snapshot(job) {
     elapsed: job.startedAt
       ? Math.round(((job.finishedAt ? Date.parse(job.finishedAt) : Date.now()) - Date.parse(job.startedAt)) / 1000)
       : 0,
+    /** 纯生成耗时（毫秒）：从 tela 真正开始算片起算，不含冷启 daemon、落参考图这些启动开销 */
+    renderMs: job.renderMs || 0,
+    renderStartedAt: job.renderStartedAt || 0,
     url: job.url || "",
     file: job.file || "",
     error: job.error || "",
@@ -423,6 +429,12 @@ async function recordShotVideo(job, project, abs, info) {
       engine: job.engine || "tela",
       at: new Date().toISOString(),
       bytes: info.bytes,
+      /** 生成耗时（毫秒，不含启动）——预览卡片上直接显示这个数 */
+      renderMs: Number(job.renderMs) || 0,
+      /** 冷启动耗时（毫秒）：起 daemon / 读权重那段，单独记，不揉进生成时长 */
+      startupMs: Number(job.startupMs) || 0,
+      /** 这次出片是不是吃了热 daemon（true=没花启动时间） */
+      hotServed: job.hotServed !== false,
       length: Number(info.length) || Number(job.params?.length) || 0,
       // 探测到的真实尺寸优先于请求参数：参数可能是项目默认值，跟片子的真实宽高不是一回事
       width: probed.width || Number(job.params?.width) || 0,
@@ -636,11 +648,19 @@ async function runTela(job) {
   }
 
   if (job.cancelRequested) throw new Error("已取消");
+  const bootStarted = Date.now();
   await tela.ensureServe();
+  job.startupMs = Date.now() - bootStarted;
+  job.hotServed = before.ok && before.ready;
   if (job.cancelRequested) throw new Error("已取消");
+  // 从这里往后才是真在算片：前面落参考图、查显存、冷起 daemon 都算启动，不计进生成时长
+  job.renderStartedAt = Date.now();
+  broadcast(job);
   const result = await tela.render(body);
   const bytes = (await fsp.stat(abs)).size;
-  job.renderMs = result.wall_ms || Math.round(result.wallSec * 1000);
+  // tela 自报的 elapsed_s 是它自己算片的时间（含参考图编码/排队的极少部分），优先用它
+  job.genMs = Math.round((result.genSec || result.wallSec) * 1000);
+  job.renderMs = job.genMs || result.wall_ms || Math.round(result.wallSec * 1000);
   // tela 的帧数会被量化到 17k+5 的档位，实际时长以它回传的 frames 为准
   await recordShotVideo(job, project, abs, {
     file: fileName,
@@ -691,6 +711,8 @@ async function runTelaUpscale(job) {
     width: Number(prev.width) || 0,
     height: Number(prev.height) || 0
   });
+  // 超分是 CLI 独占显存，跑完 daemon 是冷的；这里顺手后台热起，下一个预览就不用再等读权重
+  void tela.ensureServe().catch(() => {});
 }
 
 /**

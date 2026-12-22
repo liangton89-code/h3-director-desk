@@ -105,6 +105,9 @@ function modelManifest() {
   // 超分（工作台 relayvsr）
   add("upscale_models/relayvsr_x2_lightx2v_int8_convrot.safetensors", "Comfy-Org/RelayVSR", "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors", 5163295248);
   add("vae/relayvsr_flash_vae_x2_fp32.safetensors", "Comfy-Org/RelayVSR", "vae/relayvsr_flash_vae_x2_fp32.safetensors", 127759464);
+  // RefVSR（TaoMate-RefVSR，0.5.24 起 tela 原生支持）：潜变量放大器 + 配套 rank128 适配器，两个必须成对
+  add("latent_upscale_models/upsampler.safetensors", "TaoLiveAIGC/TaoMate-RefVSR", "upsampler.safetensors", 1382224896);
+  add("loras/adapter.safetensors", "TaoLiveAIGC/TaoMate-RefVSR", "adapter.safetensors", 2480974048);
   return items;
 }
 
@@ -218,27 +221,33 @@ export async function scanLocal() {
   const diffusion = listSafetensors(path.join(before.modelsDir, "diffusion_models"));
   const loras = listSafetensors(path.join(before.modelsDir, "loras"));
   const ckCandidates = [
+    { file: "minimax_h3_fl2va_pruned_int8_convrot.safetensors", minVram: 16, label: "FL2VA INT8（首尾帧 + 参考图，16GB 卡实测 73 帧 84 s）" },
     { file: "minimax_h3_ref2va_pruned_int8_convrot.safetensors", minVram: 16, label: "INT8（画质最好，需 16GB 显存）" },
     { file: "minimax-h3-ref2va-int4.safetensors", minVram: 0, label: "INT4（省显存）" },
     { file: "minimax-h3-ref2va-nvfp4.safetensors", minVram: 0, label: "NVFP4" }
   ];
   const fits = ckCandidates.filter((c) => !vramNum || vramNum >= c.minVram);
   const presentFits = fits.filter((c) => diffusion.includes(c.file));
-  const chosen = presentFits[0] || fits[0] || ckCandidates[1];
+  const chosen = presentFits[0] || fits[0] || ckCandidates[2];
   if (diffusion.includes(chosen.file)) notes.push(`采用本机已有权重：${chosen.file}（${chosen.label}）`);
   else notes.push(`本机缺视频主模型，按显存推荐下载：${chosen.file}（${chosen.label}）`);
 
+  // FL2VA 没有配套 LoRA，pika 只按 ref2va 训练；套到 FL2VA 上只会掉画质，所以整档关掉
+  const isFl2va = /fl2va/i.test(chosen.file);
   let loraFile = "pika_h3_flex_ref2va_v1_bf16.safetensors";
-  if (!loras.includes(loraFile)) {
-    const alt = loras.find((n) => /flex/i.test(n)) || loras[0] || loraFile;
-    loraFile = alt;
+  if (!isFl2va) {
+    if (!loras.includes(loraFile)) {
+      const alt = loras.find((n) => /flex/i.test(n)) || loras[0] || loraFile;
+      loraFile = alt;
+    }
   }
   const quantized = /int4|nvfp4/i.test(chosen.file);
-  const lora = `${loraFile}:1.0${quantized ? ":branch" : ""}`;
-  notes.push(`LoRA 采用：${lora}${loras.includes(loraFile) ? "" : "（本机缺失，需下载）"}`);
+  const lora = isFl2va ? "none" : `${loraFile}:1.0${quantized ? ":branch" : ""}`;
+  notes.push(isFl2va ? "LoRA：关（FL2VA 无配套 LoRA）" : `LoRA 采用：${lora}${loras.includes(loraFile) ? "" : "（本机缺失，需下载）"}`);
 
-  const vramBudget = vramNum >= 24 ? "24gb" : vramNum >= 16 ? "16gb" : vramNum > 0 ? `${Math.max(8, vramNum - 2)}gb` : before.vramBudget;
-  const next = { checkpoint: chosen.file, lora, vramBudget };
+  // 16GB 卡 14gb 是实测甜点（10gb 慢 11%，15/16gb 无增益且 peak 已 13.8 GB）
+  const vramBudget = vramNum >= 24 ? "24gb" : vramNum >= 16 ? "14gb" : vramNum > 0 ? `${Math.max(8, vramNum - 2)}gb` : before.vramBudget;
+  const next = { checkpoint: chosen.file, lora, vramBudget, imageCheckpoint: "minimax-h3-image-int4.safetensors" };
   const changed =
     next.checkpoint !== before.checkpoint || next.lora !== before.lora || next.vramBudget !== before.vramBudget;
   if (changed) {

@@ -1,0 +1,9 @@
+{
+  "_说明": "豆包×OpenTV 本机 Agent 壳的配置。换成豆包(火山方舟)只需改 baseUrl / model / apiKey 三项",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat",
+  "apiKeyEnv": "DEEPSEEK_API_KEY",
+  "apiKey": "",
+  "maxToolRounds": 18,
+  "requestTimeoutMs": 180000
+}

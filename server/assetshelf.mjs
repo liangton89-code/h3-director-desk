@@ -12,6 +12,22 @@ import { storyOf, sceneText } from "./storyline.mjs";
 
 const TYPE_NAME = { character: "角色", scene: "场景", prop: "道具" };
 
+/**
+ * 出图性别硬锚定：素材上选了「男 / 女」就以它为准，压过描述里可能残留的另一种性别的字样。
+ * 只对 character 生效，场景/道具不加。
+ */
+function sexAnchor(asset, type) {
+  if (type !== "character") return "";
+  const sex = String(asset?.sex || "").trim();
+  if (sex === "male") {
+    return "【主体性别·硬约束】画面里只有一位成年男性：男性面部骨骼、方下颌、平胸、有喉结、男性体型与男性服装，绝不要出现女性胸部、女性曲线、女性长发或女性妆容；若下面的描述与该约束冲突，一律以本约束为准。";
+  }
+  if (sex === "female") {
+    return "【主体性别·硬约束】画面里只有一位成年女性：女性面部骨骼、女性体型与女性服装，绝不要出现男性面部特征、胡须或喉结；若下面的描述与该约束冲突，一律以本约束为准。";
+  }
+  return "";
+}
+
 /** 旁白 / 画外音：只出声不出图，不参与出图和补提示词 */
 const isNarrator = (a) =>
   (a?.tags || []).includes("旁白") || (/旁白|画外音/.test(String(a?.name || "")) && !String(a?.prompt || "").trim());
@@ -227,6 +243,7 @@ export async function makeCard({ project, asset, style }) {
         : "人物定妆照：全身正面站姿，双臂自然下垂，纯色背景，面部清晰、服装完整，不要出现第二个主体。";
   const text = [
     `画面风格固定为${chosenStyle}，不要使用其他画风。`,
+    sexAnchor(asset, type),
     fixStyle(desc),
     fixStyle(prompt),
     frame,

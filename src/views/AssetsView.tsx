@@ -844,6 +844,12 @@ function AssetInspector({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceInput = useRef<HTMLInputElement | null>(null);
   const [soundCount, setSoundCount] = useState(3);
+  // 声音生成引擎：voicestudio = 直接调 VoiceStudio 服务；cosy = 本机 CosyVoice3；spark = 本机 Spark-TTS
+  const [soundEngine, setSoundEngine] = useState<"voicestudio" | "cosy" | "spark">("voicestudio");
+  const [cosy, setCosy] = useState<{ ok: boolean; device: string; model: string; python: boolean; weights: boolean } | null>(null);
+  const [vs, setVs] = useState<{ ok: boolean; baseUrl: string; engine?: string; engineName?: string; device?: string; error?: string } | null>(null);
+  const [vsVoices, setVsVoices] = useState<{ id: string; name: string; type: string }[]>([]);
+  const [vsVoice, setVsVoice] = useState(asset.voice?.vsVoice || "default");
   const [viewsBusy, setViewsBusy] = useState(false);
   const [viewsStep, setViewsStep] = useState("");
 
@@ -857,6 +863,29 @@ function AssetInspector({
   const [showSheet, setShowSheet] = useState(false);
   const [label, setLabel] = useState("造型室出图");
   const [genBusy, setGenBusy] = useState(false);
+  // 参考图生图：垫一张图 + 一句要求，出成新变体（不给图就用当前选中的变体）
+  const [i2iPrompt, setI2iPrompt] = useState("");
+  const [i2iFile, setI2iFile] = useState<File | null>(null);
+  const [i2iPreview, setI2iPreview] = useState("");
+  const [i2iBusy, setI2iBusy] = useState(false);
+  const i2iInput = useRef<HTMLInputElement | null>(null);
+  const pickI2iFile = (file?: File | null) => {
+    if (!file) return;
+    if (!String(file.type || "").startsWith("image/")) {
+      toast("只能传图片（PNG / JPG）");
+      return;
+    }
+    setI2iFile(file);
+  };
+  useEffect(() => {
+    if (!i2iFile) {
+      setI2iPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(i2iFile);
+    setI2iPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [i2iFile]);
 
   // 造型提示词永远由「这个角色自己的介绍」现拼，不再沿用工作流里内置的别的人物词
   useEffect(() => {
@@ -874,12 +903,35 @@ function AssetInspector({
     setDesc(asset.desc);
     setType(asset.type);
     setVoice(asset.voice || {});
+    setVsVoice(asset.voice?.vsVoice || "default");
   }, [asset.id, asset.name, asset.desc, asset.type, asset.voice]);
 
   // 换资产时把手填的 state_json 清掉，回到「自动按角色介绍生成」
   useEffect(() => {
     setStateJson("");
   }, [asset.id]);
+
+  // 摸一遍配音引擎：VoiceStudio 服务开着就用它，否则退 CosyVoice，再不行 Spark
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const vsRes = await api.voicestudioStatus().catch(() => null);
+      if (!alive) return;
+      const info = vsRes?.voicestudio || null;
+      setVs(info);
+      if (info?.ok) {
+        setSoundEngine("voicestudio");
+        const list = await api.voicestudioVoices().catch(() => null);
+        if (alive && list?.ok) setVsVoices(list.voices.filter((v) => v.type === "profile"));
+        return;
+      }
+      const cosyRes = await api.cosyStatus().catch(() => null);
+      if (!alive) return;
+      setCosy(cosyRes?.voice || null);
+      setSoundEngine(cosyRes?.voice?.ok ? "cosy" : "spark");
+    })();
+    return () => { alive = false; };
+  }, []);
 
   const activeJob = jobs.find(
     (j) => j.assetId === asset.id && j.kind !== "sound" && (j.status === "running" || j.status === "queued")
@@ -952,8 +1004,47 @@ function AssetInspector({
     }
   };
 
-  const saveVoice = async (patch: AssetVoice) => {
-    const next = { ...voice, ...patch };
+  // 参考图生图：给了图就用这张当 <Picture 1>，没给就用当前选中的变体当底图
+  const runImg2img = async () => {
+    const prompt = i2iPrompt.trim();
+    if (!prompt) {
+      toast("先写一句要把这张图改成什么样");
+      return;
+    }
+    setI2iBusy(true);
+    try {
+      if (i2iFile) {
+        const form = new FormData();
+        form.append("image", i2iFile);
+        form.append("prompt", prompt);
+        if (activeVariant) form.append("variantId", activeVariant);
+        const out = await api.img2imgUpload(project.id, asset.id, form);
+        toast(`参考图生图完成（${out.seconds} 秒），已存成新变体`);
+      } else {
+        const out = await api.img2img(project.id, asset.id, { prompt, variantId: activeVariant || undefined });
+        toast(`参考图生图完成（${out.seconds} 秒），已存成新变体`);
+      }
+      setI2iPrompt("");
+      setI2iFile(null);
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setI2iBusy(false);
+    }
+  };
+
+  // 出图性别：独立于配音性别，选了就写进提示词当硬约束
+  const saveSex = async (sex: "male" | "female" | "") => {
+    try {
+      await api.patchAsset(project.id, asset.id, { sex });
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    }
+  };
+
+  const saveVoice = async (patch: AssetVoice) => {    const next = { ...voice, ...patch };
     setVoice(next);
     try {
       await api.patchAsset(project.id, asset.id, { voice: next });
@@ -979,9 +1070,19 @@ function AssetInspector({
     if (!text) return;
     setSoundBusy(true);
     try {
-      const result = await api.generateSound(project.id, asset.id, { text, label: text.slice(0, 14), count: soundCount });
+      const result = await api.generateSound(project.id, asset.id, {
+        text,
+        label: text.slice(0, 14),
+        count: soundCount,
+        engine: soundEngine,
+        voice: soundEngine === "voicestudio" ? vsVoice : undefined
+      });
       await onRefresh();
-      toast(`合成好 ${result.sounds.length} 段试音，听一遍挑最喜欢的点「设为参考音」`);
+      const via = result.engine === "voicestudio" ? "VoiceStudio" : result.engine === "cosy" ? "CosyVoice" : "SparkTTS";
+      const cloned = result.sounds.some((s) => s.cloned);
+      toast(
+        `${via} 合成了 ${result.sounds.length} 段试音${cloned ? "（已按参考音克隆音色）" : ""}，听一遍挑最喜欢的点「设为参考音」`
+      );
     } catch (error) {
       toastError(error);
     } finally {
@@ -1243,8 +1344,121 @@ function AssetInspector({
             </button>
           )}
         </div>
+        {type === "character" && (
+          <div className="field">
+            <label>出图性别（只管画面，不管配音）</label>
+            <div className="row">
+              <select
+                className="select"
+                style={{ width: 120 }}
+                value={asset.sex || ""}
+                onChange={(e) => void saveSex((e.target.value || "") as "male" | "female" | "")}
+              >
+                <option value="">按描述来</option>
+                <option value="male">男</option>
+                <option value="female">女</option>
+              </select>
+              <span style={{ fontSize: 11, color: "var(--faint)" }}>
+                选了就写进提示词做硬约束，压过描述里残留的另一种性别
+              </span>
+            </div>
+          </div>
+        )}
         <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
           出图会存成这个资产的新变体，不会覆盖母版。
+        </div>
+      </div>
+
+      {/* 参考图生图：垫图 + 一句要求 -> 新变体（素材里直接出图，不用去造型室来回切） */}
+      <div className="insp-section" style={{ display: "grid", gap: 10 }}>
+        <div className="row">
+          <strong style={{ fontSize: 12.5 }}>参考图生图</strong>
+          <div className="spacer" />
+          <span className="tag">{i2iFile ? i2iFile.name : activeVariant ? "底图：当前选中的变体" : "底图：封面图"}</span>
+        </div>
+        <div className="field">
+          <label>参考图（可选：点一下选图，或把图拖进来、Ctrl+V 粘贴。不给就用上面那张底图）</label>
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => i2iInput.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                i2iInput.current?.click();
+              }
+            }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              pickI2iFile(e.dataTransfer.files?.[0]);
+            }}
+            onPaste={(e) => {
+              const file = Array.from(e.clipboardData?.files || [])[0];
+              if (file) pickI2iFile(file);
+            }}
+            style={{
+              border: "1px dashed var(--line)",
+              borderRadius: 10,
+              padding: 10,
+              display: "grid",
+              gap: 8,
+              cursor: "pointer",
+              justifyItems: "center",
+              textAlign: "center"
+            }}
+          >
+            <input
+              ref={i2iInput}
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={(e) => pickI2iFile(e.target.files?.[0])}
+            />
+            {i2iPreview ? (
+              <img src={i2iPreview} alt="参考图" style={{ maxWidth: "100%", maxHeight: 200, borderRadius: 8 }} />
+            ) : (
+              <span style={{ fontSize: 11.5, color: "var(--dim)", lineHeight: 1.8 }}>
+                点这里选一张图，或把图片拖进来 / Ctrl+V 粘贴
+                <br />
+                （PNG、JPG 都行）
+              </span>
+            )}
+            {i2iFile && (
+              <span style={{ fontSize: 11, color: "var(--faint)" }}>
+                {i2iFile.name} · {Math.round(i2iFile.size / 1024)} KB
+              </span>
+            )}
+          </div>
+          {i2iFile && (
+            <div className="row">
+              <button
+                className="btn ghost sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setI2iFile(null);
+                }}
+              >
+                清掉参考图
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="field">
+          <label>要改成什么样（写画法：姿势 / 服装 / 光线 / 景别）</label>
+          <textarea
+            className="textarea"
+            rows={4}
+            value={i2iPrompt}
+            placeholder="例如：换成正面半身，浅灰无缝背景，右后侧边缘光，写实电影感，保留脸和纹身"
+            onChange={(e) => setI2iPrompt(e.target.value)}
+          />
+        </div>
+        <div className="row">
+          <button className="btn primary" disabled={i2iBusy || !i2iPrompt.trim()} onClick={() => void runImg2img()}>
+            {i2iBusy ? "出图中…" : "按参考图出图"}
+          </button>
+          <span style={{ fontSize: 11, color: "var(--faint)" }}>结果进变体，不覆盖母版</span>
         </div>
       </div>
 
@@ -1270,7 +1484,7 @@ function AssetInspector({
           </div>
           <div className="voice-grid">
             <div className="field">
-              <label>性别</label>
+              <label>性别（只管配音）</label>
               <select
                 className="select"
                 value={voice.gender || "female"}
@@ -1342,6 +1556,39 @@ function AssetInspector({
             />
             <select
               className="select"
+              style={{ width: 148, flex: "0 0 auto" }}
+              title={
+                vs?.ok
+                  ? `VoiceStudio 服务 ${vs.baseUrl}｜引擎 ${vs.engineName || vs.engine || ""}｜${vs.device || ""}`
+                  : `VoiceStudio 服务没连上（${vs?.baseUrl || "127.0.0.1:3900"}）`
+              }
+              value={soundEngine}
+              onChange={(e) => setSoundEngine(e.target.value as "voicestudio" | "cosy" | "spark")}
+            >
+              <option value="voicestudio">VoiceStudio 服务{vs && !vs.ok ? "（未连上）" : ""}</option>
+              <option value="cosy" disabled={cosy ? !cosy.ok : false}>
+                CosyVoice{cosy && !cosy.ok ? "（不可用）" : ""}
+              </option>
+              <option value="spark">SparkTTS</option>
+            </select>
+            {soundEngine === "voicestudio" && (
+              <select
+                className="select"
+                style={{ width: 150, flex: "0 0 auto" }}
+                title="VoiceStudio 里建好的音色档案；选「引擎默认音」就用它当前的默认嗓音"
+                value={vsVoice}
+                onChange={(e) => setVsVoice(e.target.value)}
+              >
+                <option value="default">引擎默认音</option>
+                {vsVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              className="select"
               style={{ width: 96, flex: "0 0 auto" }}
               value={soundCount}
               onChange={(e) => setSoundCount(Number(e.target.value))}
@@ -1357,8 +1604,24 @@ function AssetInspector({
             </button>
           </div>
           <div style={{ fontSize: 11, color: "var(--faint)", lineHeight: 1.6 }}>
-            走 SparkTTS，按上面四个档位合成；一次可出 1–4 段（每段换种子），听完挑一段点「设为参考音」，之后出片
-            就拿那段音频当音色引用。
+            {soundEngine === "voicestudio" ? (
+              <>
+                直接调 VoiceStudio 服务（{vs?.baseUrl || "127.0.0.1:3900"
+                }{vs?.engine ? `，引擎 ${vs.engineName || vs.engine}` : ""}）：音色用 VoiceStudio
+                里建的档案，语速跟上面的档位走；一次可出 1–4 段。VoiceStudio 关掉就连不上，记得让它开着。
+              </>
+            ) : soundEngine === "cosy" ? (
+              <>
+                CosyVoice3-0.5B（跑 {cosy?.device || "cpu"}）：按音色描述转成指令，一次可出 1–4
+                段（每段换种子）；没设参考音时按上面的性别 / 年龄 / 音高先造一段底声再克隆（男声不会跑成女声），
+                设了参考音就直接垫那段 wav。
+              </>
+            ) : (
+              <>
+                SparkTTS：按上面四个档位合成；一次可出 1–4 段（每段换种子）。听完挑一段点「设为参考音」，
+                之后出片就拿那段音频当音色引用。
+              </>
+            )}
           </div>
           <div className="row">
             <button className="btn ghost sm" disabled={voiceBusy} onClick={() => voiceInput.current?.click()}>
@@ -1386,6 +1649,15 @@ function AssetInspector({
                   {s.label || "试音"}
                 </span>
                 {s.source === "upload" && <span className="tag">上传</span>}
+                {s.engine === "voicestudio" && (
+                  <span className="tag accent" title={`VoiceStudio 音色：${s.vsVoice || "default"}`}>
+                    VoiceStudio{s.vsVoice && s.vsVoice !== "default" ? ` · ${s.vsVoice}` : ""}
+                  </span>
+                )}
+                {s.engine === "cosy" || s.source === "cosyvoice3" ? <span className="tag accent">CosyVoice</span> : null}
+                {s.refSource === "reference" && <span className="tag ok" title="用角色自己的参考音克隆">克隆</span>}
+                {s.refSource === "base" && <span className="tag" title={`按档位造的底声：${s.baseVoice || ""}`}>底声</span>}
+                {s.refSource === "default-clip" && <span className="tag" title="Spark 缺失，退回权重自带提示音">示例音</span>}
                 {s.seconds ? <span className="tag">{s.seconds.toFixed(1)}s</span> : null}
                 <span className="mono">
                   {new Date(s.createdAt).toLocaleString("zh-CN", { hour12: false })}

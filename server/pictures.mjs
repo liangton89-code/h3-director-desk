@@ -23,7 +23,8 @@ export function matchScore(fileName, assetName) {
   const b = normName(assetName);
   if (!a || !b) return 0;
   if (a === b) return 100;
-  if (a.includes(b) || b.includes(a)) return 60 + Math.min(a.length, b.length, 6);
+  // 单字（比如正文里的 "a"）不能靠包含关系去撞 "image" 这种资产名
+  if (Math.min(a.length, b.length) >= 2 && (a.includes(b) || b.includes(a))) return 60 + Math.min(a.length, b.length, 6);
   const shared = tokensOf(fileName).filter((token) => tokensOf(assetName).includes(token));
   if (shared.length >= 2) return 30 + shared.join("").length;
   return 0;
@@ -33,7 +34,20 @@ export function matchScore(fileName, assetName) {
 export function parsePictureList(text) {
   const items = [];
   const re = /(?:图\s*(\d+)|<Picture\s*(\d+)>)\s*[=＝:：]\s*([^\s；;，,、。<]+)/g;
-  const source = String(text || "");
+  // 只认「参考图清单」/「[Reference images]」那一段（含它的下一行）。
+  // 以前扫描全文，正文里 "matching <Picture 3>: a gaunt…" 会被当成「图3=a」，再被 matchScore 撞到 image 资产。
+  const lines = String(text || "").split(/\r?\n/);
+  const chunks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/参考图清单|\[Reference images\]/i.test(lines[i])) continue;
+    chunks.push(lines[i]);
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) break;
+      if (/^\s*(?:[-*•]\s*)?(?:<Picture\s*\d+|图\s*\d+)\s*[=＝:：]/.test(lines[j])) chunks.push(lines[j]);
+      else break;
+    }
+  }
+  const source = chunks.join("\n");
   let hit = re.exec(source);
   while (hit) {
     const no = Number(hit[1] || hit[2]);

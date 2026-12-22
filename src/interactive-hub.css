@@ -1,0 +1,350 @@
+/* 互动影游 · 作品库（独立入口） */
+
+.ivhub {
+  height: 100%;
+  overflow: auto;
+  padding: 22px 26px 40px;
+  background: var(--canvas);
+}
+
+.ivhub-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.ivhub-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 上传文件 → 分析 → 建作品 */
+.iv-modal-wide {
+  width: min(680px, calc(100vw - 48px));
+}
+.iv-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 26px 18px;
+  border: 1px dashed color-mix(in srgb, var(--line) 80%, #fff 10%);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.015);
+  color: var(--dim);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.iv-drop:hover,
+.iv-drop.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.iv-drop.done {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.iv-drop-main {
+  font-size: 13px;
+  color: var(--fg);
+  word-break: break-all;
+}
+.iv-drop-sub {
+  font-size: 11.5px;
+  line-height: 1.6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.iv-analyze {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.iv-analyze-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--fg);
+  flex-wrap: wrap;
+}
+.iv-analyze-nums {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.iv-analyze-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.iv-analyze-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 11.5px;
+  padding: 3px 0;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+}
+.iv-analyze-code {
+  flex: none;
+  color: var(--dim);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+}
+.iv-analyze-title {
+  flex: none;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.iv-analyze-tag {
+  flex: none;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--accent);
+}
+.iv-analyze-line {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iv-analyze-more {
+  font-size: 11px;
+  color: var(--dim);
+  opacity: 0.8;
+}
+.iv-analyze-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #e0b060;
+}
+.ivhub-title {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: 0.4px;
+}
+.ivhub-sub {
+  margin-top: 5px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.ivhub-create {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ivhub-create .ivf {
+  min-width: 220px;
+}
+.ivhub-create-btns {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.ivhub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(258px, 1fr));
+  gap: 16px;
+}
+
+.ivhub-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.ivhub-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  transform: translateY(-1px);
+}
+
+.ivhub-cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: #05060a;
+  cursor: pointer;
+  overflow: hidden;
+}
+.ivhub-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ivhub-cover-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--dim);
+  background: radial-gradient(circle at 50% 40%, rgba(120, 150, 255, 0.14), transparent 65%);
+}
+.ivhub-cover-empty em {
+  font-style: normal;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.ivhub-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px 13px;
+}
+.ivhub-card-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 14.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ivhub-card-title:hover {
+  color: var(--accent);
+}
+.ivhub-card-intro {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+  min-height: 18px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ivhub-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.ivhub-card-stats span {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.ivhub-card-time {
+  font-size: 11px;
+  color: var(--dim);
+  opacity: 0.75;
+}
+.ivhub-card-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ivhub-card-btns a.btn {
+  text-decoration: none;
+}
+
+.ivhub-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 64px 20px;
+  color: var(--dim);
+  font-size: 13px;
+  text-align: center;
+}
+.ivhub-empty-sub {
+  max-width: 420px;
+  line-height: 1.65;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+/* 导入分镜弹窗 */
+.iv-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 4, 8, 0.62);
+  backdrop-filter: blur(3px);
+}
+.iv-modal {
+  width: min(520px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #0b0d13;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.iv-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.iv-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px;
+  overflow: auto;
+}
+.iv-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 15px;
+  border-top: 1px solid var(--line);
+}

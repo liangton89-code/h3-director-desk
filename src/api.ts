@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -69,9 +69,23 @@ export const api = {
     request<{ ok: boolean; topic: StoryTopic; fallback?: boolean; note?: string }>(`/api/projects/${pid}/story/topic-auto`, { method: "POST", ...json(body) }),
   storyApply: (pid: string, body: { number: number; replace?: boolean }) =>
     request<{ ok: boolean; chapters: Chapter[]; project: Project }>(`/api/projects/${pid}/story/apply`, { method: "POST", ...json(body) }),
-  storyAuto: (pid: string, body: { agentKey?: string; sessionId?: string } = {}) =>
+  storyEpisodeSave: (pid: string, body: { number: number; scenes: StoryEpisode["scenes"] }) =>
+    request<{ ok: boolean; episode: StoryEpisode; project: Project }>(`/api/projects/${pid}/story/episode-save`, {
+      method: "POST",
+      ...json(body)
+    }),
+  storyReset: (pid: string, body: { keepSource?: boolean } = {}) =>
+    request<{ ok: boolean; story: StoryData; project: Project }>(`/api/projects/${pid}/story/reset`, {
+      method: "POST",
+      ...json(body)
+    }),
+  storyAuto: (
+    pid: string,
+    body: { agentKey?: string; sessionId?: string; only?: "outline" | "episode" | "review" | "storyboard" | ""; fromEpisode?: number } = {}
+  ) =>
     request<{ ok: boolean; started: boolean } & StoryAutoStatus>(`/api/projects/${pid}/story/auto`, { method: "POST", ...json(body) }),
   storyAutoStatus: (pid: string) => request<{ ok: boolean } & StoryAutoStatus>(`/api/projects/${pid}/story/auto-status`),
+  storyAutoStop: (pid: string) => request<{ ok: boolean } & StoryAutoStatus>(`/api/projects/${pid}/story/auto-stop`, { method: "POST" }),
 
   /* 技能包仓库：80 个 skill 原文 + 六条链路模板，可改可换绑 */
   skills: () => request<{ ok: boolean } & SkillCatalog>("/api/skills"),
@@ -123,15 +137,48 @@ export const api = {
   generateSound: (
     pid: string,
     aid: string,
-    body: { text: string; label?: string; workflowKey?: string; seed?: number; count?: number }
+    body: {
+      text: string;
+      label?: string;
+      workflowKey?: string;
+      seed?: number;
+      count?: number;
+      /** cosy = 本机 CosyVoice3；spark = 本机 Spark-TTS；voicestudio = 直接调 VoiceStudio 服务 */
+      engine?: "voicestudio" | "cosy" | "spark";
+      /** VoiceStudio 的音色档案 id / 名字 */
+      voice?: string;
+    }
   ) =>
-    request<{ ok: boolean; sounds: AssetSound[]; bound: boolean; candidates: boolean }>(
+    request<{ ok: boolean; engine: "voicestudio" | "cosy" | "spark"; sounds: AssetSound[]; bound: boolean; candidates: boolean }>(
       `/api/projects/${pid}/assets/${aid}/sound`,
       {
         ...json(body),
         method: "POST"
       }
     ),
+  voicestudioStatus: () =>
+    request<{
+      ok: boolean;
+      voicestudio: {
+        ok: boolean;
+        reachable: boolean;
+        baseUrl: string;
+        version?: string;
+        device?: string;
+        engine?: string;
+        engineName?: string;
+        error?: string;
+      };
+    }>("/api/voicestudio/status"),
+  voicestudioVoices: () =>
+    request<{ ok: boolean; voices: { id: string; name: string; type: string; description?: string }[]; error?: string }>(
+      "/api/voicestudio/voices"
+    ),
+  cosyStatus: () =>
+    request<{
+      ok: boolean;
+      voice: { ok: boolean; running: boolean; device: string; python: boolean; weights: boolean; model: string; log: string[] };
+    }>("/api/cosy/status"),
   deleteSound: (pid: string, aid: string, sid: string) =>
     request<{ asset: Asset }>(`/api/projects/${pid}/assets/${aid}/sounds/${sid}`, { method: "DELETE" }),
   uploadVoice: (pid: string, aid: string, form: FormData) =>
@@ -250,9 +297,18 @@ export const api = {
       json({})
     ),
 
-  /** 超分 / 修复：把这条片子的视频拉去 RelayVSR 放大（默认 2×） */
-  upscaleShot: (pid: string, sid: string, body: { source?: "preview" | "final"; detail?: number; workflowKey?: string } = {}) =>
-    request<{ job: Job; source: string }>(`/api/projects/${pid}/shots/${sid}/upscale`, json(body)),
+  /** 超分 / 修复：把这条片子的视频拉去放大（relayvsr 通用 2× / refvsr 走 TaoMate-RefVSR 2 步 2K） */
+  upscaleShot: (
+    pid: string,
+    sid: string,
+    body: {
+      source?: "preview" | "final";
+      detail?: number;
+      workflowKey?: string;
+      upscaler?: "relayvsr" | "seedvr2" | "refvsr";
+      scale?: number;
+    } = {}
+  ) => request<{ job: Job; source: string }>(`/api/projects/${pid}/shots/${sid}/upscale`, json(body)),
 
   /** 章级批量超分：把这一章还没超分的镜头一起排队 */
   upscaleChapter: (pid: string, cid: string, body: { onlyMissing?: boolean; source?: "preview" | "final"; detail?: number } = {}) =>
@@ -287,11 +343,33 @@ export const api = {
 export const gen = {
   /** tela 是否可达；没起来时 tela.error 里写着原因 */
   status: () => request<{ ok: boolean; tela: TelaStatus }>("/api/gen/status"),
-  /** 出一张图：同步等落盘，约 30 秒后直接拿结果，没有任务 id 要轮询 */
-  image: (body: { prompt: string; aspect?: string; negative?: string; seed?: number; steps?: number }) =>
-    request<{ ok: boolean; image: GenImage }>("/api/gen/image", json(body)),
-  /** 出图历史：data/out 目录里的图，按修改时间倒序 */
-  library: () => request<{ ok: boolean; items: GenLibraryItem[] }>("/api/gen/library")
+  /** 出一张图：同步等落盘，约 30 秒后直接拿结果，没有任务 id 要轮询。
+   *  带 refs 就是图生图：参考图顺序对应提示词里的 <Picture 1> / <Picture 2>… */
+  image: (body: {
+    prompt: string;
+    aspect?: string;
+    negative?: string;
+    seed?: number;
+    steps?: number;
+    refs?: { name?: string; dataUrl: string }[];
+  }) => request<{ ok: boolean; image: GenImage; i2i?: boolean }>("/api/gen/image", json(body)),
+  /** 图生视频：第一张 refs 当首帧，出 3–15 秒的片子。
+   *  同步等渲染（几分钟），回来直接拿 mp4 地址，没有任务 id 要轮询。 */
+  video: (body: {
+    prompt: string;
+    aspect?: string;
+    seconds?: number;
+    seed?: number;
+    steps?: number;
+    sampler?: string;
+    cfg?: number;
+    audio?: string;
+    refs: { name?: string; dataUrl: string }[];
+  }) => request<{ ok: boolean; video: GenVideo }>("/api/gen/video", json(body)),
+  /** 出图历史：data/out 目录里的图与视频，按修改时间倒序 */
+  library: () => request<{ ok: boolean; items: GenLibraryItem[] }>("/api/gen/library"),
+  /** 在系统文件管理器里打开 data/out；带 file 就在里面选中那个文件 */
+  reveal: (body: { file?: string } = {}) => request<{ ok: boolean; path: string }>("/api/gen/reveal", json(body))
 };
 
 /* ---------------- 工作台自己的剪辑时间线（/api/edits，本机 ffmpeg 导出） ---------------- */
@@ -332,6 +410,12 @@ export const edits = {
 export const tela = {
   status: () => request<TelaStatus>("/api/tela/status"),
   free: () => request<{ ok: boolean }>("/api/tela/free", { method: "POST" }),
+  runtime: () => request<{ ok: boolean; config: TelaRuntimeConfig }>("/api/tela/runtime"),
+  setRuntime: (body: Partial<TelaRuntimeConfig>) =>
+    request<{ ok: boolean; applied: string[]; config: TelaRuntimeConfig }>("/api/tela/runtime", {
+      method: "POST",
+      ...json(body)
+    }),
   updateInfo: () => request<TelaUpdateInfo>("/api/tela/update/info"),
   updateStart: () => request<{ ok: boolean; state: TelaUpdateState }>("/api/tela/update", { method: "POST", ...json({}) }),
   updateStatus: () => request<{ ok: boolean; state: TelaUpdateState }>("/api/tela/update/status"),
@@ -358,7 +442,90 @@ export const photoviews = {
 export const mediaUrl = (projectId: string, rel: string) =>
   `/media/${projectId}/${String(rel).split("\\").join("/")}`;
 
-export const exportUrl = (pid: string) => `/api/projects/${pid}/export`;/* ---------------- 接入任意 agent（/api/agent） ---------------- */
+export const exportUrl = (pid: string) => `/api/projects/${pid}/export`;
+
+/* ---------------- 互动影游（分支剧情工程） ---------------- */
+
+export const interactiveApi = {
+  get: (pid: string) => request<InteractivePayload>(`/api/projects/${pid}/interactive`),
+  save: (pid: string, story: InteractiveStory) =>
+    request<InteractivePayload>(`/api/projects/${pid}/interactive`, { ...json({ story }), method: "PUT" }),
+  build: (pid: string, body: { mode?: "shots" | "blank"; source?: string; chapterIds?: string[] }) =>
+    request<InteractivePayload>(`/api/projects/${pid}/interactive/build`, json(body)),
+  layout: (pid: string) =>
+    request<{ ok: boolean; story: InteractiveStory; stats: InteractiveStats }>(`/api/projects/${pid}/interactive/layout`, json({})),
+  syncMedia: (pid: string, source: string) =>
+    request<{ ok: boolean; story: InteractiveStory; changed: number; stats: InteractiveStats }>(
+      `/api/projects/${pid}/interactive/sync-media`,
+      json({ source })
+    ),
+  playUrl: (pid: string, stamp = Date.now()) => `/api/projects/${pid}/interactive/play?t=${stamp}`,
+  exportUrl: (pid: string) => `/api/projects/${pid}/interactive/export`
+};
+
+/* ---------------- 互动影游作品库（独立于短剧项目） ---------------- */
+
+export const interactiveGames = {
+  list: () => request<{ ok: boolean; games: InteractiveGame[] }>("/api/interactive/games"),
+  create: (body: { title?: string; intro?: string; aspect?: Aspect }) =>
+    request<{ ok: boolean; game: InteractiveGame }>("/api/interactive/games", json(body)),
+  get: (gid: string) => request<InteractiveGamePayload>(`/api/interactive/games/${gid}`),
+  save: (
+    gid: string,
+    body: { story?: InteractiveStory; title?: string; intro?: string; aspect?: Aspect }
+  ) => request<InteractiveGamePayload>(`/api/interactive/games/${gid}`, { ...json(body), method: "PUT" }),
+  rename: (gid: string, body: { title?: string; intro?: string }) =>
+    request<{ ok: boolean; game: InteractiveGame }>(`/api/interactive/games/${gid}`, { ...json(body), method: "PUT" }),
+  remove: (gid: string) =>
+    request<{ ok: boolean }>(`/api/interactive/games/${gid}`, { method: "DELETE" }),
+  duplicate: (gid: string) =>
+    request<{ ok: boolean; game: InteractiveGame }>(`/api/interactive/games/${gid}/duplicate`, json({})),
+  importShots: (gid: string, body: { projectId: string; mode?: "replace" | "append"; source?: string; chapterIds?: string[] }) =>
+    request<InteractiveGamePayload & { imported: number }>(`/api/interactive/games/${gid}/import`, json(body)),
+  syncMedia: (gid: string, source: string) =>
+    request<{ ok: boolean; story: InteractiveStory; changed: number; stats: InteractiveStats; files: InteractiveMediaFile[] }>(
+      `/api/interactive/games/${gid}/sync-media`,
+      json({ source })
+    ),
+  layout: (gid: string) =>
+    request<{ ok: boolean; story: InteractiveStory; stats: InteractiveStats }>(`/api/interactive/games/${gid}/layout`, json({})),
+  files: (gid: string) => request<{ ok: boolean; files: InteractiveMediaFile[] }>(`/api/interactive/games/${gid}/files`),
+  playUrl: (gid: string, stamp = Date.now()) => `/api/interactive/games/${gid}/play?t=${stamp}`,
+  exportUrl: (gid: string) => `/api/interactive/games/${gid}/export`,
+  sources: () => request<{ ok: boolean; projects: InteractiveSource[] }>("/api/interactive/sources"),
+  /** 只分析不落盘：先看看切成了几场、认了多少台词 */
+  analyze: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ ok: boolean; analysis: InteractiveAnalysis }>("/api/interactive/analyze", { method: "POST", body: form });
+  },
+  /** 上传文件直接建一件作品 */
+  fromFile: (file: File, opts: { title?: string; aspect?: Aspect; branch?: string; interval?: number; intro?: string }) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (opts.title) form.append("title", opts.title);
+    if (opts.aspect) form.append("aspect", opts.aspect);
+    if (opts.branch) form.append("branch", opts.branch);
+    if (opts.interval) form.append("interval", String(opts.interval));
+    if (opts.intro) form.append("intro", opts.intro);
+    return request<InteractiveGamePayload & { analysis: InteractiveAnalysis }>("/api/interactive/games/from-file", {
+      method: "POST",
+      body: form
+    });
+  },
+  /** 把上传的文件并进现有作品 */
+  importFile: (gid: string, file: File, opts: { mode?: "replace" | "append"; branch?: string; interval?: number }) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (opts.mode) form.append("mode", opts.mode);
+    if (opts.branch) form.append("branch", opts.branch);
+    if (opts.interval) form.append("interval", String(opts.interval));
+    return request<InteractiveGamePayload & { imported: number; analysis: InteractiveAnalysis }>(
+      `/api/interactive/games/${gid}/import-file`,
+      { method: "POST", body: form }
+    );
+  }
+};/* ---------------- 接入任意 agent（/api/agent） ---------------- */
 
 export const agent = {
   info: () => request<{ ok: boolean; agent: AgentInfo }>("/api/agent"),
@@ -366,5 +533,11 @@ export const agent = {
     if (!res.ok) throw new Error("读不到接入说明（" + res.status + "）");
     return res.text();
   }),
-  status: () => request<{ ok: boolean; status: AgentLinkStatus }>("/api/agent/status")
+  status: () => request<{ ok: boolean; status: AgentLinkStatus }>("/api/agent/status"),
+  /** 删掉不要的副驾（按 key + 名字一起记，下次报到也不会自己回来） */
+  hide: (body: { key?: string; name?: string; label?: string }) =>
+    request<{ ok: boolean; status: AgentLinkStatus }>("/api/agent/clients/hide", json(body)),
+  /** 把删掉的副驾放回列表 */
+  unhide: (body: { key?: string; name?: string; label?: string }) =>
+    request<{ ok: boolean; status: AgentLinkStatus }>("/api/agent/clients/unhide", json(body))
 };

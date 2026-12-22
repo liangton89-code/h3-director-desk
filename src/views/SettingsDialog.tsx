@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agent as agentApi, tela as telaApi } from "../api";
-import { linkDetail, linkText } from "../agentLink";
+import { agoText, linkDetail, linkText } from "../agentLink";
 import { toast, toastError } from "../toast";
-import type { AgentLinkStatus, TelaScanResult, TelaUpdateInfo, TelaUpdateState } from "../types";
+import type { AgentLinkClient, AgentLinkStatus, TelaRuntimeConfig, TelaScanResult, TelaUpdateInfo, TelaUpdateState } from "../types";
 
 /** 接入说明只取一次，弹窗和引导共用 */
 let docPromise: Promise<string> | null = null;
@@ -60,6 +60,134 @@ function ConnectDoc({ link, compact = false }: { link: AgentLinkStatus | null; c
   );
 }
 
+/** AI 副驾列表：谁在连、各带多少工具，不要的直接删（删掉的可以再放回来） */
+function CopilotList({ link, onChange }: { link: AgentLinkStatus | null; onChange?: (next: AgentLinkStatus) => void }) {
+  const [status, setStatus] = useState<AgentLinkStatus | null>(link);
+  const [busy, setBusy] = useState("");
+  const [restoring, setRestoring] = useState(false);
+
+  const keep = useCallback(
+    (next: AgentLinkStatus) => {
+      setStatus(next);
+      onChange?.(next);
+    },
+    [onChange]
+  );
+
+  const load = useCallback(async () => {
+    try {
+      const res = await agentApi.status();
+      setStatus(res.status);
+    } catch {
+      /* 后端重启时忽略，下一次轮询会补上 */
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const rows = status?.clients || [];
+  const hiddenCount = Math.max(status?.hidden?.names.length || 0, status?.hidden?.keys.length || 0);
+  // 内置通道不在这里删：直连模型、豆包（豆包既可能是虚拟条目，也可能是桌面端窗口报到的那条）
+  const builtin = (row: AgentLinkClient) =>
+    Boolean(row.virtual) || row.key === "api" || row.key === "doubao" || /^(豆包|doubao)$/i.test(String(row.name || ""));
+  const subText = (row: AgentLinkClient) => {
+    if (builtin(row)) {
+      const via = /豆包|doubao/i.test(String(row.name || "")) ? "桌面端窗口通道" : "工作台自带的直连模型";
+      return `${via}${row.tools ? ` · ${row.tools} 个工具` : ""}`;
+    }
+    return `pid ${row.pid}${row.tools ? ` · ${row.tools} 个工具` : " · 还没报工具"}`;
+  };
+
+  const remove = async (row: AgentLinkClient) => {
+    const title = row.label || row.name || "这个副驾";
+    const ok = window.confirm(
+      `删掉「${title}」？\n\n它不会再出现在副驾列表里（同名客户端下次接入也不会自己回来），工作台本身不受影响。删错了可以点右上「取消屏蔽」放回来。`
+    );
+    if (!ok) return;
+    setBusy(row.key);
+    try {
+      const res = await agentApi.hide({ key: row.key, name: row.name, label: row.label });
+      keep(res.status);
+      toast(`已删除副驾：${title}`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const restoreAll = async () => {
+    if (!status?.hidden) return;
+    setRestoring(true);
+    try {
+      const keys = [...status.hidden.keys];
+      const names = [...status.hidden.names];
+      let next: AgentLinkStatus | null = null;
+      for (const name of names) next = (await agentApi.unhide({ name })).status;
+      for (const key of keys) next = (await agentApi.unhide({ key })).status;
+      if (!names.length && !keys.length) next = (await agentApi.status()).status;
+      if (next) keep(next);
+      toast("已取消屏蔽，那个副驾下次接入会重新出现");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  return (
+    <div className="copilot-panel">
+      <div className="copilot-head">
+        <span className={`agent-state ${status?.state || ""}`} title={linkDetail(status)}>
+          <i className="engine-dot" />
+          {status ? `共 ${rows.length} 个副驾 · ${status.online} 个在线` : "读取中…"}
+        </span>
+        <span className="spacer" />
+        {hiddenCount > 0 && (
+          <button className="btn ghost sm" onClick={() => void restoreAll()} disabled={restoring}>
+            {restoring ? "处理中…" : `取消屏蔽（${hiddenCount}）`}
+          </button>
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="hint">还没有副驾接入。把下面的接入说明给一个支持 MCP 的 agent，它启动后就会出现在这里。</p>
+      ) : (
+        <ul className="copilot-list">
+          {rows.map((row) => (
+            <li className="copilot-row" key={row.key}>
+              <i className={`copilot-dot${row.online ? " on" : ""}`} />
+              <div className="copilot-main">
+                <div className="copilot-name">
+                  {row.label || row.name || "未报名 agent"}
+                  {builtin(row) && <em className="copilot-tag">内置</em>}
+                  {row.online ? null : <span className="copilot-tag off">断开</span>}
+                </div>
+                <div className="copilot-sub">
+                  {subText(row)}
+                  {row.online ? " · 在线" : ` · ${agoText(row.ageSec)}断开`}
+                </div>
+              </div>
+              {builtin(row) ? null : (
+                <button className="btn ghost sm copilot-del" onClick={() => void remove(row)} disabled={busy === row.key}>
+                  {busy === row.key ? "删除中…" : "删除"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="hint">
+        删除只是把这条从列表里屏蔽，不动那个 agent 自己的配置，也不影响工作台；删掉的名字以后报到也不会自己回来，想用了点右上「取消屏蔽」。内置通道（直连模型 / 豆包）不在这里删。
+      </p>
+    </div>
+  );
+}
+
 /** 模型服务：tela 更新（按本机构建下载替换）+ 按当前配置补齐模型 */
 function ModelService() {
   const [info, setInfo] = useState<TelaUpdateInfo | null>(null);
@@ -67,6 +195,8 @@ function ModelService() {
   const [starting, setStarting] = useState(false);
   const [scan, setScan] = useState<TelaScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [rt, setRt] = useState<TelaRuntimeConfig | null>(null);
+  const [rtSaving, setRtSaving] = useState(false);
   const wasRunning = useRef(false);
 
   const loadInfo = useCallback(async () => {
@@ -76,6 +206,13 @@ function ModelService() {
       setState(data.state);
     } catch (error) {
       toastError(error);
+    }
+    // 运行配置（加速开关）单独取：老引擎没有这个接口时不该拖垮整块面板
+    try {
+      const runtime = await telaApi.runtime();
+      setRt(runtime.config);
+    } catch {
+      /* 忽略 */
     }
   }, []);
 
@@ -128,6 +265,24 @@ function ModelService() {
     }
   };
 
+  const applyRuntime = async () => {
+    if (!rt) return;
+    const ok = window.confirm(
+      "这几项是 tela 引擎的启动参数：保存后会停掉当前引擎（正在渲染的任务会失败），下次出片按新参数重起。继续？"
+    );
+    if (!ok) return;
+    setRtSaving(true);
+    try {
+      const res = await telaApi.setRuntime(rt);
+      setRt(res.config);
+      toast(`已应用：${res.applied.join("、")}，下次出片生效`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setRtSaving(false);
+    }
+  };
+
   const running = Boolean(state?.running);
   const local = info?.local;
   const latest = info?.latest;
@@ -159,6 +314,67 @@ function ModelService() {
         <span>模型：</span>
         <b>{info ? (info.missingModels ? `缺 ${info.missingModels} 个` : "已齐") : "检查中…"}</b>
       </div>
+      {rt && (
+        <div className="model-runtime">
+          <div className="model-line">
+            <span>加速：</span>
+            <select
+              className="input"
+              style={{ width: "auto" }}
+              value={rt.stepCache}
+              onChange={(e) => setRt({ ...rt, stepCache: e.target.value })}
+            >
+              <option value="liteca">step cache：liteca（≥10 步确定性采样器，1.7–1.9×）</option>
+              <option value="off">step cache：关</option>
+              <option value="reuse">step cache：reuse</option>
+              <option value="tea">step cache：tea</option>
+              <option value="taylor">step cache：taylor</option>
+              <option value="reuse+tea">step cache：reuse+tea</option>
+              <option value="reuse+taylor">step cache：reuse+taylor</option>
+            </select>
+            <select
+              className="input"
+              style={{ width: "auto" }}
+              value={rt.spectral}
+              onChange={(e) => setRt({ ...rt, spectral: e.target.value })}
+            >
+              <option value="off">spectral：关</option>
+              <option value="on">spectral：on（粗到细 DCT，偏 T2V）</option>
+              <option value="speed">spectral：speed（参照潜变量也缩，Ref2VA / Remake）</option>
+            </select>
+            <select
+              className="input"
+              style={{ width: "auto" }}
+              value={rt.videoCodec}
+              onChange={(e) => setRt({ ...rt, videoCodec: e.target.value })}
+            >
+              <option value="auto">编码：自动（libx264）</option>
+              <option value="h264_nvenc">编码：h264_nvenc（preset {rt.videoPreset}）</option>
+              <option value="libx264">编码：libx264</option>
+            </select>
+            <select
+              className="input"
+              style={{ width: "auto" }}
+              value={rt.idleUnloadSec}
+              onChange={(e) => setRt({ ...rt, idleUnloadSec: e.target.value })}
+              title="tela 0.5.26 起：daemon 空闲这么久就卸掉权重还显存。关掉就只能手动掐进程"
+            >
+              <option value="0">空闲卸载：关</option>
+              <option value="120">空闲 2 分钟卸权重</option>
+              <option value="180">空闲 3 分钟卸权重</option>
+              <option value="300">空闲 5 分钟卸权重</option>
+              <option value="600">空闲 10 分钟卸权重</option>
+            </select>
+            <button className="btn sm" onClick={() => void applyRuntime()} disabled={rtSaving || running}>
+              {rtSaving ? "应用中…" : "应用（重启引擎）"}
+            </button>
+          </div>
+          <div className="label">
+            liteca 只在 ≥10 步 + 确定性采样器（euler / dpmpp_2m / res_multistep / piflow）生效，6 步 Pika、lcm、SDE
+            系列会被 tela 自动跳过；空闲卸载要 0.5.26 以上（当前 {rt.version || "未知"}）；改任意一项都会停掉当前引擎。
+          </div>
+        </div>
+      )}
       <div className="model-actions">
         {noTela && <span className="hint err">本机还没有 tela，需要先下载安装</span>}
         {!noTela && missing > 0 && <span className="hint err">本机缺少 {missing} 个模型文件</span>}
@@ -227,7 +443,16 @@ const SECTIONS = [
 
 type SectionKey = (typeof SECTIONS)[number]["key"];
 
-export function SettingsDialog({ link, onClose }: { link: AgentLinkStatus | null; onClose: () => void }) {
+export function SettingsDialog({
+  link,
+  onLinkChange,
+  onClose
+}: {
+  link: AgentLinkStatus | null;
+  /** 设置里删/恢复副驾后把最新状态回给外面，顶栏和副驾面板立刻同步 */
+  onLinkChange?: (next: AgentLinkStatus) => void;
+  onClose: () => void;
+}) {
   const [section, setSection] = useState<SectionKey>("support");
 
   return (
@@ -265,6 +490,7 @@ export function SettingsDialog({ link, onClose }: { link: AgentLinkStatus | null
 
           {section === "agent" && (
             <section className="settings-section">
+              <CopilotList link={link} onChange={onLinkChange} />
               <ConnectDoc link={link} />
             </section>
           )}

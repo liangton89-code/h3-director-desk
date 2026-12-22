@@ -50,3 +50,10 @@ scripts/*
 
 # tela 引擎（二进制 + 45 GB 权重，不进仓库）
 /.tela/
+
+# 本机私人项目资料 / 大体积构建产物，不进仓库
+/sq_v2_build/
+/商丘文旅_*/
+/Specs效应_全华人版_逐镜头参考.jpg
+/CopilotDock.tsx
+/Specs效应_*

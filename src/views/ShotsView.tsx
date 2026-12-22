@@ -738,6 +738,8 @@ function Stage({
   const [matBusy, setMatBusy] = useState(false);
   const matInput = useRef<HTMLInputElement | null>(null);
   const [upBusy, setUpBusy] = useState(false);
+  /** 超分引擎：relayvsr 是通用 2×；refvsr 是 TaoMate-RefVSR 的 2 步 2K（参照引导，吃 Ref2VA 基座） */
+  const [upEngine, setUpEngine] = useState<"relayvsr" | "refvsr">("relayvsr");
   const [editBusy, setEditBusy] = useState(false);
   const editClips = shot.edit?.clips || [];
   /** 某个版本的总时长（秒），用来限制裁切范围 */
@@ -770,6 +772,18 @@ function Stage({
   const lastShotJob = jobs.find((j) => j.shotId === shot.id && (j.kind === "preview" || j.kind === "final"));
   const failedJob = !previewJob && !finalJob && lastShotJob?.status === "error" ? lastShotJob : undefined;
 
+  // 生成时长只算「真在算片」那一段：启动中（冷起 tela / 落参考图 / 查显存）显示已等多久，
+  // 开算以后跳成生成秒数，两次数字分开算，不把启动时间混进生成时长。
+  const activeJob = previewJob || finalJob;
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeJob || activeJob.status !== "running") return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [activeJob?.id, activeJob?.status]);
+  const activeEngine = activeJob ? (activeJob.engine === "tela" ? "tela" : activeJob.workflowKey) : "";
+  const genSeconds = activeJob?.renderStartedAt ? Math.max(0, (nowTick - activeJob.renderStartedAt) / 1000) : 0;
+
   /** 取消正在跑的这一条（tela 掐 daemon） */
   const cancelRunning = async () => {
     const job = previewJob || finalJob;
@@ -787,8 +801,12 @@ function Stage({
     setUpBusy(true);
     try {
       const source = shot.preview?.rel ? "preview" : "final";
-      await api.upscaleShot(project.id, shot.id, { source });
-      toast("已排上超分（RelayVSR 2×），出好会填进这一镜");
+      await api.upscaleShot(project.id, shot.id, { source, upscaler: upEngine });
+      toast(
+        upEngine === "refvsr"
+          ? "已排上 RefVSR 2K（潜变量放大 + 2 步补细节），出好会填进这一镜"
+          : "已排上超分（RelayVSR 2×），出好会填进这一镜"
+      );
       await onRefresh();
     } catch (error) {
       toastError(error);
@@ -1041,7 +1059,10 @@ function Stage({
                 {previewJob ? "预览" : "生产"} {previewJob?.status === "queued" || finalJob?.status === "queued" ? "排队中" : "渲染中"}
               </span>
               <span className="mono" style={{ fontSize: 11.5, color: "var(--faint)" }}>
-                {(previewJob || finalJob)!.elapsed}s · {(previewJob || finalJob)!.engine === "tela" ? "tela" : (previewJob || finalJob)!.workflowKey}
+                {genSeconds > 0
+                  ? `生成 ${genSeconds.toFixed(1)}s`
+                  : `启动中 · 已等 ${(previewJob || finalJob)!.elapsed}s`}{" "}
+                · {activeEngine}
               </span>
               <div className="progress">
                 <i />
@@ -1077,6 +1098,19 @@ function Stage({
                     {v.length ? (
                       <span className="mono">
                         {(v.length / 24).toFixed(1)}s · {v.length} 帧
+                      </span>
+                    ) : null}
+                    {v.renderMs ? (
+                      <span
+                        className={`tag${latest ? " accent" : ""}`}
+                        title={
+                          v.hotServed === false
+                            ? `生成耗时 ${(v.renderMs / 1000).toFixed(1)}s（只算算片，不含启动；这次冷启 ${((v.startupMs || 0) / 1000).toFixed(1)}s 未计入）`
+                            : `生成耗时 ${(v.renderMs / 1000).toFixed(1)}s，吃的是热 daemon，没有启动开销`
+                        }
+                      >
+                        生成 {(v.renderMs / 1000).toFixed(1)}s
+                        {v.hotServed === false && v.startupMs ? `（+启动 ${(v.startupMs / 1000).toFixed(1)}s）` : ""}
                       </span>
                     ) : null}
                     <span className="mono">{v.engine === "tela" ? "tela" : v.workflowKey}</span>
@@ -1452,13 +1486,28 @@ function Stage({
         <button className="btn" onClick={onGoStudio}>
           去生产台
         </button>
+        <select
+          className="input"
+          style={{ width: "auto" }}
+          value={upEngine}
+          onChange={(e) => setUpEngine(e.target.value === "refvsr" ? "refvsr" : "relayvsr")}
+          disabled={upBusy || !!upscaleJob}
+          title="RefVSR：TaoMate 的 2 步 2K 超分，靠潜变量放大器抬分辨率，只到两倍、比 SeedVR2 快；RelayVSR：通用 2×"
+        >
+          <option value="relayvsr">RelayVSR 2×</option>
+          <option value="refvsr">RefVSR 2K</option>
+        </select>
         <button
           className="btn"
           onClick={() => void runUpscale()}
           disabled={!videoSrc || upBusy || !!upscaleJob}
-          title="把这条片子拉到 RelayVSR 做成 2 倍分辨率（检查完再交付）"
+          title={
+            upEngine === "refvsr"
+              ? "TaoMate-RefVSR：最好在 480p 左右的草稿上跑，出 2 步 2K（需要 Ref2VA 基座，会自动停掉 daemon 让显存）"
+              : "把这条片子拉到 RelayVSR 做成 2 倍分辨率（检查完再交付）"
+          }
         >
-          <IconSpark size={13} /> {upscaleJob ? "超分中…" : "2× 超分"}
+          <IconSpark size={13} /> {upscaleJob ? "超分中…" : upEngine === "refvsr" ? "2K 超分" : "2× 超分"}
         </button>
         <button
           className="btn ghost"
