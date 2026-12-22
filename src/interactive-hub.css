@@ -1396,6 +1396,12 @@
   font-size: 12px;
 }
 
+/* 206px 装不下关号胶囊 + 关名 + 镜数 + 两个关按钮：窄了就把关上的两个按钮和镜数收掉，关名留两行 */
+.gnv.tight .chapter-head .btn,
+.gnv.tight .chapter-head .count {
+  display: none;
+}
+
 .gnv.tight .chapter-head .cname {
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
 }

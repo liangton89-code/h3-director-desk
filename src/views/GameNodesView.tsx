@@ -61,18 +61,36 @@ export function GameNodesView({
   const [width, setWidth] = useState(0);
   const [inspOpen, setInspOpen] = useState(true);
   const boxRef = useRef<ResizeObserver | null>(null);
+  const boxEl = useRef<HTMLDivElement | null>(null);
   const tight = width > 0 && width < 980;
   const narrow = width > 0 && width < 1200;
   /** 数据还没到时不渲染三栏，所以宽度要挂在 ref 回调上量，不能用挂载时跑一次的 effect */
   const attachBox = useCallback((node: HTMLDivElement | null) => {
     boxRef.current?.disconnect();
-    if (!node || typeof ResizeObserver === "undefined") return;
+    boxEl.current = node;
+    if (!node) return;
+    setWidth(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(node);
     boxRef.current = observer;
   }, []);
 
-  useEffect(() => () => boxRef.current?.disconnect(), []);
+  /* 窗口在后台/被遮挡时 ResizeObserver 回调会被浏览器压住，宽度就一直是 0（三栏被挤成一条）。
+     再加一道同步量宽：resize 时量一次，另用低频定时器兜底。 */
+  useEffect(() => {
+    const measure = () => {
+      const el = boxEl.current;
+      if (el) setWidth(el.getBoundingClientRect().width);
+    };
+    window.addEventListener("resize", measure);
+    const timer = window.setInterval(measure, 500);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.clearInterval(timer);
+      boxRef.current?.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     setInspOpen(!tight);
