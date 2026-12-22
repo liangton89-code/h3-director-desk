@@ -11,6 +11,8 @@ import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
 import { InteractiveView } from "./views/InteractiveView";
+import { GameAssetsView } from "./views/GameAssetsView";
+import { GameNodesView } from "./views/GameNodesView";
 import { InteractiveHubView } from "./views/InteractiveHubView";
 import { StudioView } from "./views/StudioView";
 import { PrecheckDialog } from "./views/PrecheckDialog";
@@ -69,6 +71,8 @@ export default function App() {
   const [project, setProject] = useState<Project | null>(null);
   // 互动影游是独立作品，不挂在短剧项目下
   const [game, setGame] = useState<InteractiveGame | null>(null);
+  /** 从作品的分镜表 / 资产库点进编辑器时要定位的节点 */
+  const [gameFocus, setGameFocus] = useState("");
   /** 作品列表：项目管理里也要能看到这些作品（和它们的素材），不然建完不知道去哪儿找 */
   const [games, setGames] = useState<InteractiveGame[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -409,7 +413,7 @@ export default function App() {
             key={key}
             className={`rail-btn${tab === key ? " active" : ""}`}
             onClick={() => setTab(key)}
-            disabled={!project && !STANDALONE.includes(key)}
+            disabled={!project && !game && !STANDALONE.includes(key)}
           >
             <Icon size={19} />
             <span className="tip">{label}</span>
@@ -428,7 +432,23 @@ export default function App() {
       <div className="main">
         <header className="topbar">
           <h2>{TAB_TITLE[tab]}</h2>
-          {project && <span className="sub">/ {project.title}</span>}
+          {game ? (
+            <span className="sub">/ 互动影游 / {game.title}</span>
+          ) : (
+            project && <span className="sub">/ {project.title}</span>
+          )}
+          {game && (
+            <button
+              className="btn ghost sm"
+              title="回到短剧项目的上下文：资产库、分镜编辑台跟着切回去"
+              onClick={() => {
+                setGame(null);
+                setGameFocus("");
+              }}
+            >
+              回短剧项目
+            </button>
+          )}
           <div className="topbar-right">
             {runningTask ? (
               <div
@@ -473,7 +493,7 @@ export default function App() {
                 服务已断开
               </span>
             )}
-            {project && (
+            {project && !game && (
               <button
                 className="btn ghost sm"
                 title="在资源管理器里打开这个项目的文件夹（素材、预览、成品都在里面）"
@@ -487,7 +507,7 @@ export default function App() {
                 <IconFolder size={14} /> 打开文件夹
               </button>
             )}
-            {project && (
+            {project && !game && (
               <a className="btn ghost sm" href={`/api/projects/${project.id}/export`} title="打包导出整个项目（含素材与视频）">
                 <IconDownload size={14} /> 导出 zip
               </a>
@@ -538,6 +558,7 @@ export default function App() {
               }}
               onOpen={openProject}
               onOpenGame={(gid) => {
+                setGameFocus("");
                 setGame(games.find((item) => item.id === gid) || null);
                 setTab("interactive");
                 void reloadGames().then((list) => {
@@ -547,6 +568,7 @@ export default function App() {
               }}
               onNewGame={() => {
                 setGame(null);
+                setGameFocus("");
                 setTab("interactive");
               }}
             />
@@ -569,7 +591,7 @@ export default function App() {
             <div className="empty">还没有选项目</div>
           )}
 
-          {tab === "assets" && !project && (
+          {tab === "assets" && !project && !game && (
             <div className="shelf" style={{ padding: 18 }}>
               <div className="shelf-head">
                 <div>
@@ -583,7 +605,7 @@ export default function App() {
 
           {tab === "skills" && <SkillsView />}
 
-          {project && tab === "story" && (
+          {project && !game && tab === "story" && (
             <StoryView
               project={project}
               setProject={setProject}
@@ -594,7 +616,17 @@ export default function App() {
             />
           )}
 
-          {project && tab === "assets" && (
+          {tab === "assets" && game && (
+            <GameAssetsView
+              game={game}
+              onOpenEditor={(nodeId) => {
+                setGameFocus(nodeId || "");
+                setTab("interactive");
+              }}
+            />
+          )}
+
+          {project && !game && tab === "assets" && (
             <AssetsView
               project={project}
               setProject={setProject}
@@ -605,7 +637,21 @@ export default function App() {
             />
           )}
 
-          {project && tab === "shots" && (
+          {tab === "shots" && game && (
+            <GameNodesView
+              game={game}
+              onOpenNode={(nodeId) => {
+                setGameFocus(nodeId);
+                setTab("interactive");
+              }}
+              onOpenEditor={() => {
+                setGameFocus("");
+                setTab("interactive");
+              }}
+            />
+          )}
+
+          {project && !game && tab === "shots" && (
             <ShotsView
               project={project}
               setProject={setProject}
@@ -618,7 +664,7 @@ export default function App() {
             />
           )}
 
-          {project && tab === "director" && (
+          {project && !game && tab === "director" && (
             <Director3DView
               project={project}
               setProject={setProject}
@@ -630,13 +676,35 @@ export default function App() {
 
           {tab === "interactive" &&
             (game ? (
-              <InteractiveView game={game} onBack={() => setGame(null)} />
+              <InteractiveView game={game} focusNodeId={gameFocus} onBack={() => { setGame(null); setGameFocus(""); }} />
             ) : (
-              <InteractiveHubView onOpen={(next) => setGame(next)} />
+              <InteractiveHubView onOpen={(next) => { setGameFocus(""); setGame(next); }} />
             ))}
 
-          {project && tab === "studio" && (
+          {project && !game && tab === "studio" && (
             <StudioView project={project} setProject={setProject} jobs={jobs} />
+          )}
+
+          {game && (tab === "story" || tab === "director" || tab === "studio") && (
+            <div className="empty">
+              <p>
+                现在在作品《{game.title}》里，{TAB_TITLE[tab]} 属于短剧项目。
+              </p>
+              <div className="row" style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                <button className="btn primary" onClick={() => setTab("interactive")}>
+                  回作品编辑器
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={() => {
+                    setGame(null);
+                    setGameFocus("");
+                  }}
+                >
+                  回短剧项目{project ? ` · ${project.title}` : ""}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -666,3 +734,4 @@ export default function App() {
     </div>
   );
 }
+

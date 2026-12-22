@@ -59,6 +59,15 @@ Windows 一键启动网页版：双击仓库根目录的 `一键启动工作台.
 - **试音**：`.tts/` 下的 Spark-TTS 运行时（`SPARK_HOME` 可覆盖）。
 - **ffmpeg**：放 PATH 里，或用 `FFMPEG_PATH` / `FFPROBE_PATH` 指过去。
 
+## 更新到最新版
+
+设置 →「工作台更新」里点「重新检查」，会同时做两件事：读 GitHub 上最新 Release 的版本号，和（源码版）`git fetch` 后跟 `origin/<当前分支>` 比提交。
+
+- **安装版**（安装包跑起来的）：跟 Release 版本比，有新版就「下载安装包」下到 `data/updates/`，再「打开安装包」走 NSIS 向导，装完重开工作台。
+- **源码版**（git 仓库里 `npm run dev` / `start` 跑起来的）：显示落后多少个提交、改了哪些文件，点「拉取并重建」执行 `git pull --ff-only` → 需要时 `npm install` → 需要时 `npm run build`。有未提交改动时会拒绝执行，先 commit 或 stash。
+
+对应接口：`GET /api/app/update/info`、`POST /api/app/update/download`、`GET /api/app/update/status`、`POST /api/app/update/install`、`POST /api/app/update/git`。下载源按 `ghfast.top` → `gh-proxy.com` → `github.com` 依次重试。
+
 ## 栏目说明
 
 **创作流程**：把「一句话想法」或导入的剧本变成可拍内容。四步：选题 → 创作大纲 → 分集剧本 → 审核；支持导入剧本解析、项目速览、单集查看；生成时按技能包里的规则执行（由 AI 副驾完成）。之后可把选定集导入分镜编辑台。

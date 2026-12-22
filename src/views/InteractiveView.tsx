@@ -79,7 +79,16 @@ function nodeTargets(node: IStoryNode): { id: string; kind: string }[] {
   return list.filter((item) => (seen.has(item.id + item.kind) ? false : (seen.add(item.id + item.kind), true)));
 }
 
-export function InteractiveView({ game, onBack }: { game: InteractiveGame; onBack: () => void }) {
+export function InteractiveView({
+  game,
+  focusNodeId,
+  onBack
+}: {
+  game: InteractiveGame;
+  /** 从分镜编辑台 / 资产库点进某个节点时，直接选中它 */
+  focusNodeId?: string;
+  onBack: () => void;
+}) {
   const [story, setStory] = useState<InteractiveStory | null>(null);
   const [stats, setStats] = useState<InteractiveStats | null>(null);
   const [issues, setIssues] = useState<InteractiveIssue[]>([]);
@@ -114,13 +123,20 @@ export function InteractiveView({ game, onBack }: { game: InteractiveGame; onBac
       setIssues(res.issues);
       setFiles(res.files || []);
       setDirty(false);
-      setSelectedId((prev) => (res.story.nodes.some((n) => n.id === prev) ? prev : res.story.startNodeId));
+      const want =
+        focusNodeId && res.story.nodes.some((node) => node.id === focusNodeId) ? focusNodeId : "";
+      if (want) {
+        setTab("node");
+        setSelectedId(want);
+      } else {
+        setSelectedId((prev) => (res.story.nodes.some((n) => n.id === prev) ? prev : res.story.startNodeId));
+      }
     } catch (error) {
       toastError(error);
     } finally {
       setLoading(false);
     }
-  }, [game.id]);
+  }, [game.id, focusNodeId]);
 
   useEffect(() => {
     void load();

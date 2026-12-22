@@ -443,6 +443,8 @@ function WorkbenchUpdate() {
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState("");
   const [showNotes, setShowNotes] = useState(false);
+  /** 读不到更新接口：说明后端还是旧版本（新加的路由要重启工作台才在） */
+  const [stale, setStale] = useState(false);
   const wasRunning = useRef(false);
 
   const load = useCallback(async (refresh = false) => {
@@ -451,8 +453,11 @@ function WorkbenchUpdate() {
       const data = await appUpdate.info(refresh);
       setInfo(data);
       setState(data.state);
-    } catch (error) {
-      toastError(error);
+      // 面板重新打开时任务可能还在后台跑，轮询要看这个判断
+      wasRunning.current = Boolean(data.state?.running);
+      setStale(false);
+    } catch {
+      setStale(true);
     } finally {
       setChecking(false);
     }
@@ -468,6 +473,8 @@ function WorkbenchUpdate() {
     void load();
     let alive = true;
     const timer = window.setInterval(async () => {
+      // 没在跑任务就不轮询，省得白读磁盘
+      if (!wasRunning.current) return;
       try {
         const res = await appUpdate.status();
         if (!alive) return;
@@ -542,6 +549,9 @@ function WorkbenchUpdate() {
 
   return (
     <div className="model-service app-update">
+      {stale && (
+        <p className="hint err">读不到更新接口：后端还是旧版本，重启一次工作台（关掉窗口重新打开）后这里就能用。</p>
+      )}
       <div className="model-line">
         <span>本机版本：</span>
         <b>v{current?.version || "-"}</b>

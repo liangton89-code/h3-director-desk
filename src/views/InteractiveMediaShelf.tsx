@@ -17,15 +17,18 @@ function fmtSize(bytes: number) {
  */
 export function InteractiveMediaShelf({
   compact = false,
+  lockTo = "",
   onOpenGame
 }: {
   compact?: boolean;
+  /** 锁定某件作品：只列它的素材，默认展开（作品上下文里的资产库用） */
+  lockTo?: string;
   onOpenGame?: (id: string) => void;
 }) {
   const [groups, setGroups] = useState<InteractiveMediaGroup[]>([]);
   const [total, setTotal] = useState(0);
-  const [open, setOpen] = useState(!compact);
-  const [only, setOnly] = useState("");
+  const [open, setOpen] = useState(!compact || Boolean(lockTo));
+  const [only, setOnly] = useState(lockTo);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -48,8 +51,10 @@ export function InteractiveMediaShelf({
     setBusy(false);
   };
 
-  const shown = only ? groups.filter((group) => group.id === only) : groups;
+  const locked = Boolean(lockTo);
+  const shown = locked ? groups.filter((group) => group.id === lockTo) : only ? groups.filter((group) => group.id === only) : groups;
   const heavy = groups.reduce((sum, group) => sum + group.bytes, 0);
+  const lockedBytes = shown.reduce((sum, group) => sum + group.bytes, 0);
 
   return (
     <div className={`ims${open ? " open" : ""}`}>
@@ -58,7 +63,9 @@ export function InteractiveMediaShelf({
           <IconLayers size={14} />
           <span className="ims-title">互动影游素材</span>
           <span className="ims-sub">
-            {total} 个 · {groups.length} 件作品{heavy ? ` · ${fmtSize(heavy)}` : ""}
+            {locked
+              ? `${total} 个片源${lockedBytes ? ` · ${fmtSize(lockedBytes)}` : ""}`
+              : `${total} 个 · ${groups.length} 件作品${heavy ? ` · ${fmtSize(heavy)}` : ""}`}
           </span>
           <span className="ims-arrow">{open ? "收起" : "展开"}</span>
         </button>
@@ -70,7 +77,7 @@ export function InteractiveMediaShelf({
 
       {open && (
         <>
-          {groups.length > 0 && (
+          {!locked && groups.length > 0 && (
             <div className="ims-chips">
               <button className={`ims-chip${only ? "" : " on"}`} onClick={() => setOnly("")}>
                 全部 {total}
@@ -88,19 +95,33 @@ export function InteractiveMediaShelf({
             </div>
           )}
 
-          {!groups.length && <div className="ims-empty">还没有作品。上传剧本 / 策划文档建一件作品，或给作品导入短剧分镜，片源会列在这里。</div>}
+          {!groups.length && (
+            <div className="ims-empty">
+              {locked
+                ? "这件作品还没有片源。去编辑器点「导入分镜」，片源会复制到作品的 media 目录。"
+                : "还没有作品。上传剧本 / 策划文档建一件作品，或给作品导入短剧分镜，片源会列在这里。"}
+            </div>
+          )}
+
+          {locked && !shown.length && total > 0 && (
+            <div className="ims-empty">这件作品还没挂片源（其他作品有 {total} 个）。</div>
+          )}
 
           {shown.map((group) => (
             <div key={group.id} className="ims-group">
               <div className="ims-group-head">
-                <button
-                  className="ims-group-title"
-                  onClick={() => onOpenGame?.(group.id)}
-                  title={onOpenGame ? "打开这件作品的编辑器" : group.title}
-                  disabled={!onOpenGame}
-                >
-                  {group.title}
-                </button>
+                {locked ? (
+                  <span className="ims-group-title static">片源</span>
+                ) : (
+                  <button
+                    className="ims-group-title"
+                    onClick={() => onOpenGame?.(group.id)}
+                    title={onOpenGame ? "打开这件作品的编辑器" : group.title}
+                    disabled={!onOpenGame}
+                  >
+                    {group.title}
+                  </button>
+                )}
                 <span className="ims-sub">
                   {group.count} 个 · {fmtSize(group.bytes)} · {group.aspect}
                 </span>
@@ -124,7 +145,12 @@ export function InteractiveMediaShelf({
                           {file.kind === "image" ? (
                             <img src={file.url} alt={name} loading="lazy" />
                           ) : file.kind === "video" ? (
-                            <IconFilm size={18} />
+                            locked ? (
+                              /* 作品自己的资产库：直接取一帧当封面，才看得出这是哪条片源 */
+                              <video src={file.url} muted preload="metadata" />
+                            ) : (
+                              <IconFilm size={18} />
+                            )
                           ) : (
                             <span className="ims-kind-big">{file.kind === "audio" ? "音频" : "文件"}</span>
                           )}
