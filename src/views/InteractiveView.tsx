@@ -93,8 +93,7 @@ export function InteractiveView({
   focusNodeId?: string;
   onBack: () => void;
   /** 画面生产 / 素材全在短剧项目里做：这里只把主人送过去（一个调用） */
-  onOpenShorts?: (projectId: string, mode: "shots" | "assets") => void;
-}) {
+  onOpenShorts?: (projectId: string, mode: "shots" | "assets") => void;}) {
   const [story, setStory] = useState<InteractiveStory | null>(null);
   const [stats, setStats] = useState<InteractiveStats | null>(null);
   const [issues, setIssues] = useState<InteractiveIssue[]>([]);
@@ -517,21 +516,10 @@ export function InteractiveView({
     isImage: /\.(png|jpe?g|webp|gif)$/i.test(file.rel)
   }));
 
-  /* 这部作品主要在用哪个短剧项目（节点绑得最多的那个）：素材 / 分镜都去那个项目里做 */
-  const mainProjectId = (() => {
-    const counts: Record<string, number> = {};
-    for (const node of story.nodes) {
-      const pid = node.link?.projectId;
-      if (pid) counts[pid] = (counts[pid] || 0) + 1;
-    }
-    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    return top ? top[0] : "";
-  })();
-
+  /* 素材 / 分镜都进这部作品自己的生产项目：界面就是短剧那两张，一字不改 */
   const goShorts = (mode: "shots" | "assets") => {
     if (!onOpenShorts) return;
-    /* 还没绑镜头也别抱怨：把主人送到调用面板，那儿列着所有短剧项目可以挑 */
-    onOpenShorts(mainProjectId, mode);
+    onOpenShorts("", mode);
   };
 
   return (

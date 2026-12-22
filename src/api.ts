@@ -492,6 +492,12 @@ export const interactiveGames = {
     request<{ ok: boolean }>(`/api/interactive/games/${gid}`, { method: "DELETE" }),
   duplicate: (gid: string) =>
     request<{ ok: boolean; game: InteractiveGame }>(`/api/interactive/games/${gid}/duplicate`, json({})),
+  /** 这部作品的「生产项目」：素材库 / 分镜编辑台打开的就是它（没有就自动建） */
+  ensureProject: (gid: string) =>
+    request<{ ok: boolean; projectId: string; title: string; created: boolean }>(
+      `/api/interactive/games/${gid}/ensure-project`,
+      json({})
+    ),
   importShots: (gid: string, body: { projectId: string; mode?: "replace" | "append"; source?: string; chapterIds?: string[] }) =>
     request<InteractiveGamePayload & { imported: number }>(`/api/interactive/games/${gid}/import`, json(body)),
   syncMedia: (gid: string, source: string) =>

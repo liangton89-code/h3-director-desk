@@ -11,7 +11,7 @@ import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
 import { InteractiveView } from "./views/InteractiveView";
-import { GameCallPanel } from "./views/GameCallPanel";
+import { GameProjectJump } from "./views/GameProjectJump";
 import { ShotTargetSelect } from "./views/ShotTargetSelect";
 import { InteractiveHubView } from "./views/InteractiveHubView";
 import { StudioView } from "./views/StudioView";
@@ -358,18 +358,16 @@ export default function App() {
     [openProject]
   );
 
-  /** 影游侧「画面生产 / 素材管理」只有一个调用：送到短剧项目那套界面里去（没指定项目就先留在作品里挑） */
-  const openShortsProject = useCallback(
+  /** 作品的「生产项目」拿到手之后：清掉作品上下文，落到短剧那套分镜编辑台 / 资产库 */
+  const openGameProject = useCallback(
     (projectId: string, mode: "shots" | "assets") => {
-      if (!projectId) {
-        setTab(mode);
-        return;
-      }
+      if (!projectId) return;
       setGame(null);
       setGameFocus("");
+      void reloadProjects();
       void openProject(projectId).then(() => setTab(mode));
     },
-    [openProject]
+    [openProject, reloadProjects]
   );
 
   const shotTarget = () => (
@@ -647,10 +645,10 @@ export default function App() {
           )}
 
           {tab === "assets" && game && (
-            <GameCallPanel
+            <GameProjectJump
               game={game}
               mode="assets"
-              onOpenProject={openShortsProject}
+              onReady={(projectId) => openGameProject(projectId, "assets")}
               onBack={() => {
                 setGameFocus("");
                 setTab("interactive");
@@ -670,10 +668,10 @@ export default function App() {
           )}
 
           {tab === "shots" && game && (
-            <GameCallPanel
+            <GameProjectJump
               game={game}
               mode="shots"
-              onOpenProject={openShortsProject}
+              onReady={(projectId) => openGameProject(projectId, "shots")}
               onBack={() => {
                 setGameFocus("");
                 setTab("interactive");
@@ -714,7 +712,7 @@ export default function App() {
                   setGame(null);
                   setGameFocus("");
                 }}
-                onOpenShorts={openShortsProject}
+                onOpenShorts={(_projectId, mode) => setTab(mode)}
               />
             ) : (
               <InteractiveHubView onOpen={(next) => { setGameFocus(""); setGame(next); }} />

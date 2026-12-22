@@ -92,6 +92,8 @@ function cleanMeta(input = {}) {
     intro: String(input.intro || "").slice(0, 600),
     aspect: ASPECTS.includes(input.aspect) ? input.aspect : "16:9",
     cover: String(input.cover || ""),
+    /** 这部作品的「生产项目」：素材库与分镜编辑台都用这个项目（短剧那套界面） */
+    projectId: String(input.projectId || ""),
     createdAt: String(input.createdAt || now),
     updatedAt: String(input.updatedAt || now)
   };
@@ -220,7 +222,14 @@ export async function duplicateGame(id) {
   const copy = await createGame({ title: `${src.title} 副本`, intro: src.intro, aspect: src.aspect });
   const story = await loadStory(src);
   if (story) {
-    await store.writeJson(storyFile(copy.id), normalizeStory({ ...story, title: copy.title, projectId: copy.id }, { projectId: copy.id }));
+    /* 副本要建自己的生产项目，别把镜头绑到原作品的项目上 */
+    const detached = {
+      ...story,
+      title: copy.title,
+      projectId: copy.id,
+      nodes: (story.nodes || []).map((node) => ({ ...node, link: null }))
+    };
+    await store.writeJson(storyFile(copy.id), normalizeStory(detached, { projectId: copy.id }));
   }
   // 素材整份复制
   const from = mediaDir(id);
@@ -1278,6 +1287,141 @@ export async function applyAssets(game, items) {
   return { created, skipped, assets: await listAssets(game) };
 }
 
+/* ---------------- 作品的「生产项目」（素材库 / 分镜编辑台走短剧那套） ---------------- */
+
+function gameChapterTitle(title, index) {
+  const cleaned = String(title || "").replace(/^\s*关卡\s*\d+\s*[·.、:：-]\s*/, "").trim();
+  return cleaned || `第${index}关`;
+}
+
+/** 节点属于第几关：关号写在编号（01、01-1、2-3）里；结局节点 / E1 这类归到「结局」 */
+function gameNodeStage(node) {
+  if (String(node.kind || "") === "ending") return "end";
+  const fromCode = /^(\d+)/.exec(String(node.code || ""));
+  if (fromCode) return Number(fromCode[1]);
+  return "end";
+}
+
+/**
+ * 每部作品有自己的「生产项目」：素材库和分镜编辑台都用短剧那套界面，只是定位到这一个项目。
+ * 第一次打开时自动建：关 → 章、节点 → 镜（镜 id 直接沿用节点 id，绑镜头天然一一对应），
+ * 作品素材库（角色 / 场景 / 道具）连图一起复制进项目资产目录。
+ */
+export async function ensureProjectForGame(game) {
+  if (game.projectId) {
+    try {
+      const existed = await store.loadProject(game.projectId);
+      if (existed) return { project: existed, created: false };
+    } catch {
+      /* 项目被删了：重建一个 */
+    }
+  }
+  const story = await ensureStory(game);
+  const project = store.emptyProject({
+    title: game.title || "互动影游",
+    intro: game.intro || "",
+    aspect: game.aspect || "16:9"
+  });
+
+  const groups = new Map();
+  for (const node of story.nodes || []) {
+    const key = String(gameNodeStage(node));
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node);
+  }
+  const stageKeys = [...groups.keys()].sort((a, b) => {
+    if (a === "end") return 1;
+    if (b === "end") return -1;
+    return Number(a) - Number(b);
+  });
+  let chapterNo = 0;
+  for (const stage of stageKeys) {
+    const nodes = groups.get(stage);
+    chapterNo += 1;
+    /* 一关的标题取关内主节点（编号就是关号那个，比如 01 / 2），分支节点 01-1 只算镜头 */
+    const head =
+      nodes.find((node) => !String(node.code || "").includes("-") && Number(node.code) === Number(stage)) ||
+      nodes[0];
+    const named =
+      stage === "end" ? "结局" : `第${chapterNo}关 · ${gameChapterTitle(head?.title, chapterNo)}`;
+    project.chapters.push({
+      id: `ch_${stage}`,
+      title: named,
+      script: "",
+      shots: nodes.map((node, index) => ({
+        id: String(node.id),
+        no: index + 1,
+        title: String(node.title || `${chapterNo}-${index + 1}`),
+        prompt: String(node.prompt || node.visual || ""),
+        aspect: story.aspect || project.aspect,
+        length: Math.min(15, Math.max(3, Math.round(Number(node.seconds) || 4))),
+        firstFrame: null,
+        from3d: null,
+        preview: null,
+        final: null,
+        createdAt: String(node.createdAt || nowIso()),
+        updatedAt: String(node.updatedAt || nowIso())
+      }))
+    });
+  }
+
+  const assets = await listAssets(game).catch(() => []);
+  for (const asset of assets) {
+    const dir = path.join(store.projectDir(project.id), String(asset.id));
+    await fsp.mkdir(dir, { recursive: true }).catch(() => {});
+    const variants = [];
+    for (const variant of asset.variants || []) {
+      const from = mediaAbs(game.id, variant.rel);
+      if (!from) continue;
+      const file = path.basename(String(variant.rel));
+      const to = path.join(dir, file);
+      const ok = await fsp.copyFile(from, to).then(() => true).catch(() => false);
+      if (!ok) continue;
+      variants.push({
+        id: String(variant.id || store.newId("var")),
+        label: String(variant.label || ""),
+        source: "upload",
+        file,
+        url: store.toMediaUrl(project.id, to),
+        prompt: String(variant.prompt || ""),
+        createdAt: String(variant.createdAt || nowIso())
+      });
+    }
+    project.assets.push({
+      id: String(asset.id),
+      type: ["character", "scene", "prop"].includes(String(asset.type)) ? String(asset.type) : "character",
+      name: String(asset.name || "未命名"),
+      desc: String(asset.desc || ""),
+      tags: (asset.tags || []).map(String).slice(0, 8),
+      cover: variants.slice(-1)[0]?.file || "",
+      variants,
+      prompt: String(asset.prompt || ""),
+      createdAt: String(asset.createdAt || nowIso())
+    });
+  }
+
+  await store.saveProject(project);
+
+  const shotIndex = new Map();
+  for (const chapter of project.chapters) {
+    for (const shot of chapter.shots) shotIndex.set(String(shot.id), { chapter, shot });
+  }
+  for (const node of story.nodes || []) {
+    const hit = shotIndex.get(String(node.id));
+    if (!hit) continue;
+    node.link = {
+      projectId: project.id,
+      projectTitle: project.title,
+      chapterId: hit.chapter.id,
+      shotId: hit.shot.id,
+      label: `${node.code || ""} ${hit.shot.title}`.trim()
+    };
+  }
+  await saveStory(game, story);
+  await saveGameMeta({ ...game, projectId: project.id });
+  return { project, created: true };
+}
+
 /* ---------------- 播放 / 导出 ---------------- */
 
 export function decorateForPlay(story, game, opts = {}) {
@@ -1687,6 +1831,12 @@ export function mount(app, wrap) {
   }));
 
   app.get("/api/interactive/games", wrap(async (_req, res) => {
+    /* 每部作品都该有自己的「生产项目」，这样项目管理 / 素材管理里能直接看到它 */
+    const before = await listGames();
+    for (const game of before) {
+      if (game.projectId) continue;
+      await ensureProjectForGame(game).catch(() => {});
+    }
     res.json({ ok: true, games: await listGames() });
   }));
 
@@ -1745,6 +1895,13 @@ export function mount(app, wrap) {
   app.post("/api/interactive/games/:gid/duplicate", wrap(async (req, res) => {
     const game = await duplicateGame(req.params.gid);
     res.json({ ok: true, game });
+  }));
+
+  /** 这部作品的「生产项目」：素材库 / 分镜编辑台打开的就是它（短剧那套界面） */
+  app.post("/api/interactive/games/:gid/ensure-project", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const { project, created } = await ensureProjectForGame(game);
+    res.json({ ok: true, projectId: project.id, title: project.title, created });
   }));
 
   // 从短剧分镜导入（素材复制进作品）
