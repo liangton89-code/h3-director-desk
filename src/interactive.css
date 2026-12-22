@@ -235,6 +235,26 @@
 .iv-row3 { display: flex; gap: 6px; align-items: center; }
 .iv-row-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* 文档里写的玩法：原文 + 一键转真节点 */
+.iv-docplay {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.iv-docplay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--warn);
+  margin-bottom: 4px;
+}
+.iv-docplay p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text); }
+
 .iv-node-headline { display: flex; align-items: center; gap: 6px; }
 .iv-title-input {
   flex: 1;
@@ -453,3 +473,4 @@
   .iv-side { width: 340px; flex-basis: 340px; }
   .iv-bar-mid { display: none; }
 }
+

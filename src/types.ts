@@ -922,6 +922,10 @@ export interface IStoryNode {
   speaker: string;
   /** 拍摄/画面描述：从剧本或分镜表带进来的原文，只给编辑看 */
   note?: string;
+  /** 文档里的分镜提示词：出图 / 出片用，导入时单独收，不跟画面描述混在一起 */
+  prompt?: string;
+  /** 文档里写的玩法原文（探索 / 解谜这类缺热点数据的，先挂在这里，到编辑器里再转类型） */
+  gameplay?: string;
   media: IStoryMedia;
   shotId?: string;
   next: string;
@@ -1045,11 +1049,28 @@ export interface InteractiveAnalysis {
   hint?: string;
   nodes?: number;
   design?: { levels: number; branches: number; endings: number };
-  stats: { scenes: number; dialogues: number; choices: number; speakers: string[]; warnings: string[]; levels?: number; branches?: number; endings?: number };
+  stats: {
+    scenes: number;
+    dialogues: number;
+    choices: number;
+    speakers: string[];
+    warnings: string[];
+    levels?: number;
+    branches?: number;
+    endings?: number;
+    /** 写了玩法的关卡数 */
+    gameplay?: number;
+    /** 其中限时 QTE（能直接生效）的关卡数 */
+    qte?: number;
+    /** 带分镜提示词的关卡数 */
+    prompts?: number;
+  };
   preview: {
     code: string;
     title: string;
     choices: number;
+    play?: string;
+    prompt?: string;
     lines: { kind: string; speaker: string; text: string }[];
   }[];
   warnings: string[];

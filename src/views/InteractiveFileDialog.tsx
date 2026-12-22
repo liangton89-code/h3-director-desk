@@ -11,6 +11,7 @@ const BRANCH_LABEL: Record<string, string> = {
   linear: "纯线性，一场一个节点",
   checkpoint: "每隔几场埋一个待补选择点"
 };
+const KIND_CN: Record<string, string> = { qte: "限时 QTE", explore: "移动探索", drag: "道具解谜" };
 
 /**
  * 上传项目文件 → 自动分析 → 生成互动影游骨架。
@@ -141,6 +142,8 @@ export function FileIngestDialog({
                       {analysis.kind === "design" ? (
                         <>
                           {stats.levels ?? stats.scenes} 关 · {stats.branches || 0} 个抉择点 · {stats.endings || 0} 个结局
+                          {stats.gameplay ? ` · ${stats.gameplay} 关有玩法` : ""}
+                          {stats.prompts ? ` · ${stats.prompts} 段提示词` : ""}
                         </>
                       ) : (
                         <>
@@ -159,6 +162,10 @@ export function FileIngestDialog({
                         <span className="iv-analyze-code">{row.code}</span>
                         <span className="iv-analyze-title">{row.title}</span>
                         {row.choices ? <span className="iv-analyze-tag">{row.choices} 选项</span> : null}
+                        {row.play ? (
+                          <span className="iv-analyze-tag iv-analyze-play">{KIND_CN[row.play] || row.play}</span>
+                        ) : null}
+                        {row.prompt ? <span className="iv-analyze-tag">提示词</span> : null}
                         <span className="iv-analyze-line">
                           {row.lines.map((line) => (line.speaker ? `${line.speaker}：${line.text}` : line.text)).join(" / ").slice(0, 70)}
                         </span>

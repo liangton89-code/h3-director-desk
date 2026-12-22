@@ -411,6 +411,30 @@ const NUM_HEAD = /^(\d+(?:\.\d+)*)[.、]?\s+(.+)$/;
 const LEVEL_HEAD = /^(?:关卡\s*(\d+)|第\s*(\d+)\s*[关章节幕])\s*[·:：、.\s]*(.*)$/;
 const CHOICE_LINE = /^(?:核心)?(?:抉择|选择|分支|选项)\s*(?:[（(][^）)]{0,10}[）)])?\s*[:：—–\-]{1,2}\s*(.+)$/;
 const HOOK_LINE = /^(钩子|画面|场景|开场|代价|后果|碎片|状态|死胡同判定|锁定条件)\s*[:：]\s*(.+)$/;
+/** 关卡玩法：文档里会写「玩法：限时 QTE，8 秒内点中」这类 */
+const GAMEPLAY_LINE = /^(?:关卡玩法|玩法类型|玩法|交互形式|交互玩法|核心机制|机制)\s*[:：]\s*(.+)$/;
+/** 分镜 / 画面提示词：单独收，不跟画面描述一起被截断 */
+const PROMPT_LINE = /^(?:分镜提示词|画面提示词|出图提示词|镜头提示词|生图提示词|图像提示词|视频提示词|提示词|prompt)\s*[:：]\s*(.*)$/i;
+/** 提示词正文到哪里为止：遇到别的字段名就断 */
+const FIELD_KEY_LINE = /^(钩子|碎片|核心抉择|抉择|代价|状态|死胡同判定|锁定条件|玩法|关卡玩法|交互形式|交互玩法|台词|对白|字幕|备注|说明|演出|音效|音乐|时长|画幅|镜头|场景|转场)\s*[:：]/;
+
+/** 把文档里的玩法描述认成节点类型；认不出就还是剧情 */
+function detectGameplay(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  const sec = text.match(/(\d+(?:\.\d+)?)\s*(?:秒|s\b|sec)/i);
+  const timeLimitMs = sec ? Math.max(1000, Math.min(30000, Math.round(Number(sec[1]) * 1000))) : 0;
+  if (/qte|限时|抢按|连点|连击|限次|反应|点中|按对/i.test(text)) {
+    return { kind: "qte", label: text, timeLimitMs: timeLimitMs || 8000 };
+  }
+  if (/探索|移动|走动|环视|寻物|找线索|热点|点击查找|巡视|观察/i.test(text)) {
+    return { kind: "explore", label: text, timeLimitMs: 0 };
+  }
+  if (/解谜|拖拽|拖动|组合|拼合|合成|道具|分类|连线|归位/i.test(text)) {
+    return { kind: "drag", label: text, timeLimitMs: 0 };
+  }
+  return { kind: "scene", label: text, timeLimitMs };
+}
 
 /**
  * 从一句「核心抉择」里拆出选项标签。能认全三种写法：
@@ -584,9 +608,37 @@ export function parseDesign(raw) {
       const choices = [];
       const notes = [];
       const talks = [];
+      let gameplayRaw = "";
+      const promptLines = [];
+      let inPrompt = false;
       for (const line of body) {
         const plain = stripMd(line);
-        if (!plain || isTableRow(line)) continue;
+        if (!plain) continue;
+
+        // 分镜提示词：可以跨多行，直到撞上别的字段名
+        const promptHit = plain.match(PROMPT_LINE);
+        if (promptHit) {
+          inPrompt = true;
+          if (promptHit[1] && promptHit[1].trim()) promptLines.push(promptHit[1].trim());
+          continue;
+        }
+        if (inPrompt) {
+          if (!FIELD_KEY_LINE.test(plain) && !CHOICE_LINE.test(plain) && !isTableRow(line)) {
+            promptLines.push(plain);
+            continue;
+          }
+          inPrompt = false;
+        }
+
+        // 玩法
+        const playHit = plain.match(GAMEPLAY_LINE);
+        if (playHit) {
+          gameplayRaw = playHit[1].trim();
+          notes.push(plain);
+          continue;
+        }
+
+        if (isTableRow(line)) continue;
         const choice = plain.match(CHOICE_LINE);
         if (choice) {
           const labels = splitChoiceLabels(choice[1]);
@@ -613,8 +665,10 @@ export function parseDesign(raw) {
         title: title.slice(0, 40),
         choices: [...new Set(choices)].slice(0, 4),
         autoChoice: choices.length < 2,
-        note: notes.join("\n").slice(0, 600) || body.slice(0, 3).map(stripMd).join("\n").slice(0, 600),
-        dialogue: talks.join("\n")
+        note: notes.join("\n").slice(0, 900) || body.slice(0, 3).map(stripMd).join("\n").slice(0, 900),
+        dialogue: talks.join("\n"),
+        gameplay: detectGameplay(gameplayRaw),
+        prompt: promptLines.join("\n").trim().slice(0, 6000)
       });
       if (choices.length >= 2) branches += 1;
       continue;
@@ -673,6 +727,17 @@ export function parseDesign(raw) {
   const autoCount = levels.filter((level) => level.autoChoice).length;
   if (autoCount) warnings.push(`${autoCount} 关没写到「核心抉择」，已按「继续 / 另一条路」补了待补分支`);
   if (endings.length < 2) warnings.push("没读到结局清单（表格或「结局A：…」列表），只生成一个占位结局");
+  // 玩法与分镜提示词
+  const playLevels = levels.filter((level) => level.gameplay && level.gameplay.kind && level.gameplay.kind !== "scene");
+  if (playLevels.length) {
+    const qteCount = playLevels.filter((level) => level.gameplay.kind === "qte").length;
+    const rest = playLevels.length - qteCount;
+    warnings.push(
+      `认到 ${playLevels.length} 关写了玩法：${qteCount} 关限时 QTE 已直接生效${rest ? `；${rest} 关探索 / 解谜文档里没给热点坐标，先挂在剧情节点上，到编辑器补完再切类型` : ""}`
+    );
+  }
+  const promptCount = levels.filter((level) => level.prompt).length;
+  if (!promptCount) warnings.push("没读到「分镜提示词 / 画面提示词」，节点只有画面描述原文");
   return { levels, endings, branches, warnings };
 }
 
@@ -711,6 +776,8 @@ function levelsToScenes(levels) {
       lines,
       choices: level.choices || [],
       autoChoice: Boolean(level.autoChoice),
+      gameplay: level.gameplay || null,
+      prompt: level.prompt || "",
       durationMs: 0
     };
   });
@@ -810,15 +877,20 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
         return already && (already[1] === line.speaker || line.speaker.includes(already[1])) ? line.text : `${line.speaker}：${line.text}`;
       })
       .join("\n");
-    const noteText = [...metas, ...actions].map((line) => line.text).join("\n").slice(0, 600);
+    const noteText = [...metas, ...actions].map((line) => line.text).join("\n").slice(0, 900);
+    /* 文档里写了玩法：QTE 能直接生效（只要时限 + 超时去哪），探索 / 解谜缺热点坐标，
+       先记在节点上，别让试玩卡在没有出口的节点里 */
+    const play = scene.gameplay && scene.gameplay.kind && scene.gameplay.kind !== "scene" ? scene.gameplay : null;
     const node = {
       id: uid("n"),
       code: scene.code || pad(index + 1),
       title: scene.title || `第 ${index + 1} 段`,
-      kind: "scene",
+      kind: play && play.kind === "qte" ? "qte" : "scene",
       dialogue: dialogueText || actions.map((line) => line.text).join("\n"),
       speaker,
       note: noteText,
+      prompt: scene.prompt || "",
+      gameplay: play ? play.label : "",
       media: {
         kind: "none",
         rel: "",
@@ -885,6 +957,15 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
 
   // 串主线
   for (let i = 0; i < nodes.length; i += 1) nodes[i].next = nodes[i + 1]?.id || mainEnding.id;
+
+  // 文档里的 QTE 关：超时就掉到下一个节点（或结局判定）
+  for (const { node, scene } of anchors) {
+    if (node.kind !== "qte") continue;
+    node.qte = {
+      timeLimitMs: Math.max(1000, Math.min(30000, (scene.gameplay && scene.gameplay.timeLimitMs) || 8000)),
+      timeoutNodeId: node.next || mainEnding.id
+    };
+  }
 
   // 文本里的选项块 → 真分支（选项各带一个分支节点，出口接回主线）
   if (branch === "auto") {

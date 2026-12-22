@@ -555,7 +555,9 @@ function analysisSummary(name, result, size) {
       speaker: line.speaker || "",
       text: String(line.text || "").slice(0, 60)
     })),
-    choices: scene.choices?.length || 0
+    choices: scene.choices?.length || 0,
+    play: scene.gameplay && scene.gameplay.kind !== "scene" ? scene.gameplay.kind : "",
+    prompt: scene.prompt ? String(scene.prompt).slice(0, 90) : ""
   }));
   const kindLabel = {
     design: "策划文档（立项级）",
@@ -572,11 +574,22 @@ function analysisSummary(name, result, size) {
   };
   const isDesign = result.kind === "design";
   const endings = result.endings || [];
+  const sceneList = result.scenes || [];
+  const playScenes = sceneList.filter((scene) => scene.gameplay && scene.gameplay.kind && scene.gameplay.kind !== "scene");
+  const qteScenes = playScenes.filter((scene) => scene.gameplay.kind === "qte");
+  const promptScenes = sceneList.filter((scene) => scene.prompt);
   if (isDesign) {
     stats.levels = result.scenes?.length || 0;
     stats.endings = endings.length;
     stats.branches = result.branches || (result.scenes || []).filter((scene) => (scene.choices?.length || 0) >= 2).length;
+    stats.gameplay = playScenes.length;
+    stats.qte = qteScenes.length;
+    stats.prompts = promptScenes.length;
   }
+  const playNote = playScenes.length
+    ? `；${playScenes.length} 关写了玩法（${qteScenes.length} 关限时 QTE 已生效${playScenes.length > qteScenes.length ? `，${playScenes.length - qteScenes.length} 关探索 / 解谜等补热点坐标` : ""}）`
+    : "";
+  const promptNote = promptScenes.length ? `；${promptScenes.length} 关带分镜提示词` : "";
   return {
     name,
     kind: result.kind,
@@ -587,8 +600,8 @@ function analysisSummary(name, result, size) {
     design: isDesign ? { levels: result.scenes?.length || 0, branches: stats.branches || 0, endings: endings.length } : undefined,
     hint: isDesign
       ? endings.length >= 2
-        ? `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择 / ${endings.length} 个结局；关卡之间按「核心抉择」生成分支，结局按清单挂成判定选项`
-        : `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择；文档里没读到结局清单，先给一个占位结局`
+        ? `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择 / ${endings.length} 个结局；关卡之间按「核心抉择」生成分支，结局按清单挂成判定选项${playNote}${promptNote}`
+        : `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择；文档里没读到结局清单，先给一个占位结局${playNote}${promptNote}`
       : undefined,
     stats,
     preview,

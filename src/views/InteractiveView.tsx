@@ -902,6 +902,81 @@ function NodeInspector({
           <textarea rows={3} value={node.note} onChange={(e) => set((t) => { t.note = e.target.value; })} />
         </label>
       ) : null}
+
+      {node.gameplay ? (
+        <div className="iv-docplay">
+          <div className="iv-docplay-head">
+            <span>文档里写的玩法</span>
+            {node.kind === "scene" ? (
+              <button
+                className="btn ghost sm"
+                title="把这关按文档里的玩法做成真节点（探索 / 解谜会先给一个居中热点，再自己摆位置）"
+                onClick={() => {
+                  const text = node.gameplay || "";
+                  const kind: InteractiveNodeKind = /解谜|拖|组合|拼|分类|道具/.test(text) ? "drag" : "explore";
+                  // 热点得有个出口，不然试玩会卡在这关：先接默认下一个，没有就接编号后面的主线节点
+                  const fallbackTarget =
+                    node.next ||
+                    story.nodes.find((n) => n.kind !== "ending" && n.id !== node.id && n.code > node.code)?.id ||
+                    "";
+                  changeKind(kind);
+                  set((t) => {
+                    if (kind === "explore") {
+                      t.explore = {
+                        walk: true,
+                        hotspots: [
+                          {
+                            id: `hs_${Date.now().toString(36)}`,
+                            label: (text.match(/[「"]([^」"]{2,10})[」"]/) || [])[1] || "线索",
+                            hint: text.slice(0, 60),
+                            x: 0.5,
+                            y: 0.5,
+                            targetNodeId: fallbackTarget,
+                            conditions: [],
+                            effects: []
+                          }
+                        ]
+                      };
+                    } else {
+                      t.drag = { items: [], targets: [] };
+                    }
+                  });
+                  toast(kind === "explore" ? "已切成移动探索节点，热点先放在画面正中，去下面调位置" : "已切成道具解谜节点，去下面加道具和目标");
+                }}
+              >
+                按玩法做成{/解谜|拖|组合|拼|分类|道具/.test(node.gameplay || "") ? "解谜" : "探索"}节点
+              </button>
+            ) : null}
+          </div>
+          <p>{node.gameplay}</p>
+        </div>
+      ) : null}
+
+      <label className="ivf">
+        <span>分镜提示词（出图 / 出片用）</span>
+        <textarea
+          rows={5}
+          value={node.prompt || ""}
+          placeholder="文档里的「分镜提示词」会带到这里；没有就自己补一段"
+          onChange={(e) => set((t) => { t.prompt = e.target.value; })}
+        />
+      </label>
+      {node.prompt ? (
+        <div className="iv-row-btns">
+          <button
+            className="btn ghost sm"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(node.prompt || "")
+                .then(() => toast("分镜提示词已复制"))
+                .catch(() => toastError("复制失败，手动选中复制"));
+            }}
+          >
+            复制提示词
+          </button>
+        </div>
+      ) : null}
+
       <label className="ivf">
         <span>用作品里的素材</span>
         <select

@@ -137,6 +137,10 @@ export function normalizeStory(input, opts = {}) {
         speaker: String(node.speaker || ""),
         // 拍摄描述（从剧本/分镜表带进来，只给编辑看，播放端不用）
         note: String(node.note || ""),
+        // 文档里的分镜提示词：出图 / 出片时直接拿来用
+        prompt: String(node.prompt || ""),
+        // 文档里写的玩法原文（探索 / 解谜还没转成真节点时留个底）
+        gameplay: String(node.gameplay || ""),
         media: {
           kind: ["video", "image", "none"].includes(media.kind) ? media.kind : media.rel ? "video" : "none",
           rel: String(media.rel || ""),
