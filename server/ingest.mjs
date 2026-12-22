@@ -409,33 +409,80 @@ const MD_HEAD = /^(#{1,6})\s+(.+)$/;
 const CN_HEAD = /^([一二三四五六七八九十]+)、\s*(.+)$/;
 const NUM_HEAD = /^(\d+(?:\.\d+)*)[.、]?\s+(.+)$/;
 const LEVEL_HEAD = /^(?:关卡\s*(\d+)|第\s*(\d+)\s*[关章节幕])\s*[·:：、.\s]*(.*)$/;
-const CHOICE_LINE = /^(?:核心)?(?:抉择|选择|分支|选项)\s*[:：]\s*(.+)$/;
+const CHOICE_LINE = /^(?:核心)?(?:抉择|选择|分支|选项)\s*(?:[（(][^）)]{0,10}[）)])?\s*[:：—–\-]{1,2}\s*(.+)$/;
 const HOOK_LINE = /^(钩子|画面|场景|开场|代价|后果|碎片|状态|死胡同判定|锁定条件)\s*[:：]\s*(.+)$/;
 
-/** 从一句「核心抉择」里拆出选项标签，兼容「A / B / C」和「是否X——做则…，不做则…」两种写法 */
+/**
+ * 从一句「核心抉择」里拆出选项标签。能认全三种写法：
+ *   1) 弹幕账号是师傅的名——查 / 当重名 / 反查来源          → 3 个
+ *   2) 是否在暴雨中抢回材料——抢则暴露自己在场，不抢则真相被冲走 → 抢（暴露自己在场） / 不抢（真相被冲走）
+ *   3) 是否掉包——掉包则保人，但也成了伪证                  → 掉包（保人） / 不掉包
+ * 只写清了一个方向时，用「不X / X」补出对偶，保证每关至少两条路。
+ */
 function splitChoiceLabels(text) {
-  const clean = (item) => {
-    let label = stripMd(item).replace(/[。；;，,]$/, "").trim();
-    const dash = label.split(/\s*[—–]{1,2}\s*/);
-    if (dash.length > 1) label = dash[dash.length - 1].trim();
-    return label.length <= 24 ? label : label.slice(0, 24);
+  const flat = (item) => stripMd(item).replace(/[。；;，,]+$/, "").trim();
+  const cut = (item, n) => {
+    const s = String(item || "").trim();
+    if (s.length <= n) return s;
+    let out = s.slice(0, n);
+    // 别把引号截成半边：「是林澈第一次"反抗一」→「是林澈第一次」
+    if ((out.match(/["“”]/g) || []).length % 2 === 1) {
+      out = out.slice(0, out.search(/["“”][^"“”]*$/));
+    }
+    out = out.replace(/[，,、；;：:—–\-（(“"'‘\s]+$/, "");
+    return out || s.slice(0, n);
   };
-  const explicit = String(text || "").split(/\s*[\/／|｜]\s*/).filter((item) => item.trim());
-  if (explicit.length >= 2) return explicit.map(clean).filter((item) => item.length >= 2).slice(0, 4);
-  // 「是否上交——上交则牵连无辜，藏起则又一次反抗一半」→ 上交 / 藏起
-  const after = String(text || "").split(/\s*[—–]{1,2}\s*/).pop() || "";
-  const labels = after
-    .split(/[，,；;]/)
-    .map((clause) => {
-      const trimmed = clause.trim();
-      const then = trimmed.match(/^(.{1,10}?)则/);
-      if (then) return then[1].trim();
-      const either = trimmed.match(/^(?:要么|要不|或者)\s*(.{1,10})/);
-      if (either) return either[1].trim();
-      return "";
-    })
-    .filter((item) => item && item.length >= 2);
-  return [...new Set(labels)].slice(0, 4);
+
+  const explicit = flat(text)
+    .split(/\s*[\/／|｜]\s*/)
+    .map(flat)
+    .filter((item) => item && !/^[-—–]+$/.test(item));
+  if (explicit.length >= 2) {
+    return [...new Set(
+      explicit.map((item) => {
+        const dash = item.split(/\s*[—–]{1,2}\s*/);
+        const tail = dash[dash.length - 1].trim() || item;
+        return cut(flat(tail), 24);
+      })
+    )].slice(0, 4);
+  }
+
+  // 「是否X——A则…，B则…」：破折号后面才是各个走向
+  const parts = flat(text).split(/\s*[—–]{1,2}\s*/);
+  const tail = (parts.length > 1 ? parts[parts.length - 1] : parts[0]) || "";
+  const pairs = [];
+  for (const clause of tail.split(/[，,；;]/)) {
+    const item = clause.trim();
+    if (!item) continue;
+    const then = item.match(/^(.{1,14}?)则(.+)$/);
+    if (then) {
+      pairs.push({ label: then[1].trim(), hint: then[2].trim() });
+      continue;
+    }
+    const either = item.match(/^(?:要么|要不|或者|也可以)\s*(.{1,14})$/);
+    if (either) pairs.push({ label: either[1].trim(), hint: "" });
+  }
+
+  const picked = [];
+  const push = (label, hint) => {
+    const name = cut(flat(label), 14);
+    if (!name) return;
+    if (picked.some((item) => item.label === name)) return;
+    picked.push({ label: name, hint: cut(flat(hint || "").replace(/^(?:是|会|就|也|则)/, ""), 12) });
+  };
+  pairs.forEach((pair) => push(pair.label, pair.hint));
+
+  // 只写了一个方向（「抢则…」「掉包则…」）：补出相反的那条路
+  if (picked.length === 1) {
+    const only = picked[0];
+    if (/^不/.test(only.label) && only.label.length > 1) {
+      picked.unshift({ label: only.label.slice(1), hint: "" });
+    } else if (!/^不/.test(only.label)) {
+      picked.push({ label: `不${only.label}`, hint: "" });
+    }
+  }
+
+  return picked.slice(0, 4).map((item) => cut(item.hint ? `${item.label}（${item.hint}）` : item.label, 24));
 }
 
 /** 去掉 markdown 装饰，留下能读的正文 */
