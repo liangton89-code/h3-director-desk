@@ -1,4 +1,4 @@
-import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
+import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl } from "../api";
 import { toast, toastError } from "../toast";
@@ -187,7 +187,8 @@ export function ShotsView({
   selection,
   setSelection,
   onGoDirector,
-  onGoStudio
+  onGoStudio,
+  targetBar
 }: {
   project: Project;
   setProject: (p: Project) => void;
@@ -197,6 +198,8 @@ export function ShotsView({
   setSelection: (s: Selection) => void;
   onGoDirector: () => void;
   onGoStudio: () => void;
+  /** 顶上的「产出目标」选择器：短剧项目（章 → 镜）和互动影游作品（关 → 镜）都在这里换 */
+  targetBar?: ReactNode;
 }) {
   const [openChapters, setOpenChapters] = useState<Record<string, boolean>>({});
   const [importing, setImporting] = useState(false);
@@ -438,6 +441,11 @@ export function ShotsView({
             </span>
             <span className="tag mono">{project.aspect}</span>
           </div>
+          {targetBar && (
+            <div className="row" style={{ marginTop: 8 }}>
+              {targetBar}
+            </div>
+          )}
           <div className="row" style={{ marginTop: 8 }}>
             <button className="btn sm" onClick={() => void addChapter()}>
               <IconPlus size={12} /> 章

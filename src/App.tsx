@@ -13,6 +13,7 @@ import { Director3DView } from "./views/Director3DView";
 import { InteractiveView } from "./views/InteractiveView";
 import { GameAssetsView } from "./views/GameAssetsView";
 import { GameNodesView } from "./views/GameNodesView";
+import { ShotTargetSelect } from "./views/ShotTargetSelect";
 import { InteractiveHubView } from "./views/InteractiveHubView";
 import { StudioView } from "./views/StudioView";
 import { PrecheckDialog } from "./views/PrecheckDialog";
@@ -346,6 +347,34 @@ export default function App() {
     [reloadProject]
   );
 
+  /** 分镜编辑台的「产出目标」：短剧项目 / 互动影游都从这里换，选哪个就产哪个的素材和片 */
+  const pickShotTarget = useCallback(
+    (kind: "project" | "game", id: string) => {
+      if (!id) return;
+      if (kind === "project") {
+        setGame(null);
+        setGameFocus("");
+        void openProject(id);
+        return;
+      }
+      setGameFocus("");
+      setGame(games.find((item) => item.id === id) || null);
+      setTab("shots");
+    },
+    [games, openProject]
+  );
+
+  const shotTarget = (gameId: string) => (
+    <ShotTargetSelect
+      projects={projects}
+      games={games}
+      projectId={project?.id || ""}
+      gameId={gameId}
+      onPickProject={(id) => pickShotTarget("project", id)}
+      onPickGame={(id) => pickShotTarget("game", id)}
+    />
+  );
+
   const newProjectCreated = useCallback(
     async (id: string, mode: "idea" | "script") => {
       setNewProjectOpen(false);
@@ -648,6 +677,7 @@ export default function App() {
                 setGameFocus("");
                 setTab("interactive");
               }}
+              targetBar={shotTarget(game.id)}
             />
           )}
 
@@ -661,6 +691,7 @@ export default function App() {
               setSelection={setSelection}
               onGoDirector={() => setTab("director")}
               onGoStudio={() => setTab("studio")}
+              targetBar={shotTarget("")}
             />
           )}
 

@@ -1239,3 +1239,163 @@
 .sb-narrow .sb-title { font-size: 12px; }
 .sb-narrow .sb-prompt { min-height: 54px; }
 .sb-inline-open { margin-left: auto; }
+
+/* ---------------- 互动影游的分镜编辑台（构造和短剧同一套：关 → 镜） ---------------- */
+
+/* 顶上的产出目标：短剧项目 / 互动影游作品都在这里换 */
+.gnv .side-head .select,
+.shots-layout .side-head .select {
+  width: 100%;
+  min-width: 0;
+}
+
+.gnv-stats {
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-family: ui-monospace, monospace;
+}
+
+.gnv-stats span + span::before {
+  content: "·";
+  margin-right: 8px;
+  color: #333944;
+}
+
+/* 出图中盖在画面上，别让人以为卡住了 */
+.gnv-mask {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  background: rgba(6, 7, 9, 0.72);
+  backdrop-filter: blur(1px);
+}
+
+.gnv .frame {
+  position: relative;
+}
+
+/* 批量出图时右上角挂一条进度，不挡操作 */
+.gnv-queue {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: #12151b;
+  font-size: 11.5px;
+  color: var(--text);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+/* 参考图那一排：素材库没图时留一张虚线卡 */
+.gnv .stage-mats-row .sm-card.missing .sm-img {
+  color: var(--faint);
+}
+
+.gnv .shot-item .t {
+  -webkit-line-clamp: 1;
+}
+
+/* 副驾展开、主区变窄：三栏先收窄，再窄就把右栏收成浮层（按钮在预览顶上） */
+.gnv.narrow {
+  grid-template-columns: 206px minmax(0, 1fr) 296px;
+}
+
+.gnv.narrow .side-head {
+  padding: 9px 9px;
+}
+
+.gnv.narrow .chapter-head {
+  padding: 6px 8px;
+}
+
+.gnv.narrow .shot-item {
+  padding: 5px 8px 5px 20px;
+}
+
+.gnv.narrow .stage-head {
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.gnv.narrow .stage-head h3 {
+  font-size: 12px;
+  max-width: 46%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gnv.narrow .gnv-state {
+  display: none;
+}
+
+.gnv.narrow .stage-mats {
+  display: none;
+}
+
+.gnv.narrow .stage-foot {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.gnv.narrow .insp-section {
+  padding: 9px 10px;
+}
+
+.gnv.narrow .insp-section.grow .prompt-wrap,
+.gnv.narrow .prompt-area {
+  min-height: 120px;
+}
+
+.gnv.tight {
+  grid-template-columns: 206px minmax(0, 1fr);
+}
+
+.gnv.tight .shot-item .t {
+  -webkit-line-clamp: 1;
+}
+
+.gnv.tight .gnv-insp {
+  display: none;
+}
+
+/* 再窄就只显示一栏：预览 和 提示词 用顶上那个按钮来回切，不叠浮层 */
+.gnv.tight.insp-on .gnv-insp {
+  display: flex;
+}
+
+.gnv.tight.insp-on .col:nth-child(2) {
+  display: none;
+}
+
+.gnv-gno {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--accent);
+  background: rgba(217, 161, 92, 0.1);
+  border: 1px solid var(--accent-line);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.gnv .chapter-head .cname {
+  font-size: 12px;
+}
+
+.gnv.tight .chapter-head .cname {
+  -webkit-line-clamp: 1;
+}
