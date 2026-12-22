@@ -434,6 +434,285 @@ export async function syncMedia(game, source = "auto") {
   return { story: saved, changed };
 }
 
+/* ---------------- 绑定短剧镜头：图 / 片在短剧那边做，互动这边只管玩法 ---------------- */
+
+/** 镜头首帧指的是哪张资产图（没指就返回 null） */
+function firstFrameAsset(project, shot) {
+  const plan = shot.firstFrame;
+  if (!plan) return null;
+  if (plan.type === "file" && plan.file) return { name: path.basename(plan.file), rel: plan.file };
+  if (plan.type !== "asset" || !plan.assetId) return null;
+  const asset = (project.assets || []).find((item) => item.id === plan.assetId);
+  if (!asset) return null;
+  const variant = (asset.variants || []).find((v) => v.id === plan.variantId) || (asset.variants || []).slice(-1)[0];
+  const file = variant?.file || asset.cover || "";
+  if (!file) return null;
+  const rel = String(file).includes("/") ? String(file) : `assets/${asset.id}/${file}`;
+  return { name: asset.name || "首帧图", rel };
+}
+
+/** 短剧项目里可绑的东西：章 → 镜，每镜现在有什么素材 */
+export async function shotOptions(projectId) {
+  const project = await store.loadProject(String(projectId));
+  const chapters = (project.chapters || []).map((chapter, chapterIndex) => ({
+    id: chapter.id,
+    title: chapter.title || `第 ${chapterIndex + 1} 章`,
+    shots: (chapter.shots || []).map((shot, shotIndex) => {
+      const firstImage = firstFrameAsset(project, shot);
+      return {
+        shotId: shot.id,
+        code: `${String(chapterIndex + 1).padStart(2, "0")}-${String(shot.no || shotIndex + 1).padStart(2, "0")}`,
+        title: shot.title || `镜头 ${shotIndex + 1}`,
+        no: shot.no || shotIndex + 1,
+        hasPreview: Boolean(shot.preview?.rel),
+        hasFinal: Boolean(shot.final?.rel),
+        hasUpscale: Boolean(shot.upscale?.rel),
+        hasFirstImage: Boolean(firstImage),
+        firstImageName: firstImage?.name || ""
+      };
+    })
+  }));
+  return { project: { id: project.id, title: project.title, aspect: project.aspect || "16:9" }, chapters };
+}
+
+/** 从短剧镜头取一张图：有片就抽第一帧（就是这一镜的分镜图 / 定帧），没片就用首帧资产图 */
+async function imageFromShot(project, shot, hint) {
+  const pick = pickShotMedia(shot, "auto");
+  if (pick) {
+    const abs = store.mediaAbsPath(project.id, pick.ref.rel);
+    if (fs.existsSync(abs)) {
+      const tmp = path.join(os.tmpdir(), `h3-shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+      try {
+        await extractFrame(abs, tmp, 0.08);
+        if (fs.existsSync(tmp)) return { abs: tmp, from: `片首帧（${pick.source}）`, tmp };
+      } catch {
+        /* 抽不出来就走资产图 */
+      }
+    }
+  }
+  const asset = firstFrameAsset(project, shot);
+  if (asset) {
+    const abs = store.mediaAbsPath(project.id, asset.rel);
+    if (fs.existsSync(abs)) return { abs, from: `资产图：${asset.name}` };
+  }
+  return null;
+}
+
+const shotCode = (shot, chapterIndex, shotIndex) =>
+  `${String(chapterIndex + 1).padStart(2, "0")}-${String(shot.no || shotIndex + 1).padStart(2, "0")}`;
+const SHOT_LABEL = (chapter, shot, chapterIndex, shotIndex) =>
+  `${shotCode(shot, chapterIndex, shotIndex)} ${shot.title || "镜头"}`.trim();
+
+/** 把一个节点绑到某条短剧镜头上（shotId 传空 = 解绑） */
+export async function linkNodeToShot(game, story, node, projectId, shotId) {
+  if (!shotId) {
+    node.link = null;
+    node.media = { ...(node.media || {}), shotId: "", chapterId: "", sourceProjectId: "" };
+    return { ok: true, unlinked: true };
+  }
+  const project = await store.loadProject(String(projectId));
+  const found = store.findShot(project, String(shotId));
+  if (!found) throw store.httpError(404, "短剧项目里没这条镜头");
+  const chapterIndex = (project.chapters || []).indexOf(found.chapter);
+  const shotIndex = (found.chapter.shots || []).indexOf(found.shot);
+  node.link = {
+    projectId: project.id,
+    projectTitle: project.title || "",
+    chapterId: found.chapter.id || "",
+    shotId: found.shot.id,
+    label: SHOT_LABEL(found.chapter, found.shot, chapterIndex, shotIndex)
+  };
+  node.media = {
+    ...(node.media || {}),
+    shotId: found.shot.id,
+    chapterId: found.chapter.id || "",
+    sourceProjectId: project.id
+  };
+  return { ok: true, link: node.link };
+}
+
+/** 只走主干：从起点顺着 next / 第一个选项，到第一个结局或岔开为止 */
+function trunkNodes(story) {
+  const out = [];
+  const seen = new Set();
+  let cursor = story.nodes.find((n) => n.id === story.startNodeId) || story.nodes[0];
+  while (cursor && !seen.has(cursor.id) && cursor.kind !== "ending") {
+    seen.add(cursor.id);
+    out.push(cursor);
+    const nextId = cursor.next || (cursor.choices || [])[0]?.targetNodeId || "";
+    cursor = story.nodes.find((n) => n.id === nextId) || null;
+  }
+  return out;
+}
+
+/** 主线顺序（主干 + 剩下没走到的支线，按 code 补在后面） */
+function mainlineNodes(story) {
+  const out = trunkNodes(story);
+  const seen = new Set(out.map((n) => n.id));
+  for (const node of story.nodes) if (!seen.has(node.id)) out.push(node);
+  return out;
+}
+
+/** 自然序比 code：01 < 01.2 < 01.10 < 02 */
+function codeRank(code) {
+  return String(code || "")
+    .split(".")
+    .map((part) => String(Number(part) || 0).padStart(4, "0"))
+    .join(".");
+}
+
+/**
+ * 按顺序自动绑定：把「关卡 / 镜」节点（code 是 01、01.2 这种）依次对到短剧镜头。
+ * 「〈待补分支〉」这类 code 带 - 的分支节点不参与——它们是同一关的岔口，不该吃掉一整镜。
+ */
+export async function autoLink(game, project, opts = {}) {
+  const story = await ensureStory(game);
+  const overwrite = Boolean(opts.overwrite);
+  const shots = [];
+  (project.chapters || []).forEach((chapter, chapterIndex) => {
+    (chapter.shots || []).forEach((shot, shotIndex) => {
+      shots.push({ chapter, shot, chapterIndex, shotIndex });
+    });
+  });
+  const targets = story.nodes
+    .filter((node) => node.kind !== "ending" && /^\d+(\.\d+)?$/.test(String(node.code || "")))
+    .sort((a, b) => codeRank(a.code).localeCompare(codeRank(b.code)));
+  let linked = 0;
+  for (let i = 0; i < targets.length && i < shots.length; i += 1) {
+    const node = targets[i];
+    if (!overwrite && (node.link?.shotId || node.media?.shotId)) continue;
+    const { chapter, shot, chapterIndex, shotIndex } = shots[i];
+    node.link = {
+      projectId: project.id,
+      projectTitle: project.title || "",
+      chapterId: chapter.id || "",
+      shotId: shot.id,
+      label: SHOT_LABEL(chapter, shot, chapterIndex, shotIndex)
+    };
+    node.media = { ...(node.media || {}), shotId: shot.id, chapterId: chapter.id || "", sourceProjectId: project.id };
+    linked += 1;
+  }
+  const saved = await saveStory(game, story);
+  return { story: saved, linked, nodes: targets.length, shots: shots.length };
+}
+
+/** 从绑定镜头把图 / 片拉进作品（what: image | video | both） */
+export async function pullFromShots(game, opts = {}) {
+  const what = ["image", "video", "both"].includes(opts.what) ? opts.what : "both";
+  const onlyNodeId = String(opts.nodeId || "");
+  const overwrite = opts.overwrite !== false;
+  const story = await ensureStory(game);
+  const projects = new Map();
+  const pulled = [];
+  const missing = [];
+  for (const node of story.nodes) {
+    if (node.kind === "ending") continue;
+    if (onlyNodeId && node.id !== onlyNodeId) continue;
+    const projectId = node.link?.projectId || node.media?.sourceProjectId;
+    const shotId = node.link?.shotId || node.media?.shotId;
+    if (!projectId || !shotId) {
+      if (onlyNodeId) throw store.httpError(400, "这个节点还没绑短剧镜头");
+      continue;
+    }
+    if (!projects.has(projectId)) {
+      try {
+        projects.set(projectId, await store.loadProject(projectId));
+      } catch {
+        projects.set(projectId, null);
+      }
+    }
+    const project = projects.get(projectId);
+    if (!project) {
+      missing.push({ code: node.code, title: node.title, why: "短剧项目找不到了" });
+      continue;
+    }
+    const found = store.findShot(project, shotId);
+    if (!found) {
+      missing.push({ code: node.code, title: node.title, why: "镜头已不在这个项目里" });
+      continue;
+    }
+    const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
+    const got = [];
+    if (what === "image" || what === "both") {
+      const hasImage = node.media?.kind === "image" || Boolean(node.media?.posterRel);
+      if (overwrite || !hasImage) {
+        const img = await imageFromShot(project, found.shot);
+        if (img) {
+          try {
+            const rel = await copyIntoGame(game, img.abs, `${stem}-分镜图`);
+            if (rel) {
+              if (node.media?.kind === "video" && node.media?.rel) node.media.posterRel = rel;
+              else node.media = { ...(node.media || {}), kind: "image", rel, posterRel: "", audioRel: "", durationMs: 3000 };
+              got.push(`图（${img.from}）`);
+            }
+          } finally {
+            if (img.tmp) fsp.rm(img.tmp, { force: true }).catch(() => {});
+          }
+        }
+      }
+    }
+    if (what === "video" || what === "both") {
+      const pick = pickShotMedia(found.shot, "auto");
+      if (pick) {
+        if (overwrite || node.media?.kind !== "video" || !node.media?.rel) {
+          const abs = store.mediaAbsPath(project.id, pick.ref.rel);
+          if (fs.existsSync(abs)) {
+            const rel = await copyIntoGame(game, abs, `${stem}`);
+            if (rel) {
+              const seconds = await probeDuration(mediaAbs(game.id, rel)).catch(() => 0);
+              node.media = {
+                ...(node.media || {}),
+                kind: "video",
+                rel,
+                audioRel: "",
+                durationMs: Math.round((seconds || 3) * 1000),
+                shotId,
+                chapterId: found.chapter.id || "",
+                sourceProjectId: project.id,
+                source: pick.source
+              };
+              got.push(`片（${pick.source}）`);
+            }
+          }
+        }
+      } else {
+        missing.push({ code: node.code, title: node.title, why: "短剧那边还没出片" });
+      }
+    }
+    if (got.length) pulled.push({ code: node.code, title: node.title, got });
+  }
+  const saved = await saveStory(game, story);
+  return { story: saved, pulled, missing };
+}
+
+/** 生产清单：每个节点还缺什么 */
+export async function productionList(game) {
+  const story = await ensureStory(game);
+  const rows = story.nodes
+    .filter((node) => node.kind !== "ending")
+    .sort((a, b) => String(a.code).localeCompare(String(b.code)))
+    .map((node) => ({
+      nodeId: node.id,
+      code: node.code,
+      title: node.title,
+      kind: node.kind,
+      linked: Boolean(node.link?.shotId || node.media?.shotId),
+      shotLabel: node.link?.label || "",
+      projectId: node.link?.projectId || node.media?.sourceProjectId || "",
+      hasImage: node.media?.kind === "image" ? Boolean(node.media.rel) : Boolean(node.media?.posterRel),
+      hasVideo: node.media?.kind === "video" && Boolean(node.media?.rel),
+      hasPrompt: Boolean(String(node.prompt || "").trim())
+    }));
+  const totals = {
+    nodes: rows.length,
+    linked: rows.filter((row) => row.linked).length,
+    image: rows.filter((row) => row.hasImage).length,
+    video: rows.filter((row) => row.hasVideo).length,
+    prompt: rows.filter((row) => row.hasPrompt).length
+  };
+  return { rows, totals };
+}
+
 /* ---------------- 播放 / 导出 ---------------- */
 
 export function decorateForPlay(story, game, opts = {}) {
@@ -936,6 +1215,57 @@ export function mount(app, wrap) {
     autoLayout(story);
     const saved = await saveStory(game, story);
     res.json({ ok: true, story: saved, stats: storyStats(saved) });
+  }));
+
+  /* ---- 短剧镜头绑定：图 / 片在短剧那边做，互动这边只绑 + 取 + 看缺口 ---- */
+
+  /** 能绑的镜头清单（章 → 镜，每镜标着有没有片 / 首帧图） */
+  app.get("/api/interactive/games/:gid/shot-options", wrap(async (req, res) => {
+    const projectId = String(req.query.projectId || "");
+    if (!projectId) throw store.httpError(400, "先选一个短剧项目");
+    const data = await shotOptions(projectId);
+    res.json({ ok: true, ...data });
+  }));
+
+  /** 绑定 / 解绑一个节点 */
+  app.post("/api/interactive/games/:gid/nodes/:nid/link", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const node = story.nodes.find((n) => n.id === req.params.nid);
+    if (!node) throw store.httpError(404, "作品里没有这个节点");
+    const body = req.body || {};
+    await linkNodeToShot(game, story, node, body.projectId, String(body.shotId || ""));
+    const saved = await saveStory(game, story);
+    res.json({ ok: true, story: saved, node: saved.nodes.find((n) => n.id === node.id), stats: storyStats(saved) });
+  }));
+
+  /** 按顺序自动绑定：互动节点依次对到短剧镜头 */
+  app.post("/api/interactive/games/:gid/link-auto", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const body = req.body || {};
+    if (!body.projectId) throw store.httpError(400, "先选一个短剧项目");
+    const project = await store.loadProject(String(body.projectId));
+    const { story, linked, nodes, shots } = await autoLink(game, project, body);
+    res.json({ ok: true, story, linked, nodes, shots, stats: storyStats(story) });
+  }));
+
+  /** 取图 / 取片：从绑定的镜头把素材拉进作品（nodeId 传了就只处理这一条） */
+  app.post("/api/interactive/games/:gid/pull-media", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const body = req.body || {};
+    const { story, pulled, missing } = await pullFromShots(game, {
+      what: body.what,
+      nodeId: body.nodeId,
+      overwrite: body.overwrite !== false
+    });
+    res.json({ ok: true, story, pulled, missing, stats: storyStats(story), files: await listMedia(game) });
+  }));
+
+  /** 生产清单：每个节点绑了哪条镜头、有没有图 / 片 */
+  app.get("/api/interactive/games/:gid/production", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await productionList(game);
+    res.json({ ok: true, ...data });
   }));
 
   /**

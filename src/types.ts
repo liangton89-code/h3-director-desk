@@ -906,11 +906,56 @@ export interface IStoryMedia {
   durationMs: number;
   shotId: string;
   chapterId: string;
+  /** 这条片源来自哪个短剧项目 */
+  sourceProjectId?: string;
   source: string;
   /** 播放时由服务端补齐 */
   src?: string;
   poster?: string;
   audio?: string;
+}
+
+/** 节点绑到哪条短剧镜头上（图 / 片在短剧做完，互动这边只绑 + 取） */
+export interface IStoryLink {
+  projectId: string;
+  projectTitle: string;
+  chapterId: string;
+  shotId: string;
+  /** 形如「01-03 雨夜工地白骨」 */
+  label: string;
+}
+
+/** 绑镜头时的一条可选镜头 */
+export interface IShotOption {
+  shotId: string;
+  code: string;
+  title: string;
+  no: number;
+  hasPreview: boolean;
+  hasFinal: boolean;
+  hasUpscale: boolean;
+  hasFirstImage: boolean;
+  firstImageName: string;
+}
+
+export interface IShotOptionChapter {
+  id: string;
+  title: string;
+  shots: IShotOption[];
+}
+
+/** 生产清单的一行：这一关绑了哪条镜头、齐没齐 */
+export interface IProductionRow {
+  nodeId: string;
+  code: string;
+  title: string;
+  kind: InteractiveNodeKind;
+  linked: boolean;
+  shotLabel: string;
+  projectId: string;
+  hasImage: boolean;
+  hasVideo: boolean;
+  hasPrompt: boolean;
 }
 
 export interface IStoryNode {
@@ -930,6 +975,8 @@ export interface IStoryNode {
   promptRefs?: string[];
   /** 出片后自动抽的尾帧（作品内相对路径）：下一关「接上一关尾帧」就用它 */
   tailRel?: string;
+  /** 绑的短剧镜头（绑定信息显式化，素材清单看它） */
+  link?: IStoryLink | null;
   media: IStoryMedia;
   shotId?: string;
   next: string;

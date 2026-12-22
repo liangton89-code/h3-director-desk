@@ -1,6 +1,27 @@
 # 更新记录
 
-## 未发布 — 2026-12-22（本轮 · 一关多场景）
+## 未发布 — 2026-12-22（本轮 · 短剧生产 → 互动组装）
+
+**互动影游的制作流程现在和短剧 / 视频一致：画面全在短剧那边做完，互动这边只绑镜头 + 加玩法，不再重复生产。**
+
+- `server/games.mjs` 新增一组「绑定短剧镜头」的能力（都基于既有的 `copyIntoGame` / `pickShotMedia` / `extractFrame` / `probeDuration`）：
+  - `shotOptions(projectId)`：章 → 镜清单，每镜标 `hasPreview/hasFinal/hasUpscale/hasFirstImage`，下拉里直接显示「· 成片 / · 预览 / · 首帧图 / · 空」。
+  - `linkNodeToShot`：节点写 `link = {projectId, projectTitle, chapterId, shotId, label:"01-03 标题"}`，并同步 `media.shotId/chapterId/sourceProjectId`；`shotId:""` 只解绑、不动已取进来的素材。
+  - `imageFromShot`：镜头**有片就抽 0.08 秒首帧**（这就是这一镜的分镜图），没片就用 `shot.firstFrame` 指的首帧资产图（`variant.file` 优先，退 `cover`）。
+  - `pullFromShots`：按 `what: image|video|both` 取素材——图进节点（视频节点写成封面，空画面设成 3000ms 图片画面），片拷进作品 `media/` 并按 ffprobe 实际片长写 `durationMs`；返回 `pulled[]`（取到了什么）与 `missing[]`（短剧还没出片 / 镜头没了）。
+  - `autoLink`：按 code **自然序**把 `01`、`01.2` 这种关卡 / 镜节点依次对到短剧镜头；`01-1`（〈待补分支〉）这类岔口不参与，免得一个岔口吃掉一整镜；默认不覆盖已绑。
+  - `productionList`：每个非结局节点的 `linked / shotLabel / hasImage / hasVideo / hasPrompt` + 五个总数。
+  - 新增路由：`GET /games/:gid/shot-options`、`POST /games/:gid/nodes/:nid/link`、`POST /games/:gid/link-auto`、`POST /games/:gid/pull-media`、`GET /games/:gid/production`。
+- `server/interactive.mjs`：`normalizeStory` 白名单补 `link`（结构化）与 `media.sourceProjectId`——不补会被存盘丢掉。
+- `src/views/InteractiveView.tsx`：
+  - 节点检查器新增「**镜头来源（短剧那边做完，这里绑）**」：项目 / 镜头两个下拉、绑这条镜头、取分镜图、取成片、解绑，未绑时红标提示。
+  - 顶栏新增「**素材清单**」：五格统计（互动关 / 已绑镜头 / 有图 / 有片 / 有提示词）+ 一行一关的表（关 / 镜头 / 图 / 片 / 提示词 / 取），支持「按顺序自动绑」「全部取图」「全部取片」和行内单独取，点关名跳到画布那个节点。
+- `src/api.ts`、`src/types.ts`：`shotOptions / linkNode / linkAuto / pullMedia / production` + `IStoryLink / IShotOption / IShotOptionChapter / IProductionRow`。
+- `src/interactive.css`：`.iv-prod-*` 素材清单样式、`.iv-gen-tag.bad` 未绑红标。
+- `docs/互动影游.md`：新增第六节「短剧生产 → 互动组装（绑镜头 / 取图取片 / 素材清单）」，接口表补五个新接口，原六～十四节顺延。
+- 实测（《白骨-验证》20 关 × 「纹错字」5 章 8 镜）：绑 01-01 → 取分镜图回执「取到了图（片首帧（preview））」；自动绑 4 关（01 已绑不动）；全部取片 5 关全中、`missing` 为空。
+
+## 未发布 — 2026-12-22（上一轮 · 一关多场景）
 
 **一关里的多个场景现在会拆成多镜**（此前一个关卡只落一个节点，多条分镜提示词被 join 成一坨，先给环境、再给特写、最后做决定的链条全压在同一个镜头里）
 

@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, IProductionRow, IShotOptionChapter, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -501,6 +501,38 @@ export const interactiveGames = {
     ),
   layout: (gid: string) =>
     request<{ ok: boolean; story: InteractiveStory; stats: InteractiveStats }>(`/api/interactive/games/${gid}/layout`, json({})),
+  /** 能绑的短剧镜头（章 → 镜，标着有没有片 / 首帧图） */
+  shotOptions: (gid: string, projectId: string) =>
+    request<{ ok: boolean; project: { id: string; title: string; aspect: Aspect }; chapters: IShotOptionChapter[] }>(
+      `/api/interactive/games/${gid}/shot-options?projectId=${encodeURIComponent(projectId)}`
+    ),
+  /** 绑定 / 解绑一个节点（shotId 传空 = 解绑） */
+  linkNode: (gid: string, nid: string, body: { projectId: string; shotId: string }) =>
+    request<{ ok: boolean; story: InteractiveStory; node: InteractiveStory["nodes"][number]; stats: InteractiveStats }>(
+      `/api/interactive/games/${gid}/nodes/${nid}/link`,
+      json(body)
+    ),
+  /** 按顺序自动绑定：互动节点依次对到短剧镜头 */
+  linkAuto: (gid: string, body: { projectId: string; overwrite?: boolean }) =>
+    request<{ ok: boolean; story: InteractiveStory; linked: number; nodes: number; shots: number; stats: InteractiveStats }>(
+      `/api/interactive/games/${gid}/link-auto`,
+      json(body)
+    ),
+  /** 取图 / 取片：从绑定镜头把素材拉进作品 */
+  pullMedia: (gid: string, body: { what?: "image" | "video" | "both"; nodeId?: string; overwrite?: boolean }) =>
+    request<{
+      ok: boolean;
+      story: InteractiveStory;
+      pulled: { code: string; title: string; got: string[] }[];
+      missing: { code: string; title: string; why: string }[];
+      stats: InteractiveStats;
+      files: InteractiveMediaFile[];
+    }>(`/api/interactive/games/${gid}/pull-media`, json(body)),
+  /** 生产清单：每个节点绑了哪条镜头、有没有图 / 片 */
+  production: (gid: string) =>
+    request<{ ok: boolean; rows: IProductionRow[]; totals: { nodes: number; linked: number; image: number; video: number; prompt: number } }>(
+      `/api/interactive/games/${gid}/production`
+    ),
   /** 节点出画面：和视频生产一个口径（提示词 + 参考图 + 首帧 + 时长） */
   generateNode: (
     gid: string,

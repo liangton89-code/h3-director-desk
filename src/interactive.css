@@ -275,6 +275,7 @@
   padding: 2px 6px;
 }
 .iv-gen-chars { font-size: 10.5px; color: var(--dim); }
+.iv-gen-tag.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
 .iv-gen-gap { flex: 1 1 auto; }
 .iv-gen-actions { display: inline-flex; gap: 5px; flex: 0 0 auto; }
 .iv-gen-field { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--dim); }
@@ -529,6 +530,55 @@
 .iv-issue-text { display: flex; flex-direction: column; gap: 2px; }
 .iv-issue-text em { font-style: normal; font-size: 11px; color: var(--faint); }
 .iv-clean { display: flex; align-items: center; gap: 8px; color: var(--ok); font-size: 12px; padding: 10px; border: 1px solid rgba(92, 179, 137, 0.3); border-radius: 8px; background: rgba(92, 179, 137, 0.06); }
+
+/* ---------------- 素材清单 ---------------- */
+
+.iv-modal.iv-prod { width: min(880px, 94vw); max-height: 84vh; }
+.iv-prod .iv-modal-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+.iv-prod-totals { display: flex; gap: 6px; flex-wrap: wrap; }
+.iv-prod-totals > div {
+  flex: 1 1 92px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #12141a;
+  padding: 6px 9px;
+}
+.iv-prod-totals b { display: block; font-size: 16px; color: var(--text); }
+.iv-prod-totals span { font-size: 10px; color: var(--faint); }
+.iv-prod-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.iv-prod-list { display: flex; flex-direction: column; gap: 3px; overflow: auto; max-height: 46vh; }
+.iv-prod-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.5fr) minmax(120px, 1.4fr) 34px 34px 52px 88px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: #12141a;
+  font-size: 11.5px;
+}
+.iv-prod-row.head { background: transparent; border-color: transparent; color: var(--faint); font-size: 10px; padding: 0 8px; }
+.iv-prod-row .ok { color: var(--ok); text-align: center; }
+.iv-prod-row .no { color: var(--faint); text-align: center; }
+.iv-prod-name {
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+}
+.iv-prod-name:hover { color: var(--accent); }
+.iv-prod-shot { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv-prod-shot.bad { color: var(--warn); }
+.iv-prod-act { display: flex; gap: 3px; justify-content: flex-end; }
+.iv-prod-act .btn { padding: 2px 6px; font-size: 10.5px; }
 
 /* ---------------- 试玩浮层 ---------------- */
 

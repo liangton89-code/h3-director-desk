@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileText, GitBranch, LayoutGrid, Loader2, Play, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardList, Download, FileText, Film, GitBranch, Image as ImageIcon, LayoutGrid, Link2, Loader2, Play, Plus, RefreshCw, Save, Trash2, Unlink, X } from "lucide-react";
 import { interactiveGames } from "../api";
 import { toast, toastError } from "../toast";
 import { FileIngestDialog } from "./InteractiveFileDialog";
@@ -12,6 +12,8 @@ import type {
   IStoryHotspot,
   IStoryNode,
   IStoryVariable,
+  IShotOptionChapter,
+  IProductionRow,
   InteractiveGame,
   InteractiveGamePayload,
   InteractiveIssue,
@@ -105,6 +107,9 @@ export function InteractiveView({
   const [importOpen, setImportOpen] = useState(false);
   const [fileOpen, setFileOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [prodOpen, setProdOpen] = useState(false);
+  /** 短剧项目清单：绑镜头、素材清单都要选项目 */
+  const [projects, setProjects] = useState<InteractiveSource[]>([]);
   const editSeq = useRef(0);
   const storyRef = useRef<InteractiveStory | null>(null);
   storyRef.current = story;
@@ -142,6 +147,18 @@ export function InteractiveView({
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** 短剧项目清单（绑镜头用）：只拉一次，进作品时刷新 */
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await interactiveGames.sources();
+        setProjects(res.projects);
+      } catch {
+        setProjects([]);
+      }
+    })();
+  }, [game.id]);
 
   /* 自动保存：改完 0.8 秒落盘 */
   useEffect(() => {
@@ -541,6 +558,9 @@ export function InteractiveView({
               </div>
             )}
           </div>
+          <button className="btn sm" onClick={() => setProdOpen(true)} title="按节点看：绑了哪条短剧镜头、图 / 片齐不齐，缺什么从短剧那边取">
+            <ClipboardList size={14} /> 素材清单
+          </button>
           <button className="btn sm" onClick={() => void relayout()} title="按剧情层级重新排布节点">
             <LayoutGrid size={14} /> 自动排版
           </button>
@@ -660,6 +680,7 @@ export function InteractiveView({
                   node={selected}
                   story={story}
                   gid={game.id}
+                  projects={projects}
                   mediaUrlOf={mediaUrlOf}
                   mediaOptions={mediaOptions}
                   patchNode={patchNode}
@@ -714,6 +735,26 @@ export function InteractiveView({
         </div>
       )}
 
+      {prodOpen && (
+        <ProductionPanel
+          gid={game.id}
+          projects={projects}
+          onClose={() => setProdOpen(false)}
+          onJump={(nodeId) => {
+            setSelectedId(nodeId);
+            setTab("node");
+            setProdOpen(false);
+          }}
+          onUpdated={(payload) => {
+            if (payload.story) setStory(payload.story);
+            if (payload.stats) setStats(payload.stats);
+            if (payload.issues) setIssues(payload.issues);
+            if (payload.files) setFiles(payload.files);
+            setDirty(false);
+          }}
+        />
+      )}
+
       {importOpen && (
         <ImportDialog
           onClose={() => setImportOpen(false)}
@@ -741,6 +782,189 @@ export function InteractiveView({
           }}
         />
       )}
+    </div>
+  );
+}
+
+/* ---------------- 素材清单：每个节点还缺什么 ---------------- */
+
+function ProductionPanel({
+  gid,
+  projects,
+  onClose,
+  onJump,
+  onUpdated
+}: {
+  gid: string;
+  projects: InteractiveSource[];
+  onClose: () => void;
+  onJump: (nodeId: string) => void;
+  onUpdated: (payload: Partial<InteractiveGamePayload>) => void;
+}) {
+  const [rows, setRows] = useState<IProductionRow[]>([]);
+  const [totals, setTotals] = useState<{ nodes: number; linked: number; image: number; video: number; prompt: number } | null>(null);
+  const [projectId, setProjectId] = useState(projects.find((p) => p.shots > 0)?.id || projects[0]?.id || "");
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await interactiveGames.production(gid);
+      setRows(res.rows);
+      setTotals(res.totals);
+    } catch (error) {
+      toastError(error);
+    }
+  }, [gid]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const autoLink = async () => {
+    if (!projectId) {
+      toastError("先选一个短剧项目");
+      return;
+    }
+    setBusy("auto");
+    setMsg("");
+    try {
+      const res = await interactiveGames.linkAuto(gid, { projectId, overwrite: false });
+      onUpdated(res);
+      await load();
+      setMsg(`按主干顺序绑了 ${res.linked} 关（互动 ${res.nodes} 关 / 短剧 ${res.shots} 镜）`);
+      toast(`绑上 ${res.linked} 关`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const pullAll = async (what: "image" | "video") => {
+    setBusy(what);
+    setMsg("");
+    try {
+      const res = await interactiveGames.pullMedia(gid, { what, overwrite: true });
+      onUpdated(res);
+      await load();
+      const missing = res.missing.length ? `，${res.missing.length} 关短剧那边还没出${what === "image" ? "图" : "片"}` : "";
+      setMsg(`取到 ${res.pulled.length} 关的${what === "image" ? "图" : "片"}${missing}`);
+      toast(`取到 ${res.pulled.length} 关`);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const pullOne = async (nodeId: string, what: "image" | "video") => {
+    setBusy(`${nodeId}:${what}`);
+    try {
+      const res = await interactiveGames.pullMedia(gid, { what, nodeId, overwrite: true });
+      onUpdated(res);
+      await load();
+      const got = res.pulled[0]?.got.join("、");
+      toast(got ? `已取${got}` : res.missing[0]?.why || "没有可用素材");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="iv-modal-mask" onPointerDown={onClose}>
+      <div className="iv-modal iv-prod" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="iv-modal-head">
+          <span>素材清单 · 每关还缺什么</span>
+          <button className="btn ghost sm" onClick={onClose}>
+            <X size={13} />
+          </button>
+        </div>
+        <div className="iv-modal-body">
+          <div className="iv-hintbox">
+            流程和短剧一样：短剧那边先把素材图、分镜图、片全部出完 → 这里把镜头绑到互动节点上 → 取图 / 取片 → 加玩法。互动这边不再重复生产画面。
+          </div>
+          {totals && (
+            <div className="iv-prod-totals">
+              <div><b>{totals.nodes}</b><span>互动关</span></div>
+              <div><b>{totals.linked}</b><span>已绑镜头</span></div>
+              <div><b>{totals.image}</b><span>有图</span></div>
+              <div><b>{totals.video}</b><span>有片</span></div>
+              <div><b>{totals.prompt}</b><span>有提示词</span></div>
+            </div>
+          )}
+          <div className="iv-prod-tools">
+            <select className="iv-gen-pick" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">选短剧项目</option>
+              {projects.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}（{item.shots} 镜）
+                </option>
+              ))}
+            </select>
+            <button className="btn sm" disabled={Boolean(busy)} onClick={() => void autoLink()} title="从起点顺着剧情主干，依次对到短剧镜头（已绑的不动）">
+              <Link2 size={13} /> {busy === "auto" ? "绑定中…" : "按顺序自动绑"}
+            </button>
+            <button className="btn ghost sm" disabled={Boolean(busy)} onClick={() => void pullAll("image")}>
+              <ImageIcon size={13} /> {busy === "image" ? "取图中…" : "全部取图"}
+            </button>
+            <button className="btn ghost sm" disabled={Boolean(busy)} onClick={() => void pullAll("video")}>
+              <Film size={13} /> {busy === "video" ? "取片中…" : "全部取片"}
+            </button>
+          </div>
+          {msg ? <div className="iv-hintbox">{msg}</div> : null}
+          <div className="iv-prod-list">
+            <div className="iv-prod-row head">
+              <span>关</span>
+              <span>镜头</span>
+              <span>图</span>
+              <span>片</span>
+              <span>提示词</span>
+              <span>取</span>
+            </div>
+            {rows.map((row) => (
+              <div className="iv-prod-row" key={row.nodeId}>
+                <button className="iv-prod-name" onClick={() => onJump(row.nodeId)} title="跳到这一关">
+                  {row.code} {row.title}
+                </button>
+                <span className={row.linked ? "iv-prod-shot" : "iv-prod-shot bad"}>{row.linked ? row.shotLabel || "已绑" : "未绑"}</span>
+                <span className={row.hasImage ? "ok" : "no"}>{row.hasImage ? "✓" : "—"}</span>
+                <span className={row.hasVideo ? "ok" : "no"}>{row.hasVideo ? "✓" : "—"}</span>
+                <span className={row.hasPrompt ? "ok" : "no"}>{row.hasPrompt ? "✓" : "—"}</span>
+                <span className="iv-prod-act">
+                  <button
+                    className="btn ghost sm"
+                    disabled={!row.linked || Boolean(busy)}
+                    onClick={() => void pullOne(row.nodeId, "image")}
+                    title="取这一关的分镜图"
+                  >
+                    {busy === `${row.nodeId}:image` ? "…" : "图"}
+                  </button>
+                  <button
+                    className="btn ghost sm"
+                    disabled={!row.linked || Boolean(busy)}
+                    onClick={() => void pullOne(row.nodeId, "video")}
+                    title="取这一关的成片"
+                  >
+                    {busy === `${row.nodeId}:video` ? "…" : "片"}
+                  </button>
+                </span>
+              </div>
+            ))}
+            {!rows.length && <div className="iv-hintbox">这件作品还没有可排的剧情节点。</div>}
+          </div>
+        </div>
+        <div className="iv-modal-foot">
+          <button className="btn ghost sm" onClick={() => void load()} style={{ marginRight: "auto" }}>
+            <RefreshCw size={13} /> 刷新
+          </button>
+          <button className="btn primary sm" onClick={onClose}>
+            知道了
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -883,6 +1107,164 @@ function StoryInspector({ story, patchStory }: { story: InteractiveStory; patchS
   );
 }
 
+/* ---------------- 绑短剧镜头：图 / 片在短剧那边做完，这边只负责绑 + 取 ---------------- */
+
+function ShotLinkBlock({
+  node,
+  gid,
+  projects,
+  onUpdated
+}: {
+  node: IStoryNode;
+  gid: string;
+  projects: InteractiveSource[];
+  onUpdated: (payload: Partial<InteractiveGamePayload>) => void;
+}) {
+  const [projectId, setProjectId] = useState(node.link?.projectId || "");
+  const [chapters, setChapters] = useState<IShotOptionChapter[]>([]);
+  const [shotId, setShotId] = useState(node.link?.shotId || "");
+  const [busy, setBusy] = useState<"" | "load" | "link" | "image" | "video">("");
+  const [msg, setMsg] = useState("");
+
+  // 没绑过就先选中素材最多的那个短剧项目，省一步
+  useEffect(() => {
+    if (node.link?.projectId) {
+      setProjectId(node.link.projectId);
+      return;
+    }
+    if (!projects.length) return;
+    setProjectId((prev) => prev || (projects.find((p) => p.shots > 0) || projects[0]).id);
+  }, [node.link?.projectId, projects]);
+
+  useEffect(() => {
+    if (!projectId) {
+      setChapters([]);
+      return;
+    }
+    let alive = true;
+    setBusy("load");
+    void (async () => {
+      try {
+        const res = await interactiveGames.shotOptions(gid, projectId);
+        if (!alive) return;
+        setChapters(res.chapters);
+      } catch (error) {
+        if (alive) toastError(error);
+      } finally {
+        if (alive) setBusy("");
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [gid, projectId]);
+
+  useEffect(() => {
+    setShotId(node.link?.shotId || "");
+  }, [node.id, node.link?.shotId]);
+
+  const link = async (nextShotId: string) => {
+    setBusy("link");
+    setMsg("");
+    try {
+      const res = await interactiveGames.linkNode(gid, node.id, { projectId, shotId: nextShotId });
+      onUpdated(res);
+      setMsg(nextShotId ? "已绑上这条镜头" : "已解绑");
+      toast(nextShotId ? "已绑上这条镜头" : "已解绑");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const pull = async (what: "image" | "video") => {
+    setBusy(what);
+    setMsg("");
+    try {
+      const res = await interactiveGames.pullMedia(gid, { what, nodeId: node.id, overwrite: true });
+      onUpdated(res);
+      const got = res.pulled[0]?.got.join("、") || "";
+      const miss = res.missing[0]?.why || "";
+      setMsg(got ? `取到了${got}` : miss || "短剧那边这条镜头还没有可用素材");
+      toast(got ? `已取${got}` : miss || "这条镜头还没有可用素材");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const bound = node.link?.shotId ? node.link : null;
+
+  return (
+    <>
+      <div className="iv-sec">镜头来源（短剧那边做完，这里绑）</div>
+      <div className="iv-gen">
+        <div className="iv-gen-bar">
+          <span className={bound ? "iv-gen-tag" : "iv-gen-tag bad"}>{bound ? `已绑 ${bound.label}` : "还没绑短剧镜头"}</span>
+          <span className="iv-gen-gap" />
+          {bound ? (
+            <button className="btn ghost sm" disabled={Boolean(busy)} onClick={() => void link("")} title="只解绑，不动已经取进来的素材">
+              <Unlink size={13} /> 解绑
+            </button>
+          ) : null}
+        </div>
+        {bound ? <div className="iv-gen-hint">{bound.projectTitle || bound.projectId}</div> : null}
+        <div className="iv-gen-row">
+          <span className="iv-gen-lab">项目</span>
+          <select
+            className="iv-gen-pick"
+            value={projectId}
+            onChange={(e) => {
+              setProjectId(e.target.value);
+              setShotId("");
+            }}
+          >
+            <option value="">选一个短剧项目</option>
+            {projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.title}（{item.chapters} 章 · {item.shots} 镜）
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="iv-gen-row">
+          <span className="iv-gen-lab">镜头</span>
+          <select className="iv-gen-pick" value={shotId} onChange={(e) => setShotId(e.target.value)} disabled={!chapters.length}>
+            <option value="">{busy === "load" ? "读取镜头…" : chapters.length ? "选一条镜头" : "这个项目还没镜头"}</option>
+            {chapters.map((chapter) => (
+              <optgroup key={chapter.id} label={chapter.title}>
+                {chapter.shots.map((shot) => (
+                  <option key={shot.shotId} value={shot.shotId}>
+                    {shot.code} {shot.title}
+                    {shot.hasFinal ? " · 成片" : shot.hasPreview ? " · 预览" : shot.hasUpscale ? " · 超分" : shot.hasFirstImage ? " · 首帧图" : " · 空"}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        <div className="iv-gen-row">
+          <span className="iv-gen-lab">取素材</span>
+          <button className="btn sm" disabled={!shotId || Boolean(busy)} onClick={() => void link(shotId)}>
+            <Link2 size={13} /> {bound && bound.shotId === shotId ? "重新绑这条" : "绑这条镜头"}
+          </button>
+          <button className="btn ghost sm" disabled={!bound || Boolean(busy)} onClick={() => void pull("image")} title="有片就抽这一镜的第一帧，没片就用首帧资产图，落成本节点的画面">
+            <ImageIcon size={13} /> {busy === "image" ? "取图中…" : "取分镜图"}
+          </button>
+          <button className="btn ghost sm" disabled={!bound || Boolean(busy)} onClick={() => void pull("video")} title="把这一镜的成片拷进本作品，直接当这一关的片源">
+            <Film size={13} /> {busy === "video" ? "取片中…" : "取成片"}
+          </button>
+        </div>
+        <div className="iv-gen-hint">
+          {msg || "短剧那边把素材图、分镜图、片都出完，这边只绑镜头 + 加玩法，不用重复生产。"}
+        </div>
+      </div>
+    </>
+  );
+}
+
 /* ---------------- 节点检查器 ---------------- */
 
 interface MediaOption {
@@ -896,6 +1278,7 @@ function NodeInspector({
   node,
   story,
   gid,
+  projects,
   mediaUrlOf,
   mediaOptions,
   patchNode,
@@ -907,6 +1290,8 @@ function NodeInspector({
   node: IStoryNode;
   story: InteractiveStory;
   gid: string;
+  /** 短剧项目清单：绑镜头用 */
+  projects: InteractiveSource[];
   mediaUrlOf: (rel: string) => string;
   mediaOptions: MediaOption[];
   patchNode: (id: string, fn: (node: IStoryNode, draft: InteractiveStory) => void) => void;
@@ -914,7 +1299,7 @@ function NodeInspector({
   onDelete: () => void;
   onSelect: (id: string) => void;
   /** 出完画面：把服务端存好的 story / 校验 / 素材清单灌回去 */
-  onGenerated: (payload: InteractiveGamePayload) => void;
+  onGenerated: (payload: Partial<InteractiveGamePayload>) => void;
 }) {
   const set = (fn: (target: IStoryNode) => void) => patchNode(node.id, (target) => fn(target));
 
@@ -1116,6 +1501,8 @@ function NodeInspector({
           <p>{node.gameplay}</p>
         </div>
       ) : null}
+
+      <ShotLinkBlock node={node} gid={gid} projects={projects} onUpdated={onGenerated} />
 
       <div className="iv-sec">画面生成</div>
       <div className="iv-gen">

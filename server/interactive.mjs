@@ -145,6 +145,16 @@ export function normalizeStory(input, opts = {}) {
         promptRefs: (Array.isArray(node.promptRefs) ? node.promptRefs : []).map(String).filter(Boolean).slice(0, 8),
         // 出片后自动抽的尾帧：下一关接上一关尾帧要用
         tailRel: String(node.tailRel || ""),
+        // 绑的是哪条短剧镜头：图 / 片在短剧那边做完，互动这边只绑 + 取
+        link: node.link?.shotId
+          ? {
+              projectId: String(node.link.projectId || ""),
+              projectTitle: String(node.link.projectTitle || ""),
+              chapterId: String(node.link.chapterId || ""),
+              shotId: String(node.link.shotId || ""),
+              label: String(node.link.label || "")
+            }
+          : null,
         media: {
           kind: ["video", "image", "none"].includes(media.kind) ? media.kind : media.rel ? "video" : "none",
           rel: String(media.rel || ""),
@@ -153,6 +163,7 @@ export function normalizeStory(input, opts = {}) {
           durationMs: Math.max(0, Number(media.durationMs) || 0),
           shotId: String(media.shotId || ""),
           chapterId: String(media.chapterId || ""),
+          sourceProjectId: String(media.sourceProjectId || ""),
           source: ["final", "preview", "upscale", "asset", "custom"].includes(media.source) ? media.source : ""
         },
         shotId: String(node.shotId || ""),
