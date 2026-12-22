@@ -1,6 +1,25 @@
 # 更新记录
 
-## 未发布 — 2026-12-22（本轮 · 短剧生产 → 互动组装）
+## 未发布 — 2026-12-22（本轮 · 作品素材库：角色 / 场景 / 道具）
+
+**互动影游作品也有自己的「资产库」了：按角色 / 场景 / 道具归类，一条素材一份能直接出图的提示词，整部作品要用的图在这里一次整理完、一条条出。**
+
+- `server/games.mjs` 新增「作品素材库」整节（数据落 `data/interactive/<gid>/assets.json`，图落 `media/assets/<assetId>/`）：
+  - `listAssets / createAsset / updateAsset / deleteAsset / assetTotals`：一条素材 = `type(character|scene|prop) / name / desc / prompt / aspect / tags(来路关号) / coverRel / variants[]`，画幅默认按类型给（角色 9:16、道具 1:1、场景跟作品画幅）。
+  - `generateAssetImage`：走 tela `gen.image`，图存档后追加变体并把封面切到新图；支持 `refs`（作品素材当参考图）与 `seed`。
+  - `uploadAssetImage`：现成的图直接挂进这条素材（multer，中文文件名落盘安全名）。
+  - `suggestAssets`：把节点压成摘要（`code 标题｜说话人｜台词｜画面｜分镜提示词｜玩法`）+ 道具清单 + 说话人，交直连模型只吐 `{assets:[{type,name,desc,prompt,refs}]}`；角色提示词固定收尾「头肩大特写（头顶到锁骨）· 纯浅灰无缝背景 · 正面平视看镜头 · 右后侧边缘光 · 竖版 9:16 · 写实质感 · 无字幕」，场景写「电影感 + 画幅」，道具写「单件展示 + 干净背景」；失败或无 key 退回规则抽。已在库里的标「已有」。
+  - `applyAssets`：只落勾选的候选，重名自动跳过。
+  - 新增路由：`GET/POST /games/:gid/assets`、`POST .../assets/suggest`、`POST .../assets/apply`、`PUT/DELETE .../assets/:aid`、`POST .../assets/:aid/generate`、`POST .../assets/:aid/upload`。
+- 新建 `src/views/GameAssetShelf.tsx`：类型 chips（全部 / 角色 / 场景 / 道具，带「有图 / 总数」）、新建行、「整理素材清单」弹层（只勾新的 / 全选 / 全不选 / 不用模型规则再抽一遍）、卡片网格（封面 / 占位、名字 inline 改、提示词 textarea、画幅下拉、出图 / 再出一张、上传、**作参考图**、**填进节点**、删除、多图缩略条切封面）。
+- `src/views/GameAssetsView.tsx`：资产库页的作品上下文顶部加「素材库 · 角色 / 场景 / 道具」整块，下面是原有的片源货架与节点挂载表。
+- `src/views/InteractiveView.tsx`：顶栏加「**素材库**」弹层（1120 宽），出图后能把图塞进当前节点的参考图（最多 8 张）、把提示词填进当前节点的分镜提示词。
+- `src/api.ts`、`src/types.ts`：`assetList / assetCreate / assetUpdate / assetRemove / assetGenerate / assetUpload / assetSuggest / assetApply` + `GameAsset*` 六个类型。
+- `src/interactive-hub.css`：`.gal-*` 整套样式（卡片库 + 整理弹层，缩略图 9:16 限高 272px 免得一张卡占满屏）。
+- `docs/互动影游.md`：新增第七节「作品素材库」，接口表补 9 个接口，原七～十五节顺延为八～十六。
+- 实测（《白骨-验证》25 节点）：整理素材清单 19 秒 `by=llm`，认出角色 4 / 场景 5 / 道具 5，落成 15 条；「林澈」9:16 角色卡出图 52 秒（灰底头肩大特写、右后侧边缘光，与口径一致）；「作参考图」写进节点 `promptRefs` 并存盘成功。截图：`docs/互动影游截图/32-素材库-卡片.png`、`33-素材库-整理清单.png`。
+
+## 未发布 — 2026-12-22（上一轮 · 短剧生产 → 互动组装）
 
 **互动影游的制作流程现在和短剧 / 视频一致：画面全在短剧那边做完，互动这边只绑镜头 + 加玩法，不再重复生产。**
 

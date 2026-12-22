@@ -1,4 +1,4 @@
-import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, IProductionRow, IShotOptionChapter, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
+import type { PrecheckResult, AgentInfo, AgentLinkStatus, AppUpdateInfo, AppUpdateState, Aspect, Asset, AssetSound, Chapter, GameAsset, GameAssetSuggestResult, GameAssetTotals, GameAssetType, GenImage, GenLibraryItem, GenVideo, InteractiveAnalysis, InteractiveGame, InteractiveGamePayload, InteractiveMediaFile, InteractiveMediaGroup, InteractivePayload, InteractiveSource, InteractiveStats, InteractiveStory, IProductionRow, IShotOptionChapter, Job, MediaRef, MergeRecord, MergeSource, OwnEdit, OwnEditDoc, OwnEditItem, OwnExport, OwnSource, Project, ProjectSummary, Shot, ShotEditClip, ShotSegment, ShotTail, SkillCatalog, SkillGroup, StoryAutoStatus, StoryData, StoryEpisode, StorySource, StoryTopic, TelaStatus, TelaUpdateInfo, TelaUpdateState, TelaScanResult, TelaRuntimeConfig, Variant, WorkflowInfo } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -556,6 +556,57 @@ export const interactiveGames = {
       json(body)
     ),
   files: (gid: string) => request<{ ok: boolean; files: InteractiveMediaFile[] }>(`/api/interactive/games/${gid}/files`),
+  /** 作品素材库：角色 / 场景 / 道具（图 + 提示词） */
+  assetList: (gid: string) =>
+    request<{ ok: boolean; assets: GameAsset[]; totals: GameAssetTotals }>(`/api/interactive/games/${gid}/assets`),
+  assetCreate: (gid: string, body: { type?: GameAssetType; name: string; desc?: string; prompt?: string; aspect?: Aspect }) =>
+    request<{ ok: boolean; asset: GameAsset; created: boolean; assets: GameAsset[]; totals: GameAssetTotals }>(
+      `/api/interactive/games/${gid}/assets`,
+      json(body)
+    ),
+  assetUpdate: (
+    gid: string,
+    aid: string,
+    body: { name?: string; desc?: string; prompt?: string; type?: GameAssetType; aspect?: Aspect; coverRel?: string; tags?: string[] }
+  ) =>
+    request<{ ok: boolean; asset: GameAsset; assets: GameAsset[]; totals: GameAssetTotals }>(
+      `/api/interactive/games/${gid}/assets/${aid}`,
+      { ...json(body), method: "PUT" }
+    ),
+  assetRemove: (gid: string, aid: string) =>
+    request<{ ok: boolean; removed: string; assets: GameAsset[]; totals: GameAssetTotals }>(
+      `/api/interactive/games/${gid}/assets/${aid}`,
+      { method: "DELETE" }
+    ),
+  /** 一条素材出一张图（走本机 tela） */
+  assetGenerate: (gid: string, aid: string, body: { prompt?: string; aspect?: Aspect; negative?: string; refs?: string[]; seed?: number }) =>
+    request<{
+      ok: boolean;
+      asset: GameAsset;
+      variant: { rel: string; url: string };
+      aspect: Aspect;
+      seconds: number;
+      assets: GameAsset[];
+      files: InteractiveMediaFile[];
+    }>(`/api/interactive/games/${gid}/assets/${aid}/generate`, json(body)),
+  /** 上传一张图进这条素材 */
+  assetUpload: (gid: string, aid: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ ok: boolean; asset: GameAsset; assets: GameAsset[]; files: InteractiveMediaFile[] }>(
+      `/api/interactive/games/${gid}/assets/${aid}/upload`,
+      { method: "POST", body: form }
+    );
+  },
+  /** 从作品剧情整理素材清单（直连模型，失败退回规则抽取） */
+  assetSuggest: (gid: string, body: { useLlm?: boolean } = {}) =>
+    request<{ ok: boolean } & GameAssetSuggestResult>(`/api/interactive/games/${gid}/assets/suggest`, json(body)),
+  /** 把整理结果落成素材 */
+  assetApply: (gid: string, items: { type: GameAssetType; name: string; desc?: string; prompt?: string; refs?: string[] }[]) =>
+    request<{ ok: boolean; created: number; skipped: number; assets: GameAsset[]; totals: GameAssetTotals }>(
+      `/api/interactive/games/${gid}/assets/apply`,
+      json({ items })
+    ),
   /** 所有作品的素材汇总：项目管理、素材管理里罗列用 */
   media: () => request<{ ok: boolean; total: number; games: InteractiveMediaGroup[] }>("/api/interactive/media"),
   playUrl: (gid: string, stamp = Date.now()) => `/api/interactive/games/${gid}/play?t=${stamp}`,

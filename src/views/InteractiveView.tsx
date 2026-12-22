@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ClipboardList, Download, FileText, Film, GitBranch, Image as ImageIcon, LayoutGrid, Link2, Loader2, Play, Plus, RefreshCw, Save, Trash2, Unlink, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardList, Download, FileText, Film, GitBranch, Image as ImageIcon, Images, LayoutGrid, Link2, Loader2, Play, Plus, RefreshCw, Save, Trash2, Unlink, X } from "lucide-react";
 import { interactiveGames } from "../api";
 import { toast, toastError } from "../toast";
 import { FileIngestDialog } from "./InteractiveFileDialog";
+import { GameAssetShelf } from "./GameAssetShelf";
 import type {
   Aspect,
   EndingKind,
@@ -108,6 +109,8 @@ export function InteractiveView({
   const [fileOpen, setFileOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [prodOpen, setProdOpen] = useState(false);
+  /** 素材库弹层：角色 / 场景 / 道具 + 提示词 + 出图 */
+  const [assetOpen, setAssetOpen] = useState(false);
   /** 短剧项目清单：绑镜头、素材清单都要选项目 */
   const [projects, setProjects] = useState<InteractiveSource[]>([]);
   const editSeq = useRef(0);
@@ -558,6 +561,9 @@ export function InteractiveView({
               </div>
             )}
           </div>
+          <button className="btn sm" onClick={() => setAssetOpen(true)} title="作品素材库：角色 / 场景 / 道具的图和提示词，一条条出图">
+            <Images size={14} /> 素材库
+          </button>
           <button className="btn sm" onClick={() => setProdOpen(true)} title="按节点看：绑了哪条短剧镜头、图 / 片齐不齐，缺什么从短剧那边取">
             <ClipboardList size={14} /> 素材清单
           </button>
@@ -732,6 +738,56 @@ export function InteractiveView({
             </div>
           </div>
           <iframe key={playStamp} title="互动影游试玩" src={interactiveGames.playUrl(game.id, playStamp)} />
+        </div>
+      )}
+
+      {assetOpen && (
+        <div className="gal-mask" onPointerDown={() => setAssetOpen(false)}>
+          <div className="gal-modal" style={{ width: "min(1120px, 96vw)", maxHeight: "90vh" }} onPointerDown={(event) => event.stopPropagation()}>
+            <div className="gal-modal-head">
+              <span>素材库 · 角色 / 场景 / 道具（出图直接落进作品）</span>
+              <button className="btn ghost sm" onClick={() => setAssetOpen(false)}>
+                <X size={13} /> 关闭
+              </button>
+            </div>
+            <div className="gal-modal-body">
+              <GameAssetShelf
+                gid={game.id}
+                aspect={story.aspect}
+                onFilesChanged={(next) => setFiles(next)}
+                onUseAsRef={(rel) => {
+                  const target = story.nodes.find((node) => node.id === selectedId);
+                  if (!target) {
+                    toastError("先在画布上选一个节点，再把图塞进它的参考图");
+                    return;
+                  }
+                  if ((target.promptRefs || []).includes(rel)) {
+                    toast("这张图已经在参考图里了");
+                    return;
+                  }
+                  if ((target.promptRefs || []).length >= 8) {
+                    toastError("参考图最多 8 张，先摘掉一张");
+                    return;
+                  }
+                  patchNode(target.id, (node) => {
+                    node.promptRefs = [...(node.promptRefs || []), rel];
+                  });
+                  toast(`已加进「${target.code}」的参考图清单`);
+                }}
+                onPickPrompt={(prompt) => {
+                  const target = story.nodes.find((node) => node.id === selectedId);
+                  if (!target) {
+                    toastError("先在画布上选一个节点");
+                    return;
+                  }
+                  patchNode(target.id, (node) => {
+                    node.prompt = prompt;
+                  });
+                  toast(`已填进「${target.code}」的分镜提示词`);
+                }}
+              />
+            </div>
+          </div>
         </div>
       )}
 

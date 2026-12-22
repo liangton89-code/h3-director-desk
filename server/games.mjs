@@ -13,6 +13,7 @@ import archiver from "archiver";
 import * as store from "./store.mjs";
 import * as ingest from "./ingest.mjs";
 import * as gen from "./gen.mjs";
+import * as llm from "./llm.mjs";
 import * as tela from "./tela.mjs";
 import { probeDuration, probeSize, extractTail, extractFrame, runFfmpeg } from "./ffmpeg.mjs";
 import { normalizeStory, validateStory, storyStats, autoLayout, STORY_VERSION } from "./interactive.mjs";
@@ -23,6 +24,8 @@ const ASPECTS = ["16:9", "9:16", "1:1", "4:3"];
 
 /** 上传文件：剧本/字幕/表格都当纯内存读，32MB 够放几十万字 */
 const ingestUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 32 * 1024 * 1024 } });
+/** 素材库上传单张图：64MB 够放 4K 定帧 */
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 64 * 1024 * 1024 } });
 
 /** multer 把文件名按 latin1 解，中文会变乱码；能转回 UTF-8 就转 */
 function uploadName(file) {
@@ -713,6 +716,388 @@ export async function productionList(game) {
   return { rows, totals };
 }
 
+/* ---------------- 作品素材库：角色 / 场景 / 道具（图 + 提示词 + 出图） ---------------- */
+
+/**
+ * 一件作品的素材库 = data/interactive/<gid>/assets.json
+ * 和短剧项目的资产库一个口径：每条资产有类型、名字、描述、提示词、若干变体（出图 / 上传）。
+ * 图落在 media/assets/<assetId>/ 下，播放器、参考图、导出包都按普通素材引用。
+ */
+const ASSET_TYPES = ["character", "scene", "prop"];
+const ASSET_TYPE_LABEL = { character: "角色", scene: "场景", prop: "道具" };
+
+export function assetsFile(id) {
+  return path.join(gameDir(id), "assets.json");
+}
+
+function cleanAssetVariant(raw) {
+  const rel = String(raw?.rel || "").split("\\").join("/");
+  if (!rel) return null;
+  return {
+    id: String(raw?.id || ""),
+    label: String(raw?.label || ""),
+    rel,
+    url: toMediaUrl(raw?.gameId || "", rel),
+    source: ["gen", "upload", "shot", "copy"].includes(String(raw?.source)) ? String(raw.source) : "gen",
+    prompt: String(raw?.prompt || ""),
+    createdAt: String(raw?.createdAt || "")
+  };
+}
+
+function cleanAsset(raw, gid) {
+  if (!raw || !raw.id) return null;
+  const type = ASSET_TYPES.includes(String(raw.type)) ? String(raw.type) : "character";
+  const variants = (Array.isArray(raw.variants) ? raw.variants : [])
+    .map((item) => cleanAssetVariant({ ...item, gameId: gid }))
+    .filter(Boolean);
+  const coverRel = variants.some((item) => item.rel === raw.coverRel) ? String(raw.coverRel) : variants.slice(-1)[0]?.rel || "";
+  return {
+    id: String(raw.id),
+    type,
+    name: String(raw.name || "未命名"),
+    desc: String(raw.desc || ""),
+    prompt: String(raw.prompt || ""),
+    aspect: ASPECTS.includes(String(raw.aspect)) ? String(raw.aspect) : type === "character" ? "9:16" : type === "prop" ? "1:1" : "16:9",
+    tags: (Array.isArray(raw.tags) ? raw.tags : []).map(String).filter(Boolean).slice(0, 8),
+    coverRel,
+    variants,
+    createdAt: String(raw.createdAt || ""),
+    updatedAt: String(raw.updatedAt || "")
+  };
+}
+
+export async function listAssets(game) {
+  const raw = await store.readJson(assetsFile(game.id), null);
+  const list = (Array.isArray(raw?.assets) ? raw.assets : []).map((item) => cleanAsset(item, game.id)).filter(Boolean);
+  // 老数据里没存 URL，这里补一次（前端直接用）
+  for (const asset of list) {
+    asset.variants = asset.variants.map((item) => ({ ...item, url: toMediaUrl(game.id, item.rel) }));
+    asset.coverUrl = asset.coverRel ? toMediaUrl(game.id, asset.coverRel) : "";
+  }
+  return list;
+}
+
+async function saveAssets(game, list) {
+  await fsp.mkdir(gameDir(game.id), { recursive: true });
+  await store.writeJson(assetsFile(game.id), { version: 1, assets: list, updatedAt: nowIso() });
+  return list;
+}
+
+const assetMediaDir = (game, aid) => path.join(mediaDir(game.id), "assets", String(aid));
+
+/** 素材库统计：三类各有几条、几条已经有图 */
+export function assetTotals(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const stat = (type) => {
+    const rows = list.filter((asset) => asset.type === type);
+    return { total: rows.length, withImage: rows.filter((asset) => asset.coverRel || (asset.variants || []).length).length };
+  };
+  return {
+    total: list.length,
+    withImage: list.filter((asset) => asset.coverRel || (asset.variants || []).length).length,
+    images: list.reduce((sum, asset) => sum + (asset.variants || []).length, 0),
+    character: stat("character"),
+    scene: stat("scene"),
+    prop: stat("prop")
+  };
+}
+
+/** 把一个绝对路径的图拷进素材库，返回作品内相对路径 */
+async function putAssetFile(game, aid, absSource, ext) {
+  const dir = assetMediaDir(game, aid);
+  await fsp.mkdir(dir, { recursive: true });
+  const id = store.newId("av");
+  const suffix = (ext || path.extname(absSource) || ".png").toLowerCase();
+  const file = `${id}${suffix}`;
+  await fsp.copyFile(absSource, path.join(dir, file));
+  return { id, rel: `assets/${aid}/${file}` };
+}
+
+export async function createAsset(game, input = {}) {
+  const name = String(input.name || "").trim();
+  if (!name) throw store.httpError(400, "素材得有个名字");
+  const type = ASSET_TYPES.includes(String(input.type)) ? String(input.type) : "character";
+  const list = await listAssets(game);
+  const dup = list.find((item) => item.type === type && item.name === name);
+  if (dup) return { asset: dup, created: false, assets: list };
+  const asset = {
+    id: store.newId("ga"),
+    type,
+    name,
+    desc: String(input.desc || ""),
+    prompt: String(input.prompt || ""),
+    aspect: ASPECTS.includes(String(input.aspect)) ? String(input.aspect) : type === "character" ? "9:16" : type === "prop" ? "1:1" : "16:9",
+    tags: [],
+    coverRel: "",
+    variants: [],
+    createdAt: nowIso(),
+    updatedAt: nowIso()
+  };
+  list.push(asset);
+  await saveAssets(game, list);
+  const fresh = await listAssets(game);
+  return { asset: fresh.find((item) => item.id === asset.id) || asset, created: true, assets: fresh };
+}
+
+export async function updateAsset(game, aid, patch = {}) {
+  const list = await listAssets(game);
+  const asset = list.find((item) => item.id === aid);
+  if (!asset) throw store.httpError(404, "素材不存在");
+  if (patch.name !== undefined) asset.name = String(patch.name || asset.name).trim() || asset.name;
+  if (patch.desc !== undefined) asset.desc = String(patch.desc || "");
+  if (patch.prompt !== undefined) asset.prompt = String(patch.prompt || "");
+  if (patch.type !== undefined && ASSET_TYPES.includes(String(patch.type))) asset.type = String(patch.type);
+  if (patch.aspect !== undefined && ASPECTS.includes(String(patch.aspect))) asset.aspect = String(patch.aspect);
+  if (patch.coverRel !== undefined) asset.coverRel = String(patch.coverRel || "");
+  if (patch.tags !== undefined) asset.tags = (Array.isArray(patch.tags) ? patch.tags : []).map(String).filter(Boolean).slice(0, 8);
+  asset.updatedAt = nowIso();
+  await saveAssets(game, list);
+  const fresh = await listAssets(game);
+  return { asset: fresh.find((item) => item.id === aid), assets: fresh };
+}
+
+export async function deleteAsset(game, aid) {
+  const list = await listAssets(game);
+  const asset = list.find((item) => item.id === aid);
+  if (!asset) throw store.httpError(404, "素材不存在");
+  await saveAssets(
+    game,
+    list.filter((item) => item.id !== aid)
+  );
+  await fsp.rm(assetMediaDir(game, aid), { recursive: true, force: true }).catch(() => {});
+  return { removed: aid, assets: await listAssets(game) };
+}
+
+/** 给素材出一张图：默认用它的提示词，参考图可以从作品素材 / 该素材已有的图里挑 */
+export async function generateAssetImage(game, aid, opts = {}) {
+  const list = await listAssets(game);
+  const asset = list.find((item) => item.id === aid);
+  if (!asset) throw store.httpError(404, "素材不存在");
+  const prompt = String(opts.prompt ?? asset.prompt ?? "").trim();
+  if (!prompt) throw store.httpError(400, "这条素材还没写提示词：先写一段它长什么样");
+  const aspect = ASPECTS.includes(String(opts.aspect)) ? String(opts.aspect) : asset.aspect || "1:1";
+  const refs = (Array.isArray(opts.refs) ? opts.refs : [])
+    .map((rel) => {
+      try {
+        return mediaAbs(game.id, String(rel));
+      } catch {
+        return "";
+      }
+    })
+    .filter((abs) => abs && fs.existsSync(abs));
+  const started = Date.now();
+  await tela.ensureServe();
+  const img = await gen.image({
+    prompt,
+    aspect,
+    negative: String(opts.negative || ""),
+    refs,
+    seed: Number.isFinite(Number(opts.seed)) ? Number(opts.seed) : undefined
+  });
+  const saved = await putAssetFile(game, aid, img.abs, ".png");
+  const fresh = await listAssets(game);
+  const target = fresh.find((item) => item.id === aid);
+  target.variants.push({
+    id: saved.id,
+    label: `${ASSET_TYPE_LABEL[target.type] || "图"}-${target.variants.length + 1}`,
+    rel: saved.rel,
+    url: toMediaUrl(game.id, saved.rel),
+    source: "gen",
+    prompt,
+    createdAt: nowIso()
+  });
+  target.coverRel = saved.rel;
+  target.updatedAt = nowIso();
+  await saveAssets(game, fresh);
+  return {
+    asset: (await listAssets(game)).find((item) => item.id === aid),
+    variant: { rel: saved.rel, url: toMediaUrl(game.id, saved.rel) },
+    aspect,
+    seconds: Math.round((Date.now() - started) / 100) / 10,
+    assets: await listAssets(game),
+    files: await listMedia(game)
+  };
+}
+
+/** 上传一张图进素材库 */
+export async function uploadAssetImage(game, aid, file, label) {
+  const list = await listAssets(game);
+  const target = list.find((item) => item.id === aid);
+  if (!target) throw store.httpError(404, "素材不存在");
+  if (!file?.buffer?.length) throw store.httpError(400, "没收到文件");
+  const ext = path.extname(uploadName(file) || "") || ".png";
+  const tmp = path.join(os.tmpdir(), `h3-asset-${Date.now()}${ext}`);
+  await fsp.writeFile(tmp, file.buffer);
+  try {
+    const saved = await putAssetFile(game, aid, tmp, ext);
+    target.variants.push({
+      id: saved.id,
+      label: String(label || uploadName(file) || "上传").slice(0, 40),
+      rel: saved.rel,
+      url: toMediaUrl(game.id, saved.rel),
+      source: "upload",
+      prompt: "",
+      createdAt: nowIso()
+    });
+    target.coverRel = saved.rel;
+    target.updatedAt = nowIso();
+    await saveAssets(game, list);
+  } finally {
+    fsp.rm(tmp, { force: true }).catch(() => {});
+  }
+  return { asset: (await listAssets(game)).find((item) => item.id === aid), assets: await listAssets(game), files: await listMedia(game) };
+}
+
+/* ---- 智能整理：从作品剧情里认出这部戏要用的角色 / 场景 / 道具，并写成一手的出图提示词 ---- */
+
+function compress(text, max) {
+  return String(text || "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function storyDigest(story) {
+  const nodes = story.nodes.filter((node) => node.kind !== "ending");
+  const lines = nodes.slice(0, 80).map((node) => {
+    const bits = [`${node.code} ${node.title}`];
+    if (node.speaker) bits.push(`说话人:${node.speaker}`);
+    if (node.dialogue) bits.push(`台词:${compress(node.dialogue, 60)}`);
+    if (node.note) bits.push(`画面:${compress(node.note, 130)}`);
+    if (node.prompt) bits.push(`分镜提示词:${compress(node.prompt, 150)}`);
+    if (node.gameplay) bits.push(`玩法:${compress(node.gameplay, 60)}`);
+    return bits.join("｜");
+  });
+  const items = (story.items || []).map((item) => item.name).filter(Boolean);
+  const characters = [...new Set(nodes.map((node) => node.speaker).filter(Boolean))];
+  return { text: lines.join("\n"), items, characters };
+}
+
+const CHAR_PROMPT_TAIL = "头肩大特写（头顶到锁骨），纯浅灰无缝背景，正面平视看镜头，右后侧边缘光，竖版 9:16，写实质感，无字幕";
+
+function heuristicAssets(story) {
+  const { text, items, characters } = storyDigest(story);
+  const out = [];
+  for (const name of characters.slice(0, 12)) {
+    const hit = text.split("\n").filter((line) => line.includes(name));
+    out.push({ type: "character", name, desc: compress(hit.join(" ").replace(/[｜]/g, " "), 160), prompt: `${name}，角色定妆照。${compress(hit.join(" "), 200)}。${CHAR_PROMPT_TAIL}`, refs: [] });
+  }
+  const scenes = new Set();
+  for (const node of story.nodes) {
+    if (node.kind === "ending") continue;
+    if (!/^\d+(\.\d+)?$/.test(String(node.code || ""))) continue;
+    const title = String(node.title || "").replace(/^关卡\s*\d+\s*[·:：]\s*/, "").trim();
+    if (!title || scenes.has(title)) continue;
+    scenes.add(title);
+    out.push({ type: "scene", name: title, desc: compress(node.note || node.prompt || "", 160), prompt: `场景概念图：${title}。${compress(node.note || node.prompt || "", 220)}。${story.aspect || "16:9"} 画幅，电影感构图，无字幕`, refs: [node.code] });
+  }
+  const props = new Set(items);
+  for (const match of compress(text, 100000).matchAll(/[「“"]([^」”"]{2,8})[」”"]/g)) {
+    if (props.size >= 14) break;
+    props.add(match[1]);
+  }
+  for (const name of props) {
+    if (!name) continue;
+    const hit = text.split("\n").filter((line) => line.includes(name));
+    out.push({ type: "prop", name, desc: compress(hit.join(" "), 160), prompt: `道具特写：${name}。${compress(hit.join(" "), 200)}。单件展示，干净背景，柔和顶光，材质细节清晰，1:1`, refs: [] });
+  }
+  return out;
+}
+
+const SUGGEST_SYSTEM = (aspect) => `你是短剧 / 互动影游的美术指导。读用户给的这部互动影游的分镜与玩法，整理出画面制作要用的全部素材：角色、场景、道具，并给每条写一份能直接投给出图模型的中文提示词。
+只输出一个 JSON 对象，形如 {"assets":[{"type":"character|scene|prop","name":"","desc":"","prompt":"","refs":["01"]}]}
+规则：
+1. 角色：按人 / 拟人主体列，名字用剧本里的称呼（不要写「男主」「女主」这种泛称）；desc 写清年龄、面貌、身形、发型、服装、标志物。prompt 固定收尾口径：「${CHAR_PROMPT_TAIL}」。
+2. 场景：按空间列，一个地点一条；prompt 写清机位、时间、光线、氛围、材质陈设，画幅 ${aspect}，不要出现人物正脸特写。
+3. 道具：只列剧情里被反复用到或被特写的东西（证物、手机、纹身机这类）；prompt 写单件展示、干净背景、材质细节。
+4. 同名的只出一次；每类最多 12 条；refs 填这条素材主要出自哪几关的编号（如 ["01","02"]），没有就空数组。
+5. 只输出 JSON，不要解释、不要 markdown 代码块。`;
+
+/** 从作品剧情整理素材清单（先用直连模型，没 key / 失败就退回规则抽取） */
+export async function suggestAssets(game, story, opts = {}) {
+  const aspect = story.aspect || game.aspect || "16:9";
+  const existing = await listAssets(game);
+  const digest = storyDigest(story);
+  const wantLlm = opts.useLlm !== false;
+  let items = null;
+  let by = "rule";
+  let note = "";
+  if (wantLlm) {
+    try {
+      const reply = await llm.chat({
+        system: SUGGEST_SYSTEM(aspect),
+        user: `作品名：${story.title}\n画幅：${aspect}\n\n分镜与玩法（每行一关）：\n${digest.text}\n\n道具清单：${digest.items.join("、") || "（没写）"}\n说话人：${digest.characters.join("、") || "（没写）"}`,
+        temperature: 0.3,
+        maxTokens: 4000
+      });
+      const jsonText = reply.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+      const start = jsonText.indexOf("{");
+      const end = jsonText.lastIndexOf("}");
+      const parsed = JSON.parse(jsonText.slice(start, end + 1));
+      const list = Array.isArray(parsed?.assets) ? parsed.assets : [];
+      if (list.length) {
+        items = list
+          .filter((item) => item && item.name)
+          .map((item) => ({
+            type: ASSET_TYPES.includes(String(item.type)) ? String(item.type) : "character",
+            name: String(item.name).trim().slice(0, 30),
+            desc: compress(item.desc, 300),
+            prompt: String(item.prompt || "").trim(),
+            refs: (Array.isArray(item.refs) ? item.refs : []).map(String).slice(0, 6)
+          }));
+        by = "llm";
+      }
+    } catch (error) {
+      note = `直连模型没跑通（${compress(error?.message || error, 120)}），改用规则抽取`;
+    }
+  }
+  if (!items || !items.length) items = heuristicAssets(story);
+  const known = new Set(existing.map((asset) => `${asset.type}:${asset.name}`));
+  const fresh = items.filter((item) => !known.has(`${item.type}:${item.name}`));
+  return {
+    by,
+    note,
+    aspect,
+    existing: existing.length,
+    assets: items.map((item) => ({ ...item, exists: known.has(`${item.type}:${item.name}`) })),
+    fresh: fresh.length,
+    counts: {
+      character: items.filter((item) => item.type === "character").length,
+      scene: items.filter((item) => item.type === "scene").length,
+      prop: items.filter((item) => item.type === "prop").length
+    }
+  };
+}
+
+/** 把整理出来的清单落成素材（同名同类型跳过） */
+export async function applyAssets(game, items) {
+  const list = await listAssets(game);
+  let created = 0;
+  let skipped = 0;
+  for (const item of Array.isArray(items) ? items.slice(0, 60) : []) {
+    const name = String(item?.name || "").trim();
+    if (!name) continue;
+    const type = ASSET_TYPES.includes(String(item.type)) ? String(item.type) : "character";
+    if (list.some((asset) => asset.type === type && asset.name === name)) {
+      skipped += 1;
+      continue;
+    }
+    list.push({
+      id: store.newId("ga"),
+      type,
+      name,
+      desc: String(item.desc || ""),
+      prompt: String(item.prompt || ""),
+      aspect: ASSET_TYPES.includes(type) ? (type === "character" ? "9:16" : type === "prop" ? "1:1" : "16:9") : "16:9",
+      tags: (Array.isArray(item.refs) ? item.refs : []).map(String).slice(0, 6),
+      coverRel: "",
+      variants: [],
+      createdAt: nowIso(),
+      updatedAt: nowIso()
+    });
+    created += 1;
+  }
+  await saveAssets(game, list);
+  return { created, skipped, assets: await listAssets(game) };
+}
+
 /* ---------------- 播放 / 导出 ---------------- */
 
 export function decorateForPlay(story, game, opts = {}) {
@@ -1265,6 +1650,65 @@ export function mount(app, wrap) {
   app.get("/api/interactive/games/:gid/production", wrap(async (req, res) => {
     const game = await loadGame(req.params.gid);
     const data = await productionList(game);
+    res.json({ ok: true, ...data });
+  }));
+
+  /* ---- 作品素材库：角色 / 场景 / 道具 ---- */
+
+  /** 素材库清单 */
+  app.get("/api/interactive/games/:gid/assets", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const assets = await listAssets(game);
+    res.json({ ok: true, assets, totals: assetTotals(assets) });
+  }));
+
+  /** 新建一条素材 */
+  app.post("/api/interactive/games/:gid/assets", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const body = req.body || {};
+    const { asset, created, assets } = await createAsset(game, body);
+    res.json({ ok: true, asset, created, assets, totals: assetTotals(assets) });
+  }));
+
+  /** 从作品剧情整理素材清单（角色 / 场景 / 道具 + 提示词） */
+  app.post("/api/interactive/games/:gid/assets/suggest", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const data = await suggestAssets(game, story, { useLlm: req.body?.useLlm !== false });
+    res.json({ ok: true, ...data });
+  }));
+
+  /** 把整理结果落成素材（同名同类型跳过） */
+  app.post("/api/interactive/games/:gid/assets/apply", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const { created, skipped, assets } = await applyAssets(game, req.body?.items);
+    res.json({ ok: true, created, skipped, assets, totals: assetTotals(assets) });
+  }));
+
+  /** 改一条素材（名字 / 描述 / 提示词 / 类型 / 画幅 / 封面） */
+  app.put("/api/interactive/games/:gid/assets/:aid", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const { asset, assets } = await updateAsset(game, req.params.aid, req.body || {});
+    res.json({ ok: true, asset, assets, totals: assetTotals(assets) });
+  }));
+
+  app.delete("/api/interactive/games/:gid/assets/:aid", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const { removed, assets } = await deleteAsset(game, req.params.aid);
+    res.json({ ok: true, removed, assets, totals: assetTotals(assets) });
+  }));
+
+  /** 给素材出图（提示词 + 画幅 + 可选参考图） */
+  app.post("/api/interactive/games/:gid/assets/:aid/generate", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await generateAssetImage(game, req.params.aid, req.body || {});
+    res.json({ ok: true, ...data });
+  }));
+
+  /** 上传一张图进这条素材 */
+  app.post("/api/interactive/games/:gid/assets/:aid/upload", upload.single("file"), wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const data = await uploadAssetImage(game, req.params.aid, req.file, req.body?.label);
     res.json({ ok: true, ...data });
   }));
 

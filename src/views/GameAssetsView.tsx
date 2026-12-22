@@ -3,6 +3,7 @@ import { interactiveGames } from "../api";
 import { toastError } from "../toast";
 import type { InteractiveGame, InteractiveGamePayload, InteractiveMediaGroup } from "../types";
 import { InteractiveMediaShelf } from "./InteractiveMediaShelf";
+import { GameAssetShelf } from "./GameAssetShelf";
 import { IconFilm, IconFolder, IconSpark } from "../icons";
 import "../interactive-hub.css";
 
@@ -10,7 +11,8 @@ const baseName = (rel: string) => rel.split("\\").join("/").split("/").pop() || 
 
 /**
  * 互动影游作品的「资产库」：作品素材在作品自己的 media 目录里，短剧项目的资产货架看不到，
- * 所以作品上下文下这一页只列这件作品的片源，以及每个节点挂了哪一条。
+ * 所以作品上下文下这一页按短剧资产库的口径管素材——角色 / 场景 / 道具，一条一份提示词、一条条出图，
+ * 下面再列这件作品的片源和每个节点挂了哪一条。
  */
 export function GameAssetsView({
   game,
@@ -71,6 +73,14 @@ export function GameAssetsView({
         <button className="btn primary sm" onClick={() => onOpenEditor()}>
           <IconSpark size={13} /> 去编辑器
         </button>
+      </div>
+
+      <div className="gx-card">
+        <div className="gx-card-head">
+          <b>素材库 · 角色 / 场景 / 道具</b>
+          <span className="gx-dim">一条素材一份提示词；出图落进作品素材，节点参考图、绑镜头都能直接用</span>
+        </div>
+        <GameAssetShelf gid={game.id} aspect={game.aspect} onFilesChanged={() => void refresh()} />
       </div>
 
       <InteractiveMediaShelf lockTo={game.id} />

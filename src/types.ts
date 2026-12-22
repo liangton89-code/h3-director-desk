@@ -1128,3 +1128,65 @@ export interface InteractiveAnalysis {
   }[];
   warnings: string[];
 }
+
+
+/* ---------------- 作品素材库（角色 / 场景 / 道具） ---------------- */
+
+export type GameAssetType = "character" | "scene" | "prop";
+
+export interface GameAssetVariant {
+  id: string;
+  label: string;
+  /** 作品内相对路径（assets/<assetId>/<file>） */
+  rel: string;
+  url: string;
+  source: "gen" | "upload" | "shot" | "copy" | string;
+  prompt?: string;
+  createdAt: string;
+}
+
+export interface GameAsset {
+  id: string;
+  type: GameAssetType;
+  name: string;
+  desc: string;
+  /** 出图提示词：按短剧资产库口径，一手的描述 */
+  prompt: string;
+  aspect: Aspect;
+  /** 这一条主要出自哪几关（整理时带进来） */
+  tags: string[];
+  coverRel: string;
+  coverUrl?: string;
+  variants: GameAssetVariant[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GameAssetTotals {
+  total: number;
+  withImage: number;
+  images: number;
+  character: { total: number; withImage: number };
+  scene: { total: number; withImage: number };
+  prop: { total: number; withImage: number };
+}
+
+/** 整理出来的候选项（还没落成素材） */
+export interface GameAssetSuggestion {
+  type: GameAssetType;
+  name: string;
+  desc: string;
+  prompt: string;
+  refs: string[];
+  exists: boolean;
+}
+
+export interface GameAssetSuggestResult {
+  by: "llm" | "rule" | string;
+  note: string;
+  aspect: Aspect;
+  existing: number;
+  assets: GameAssetSuggestion[];
+  fresh: number;
+  counts: { character: number; scene: number; prop: number };
+}
