@@ -203,7 +203,9 @@ export function decodeText(buffer) {
 
 /* ---------------- 剧本结构分析 ---------------- */
 
-const SCENE_RE = /^(?:第\s*[0-9零一二三四五六七八九十百]+\s*[集场幕章回]|场\s*[0-9]+|场景\s*[0-9]*|SCENE\s*\d+|INT[.．\s]|EXT[.．\s]|#{1,3}\s|\d{1,3}[.、]\s*[^\d\s])/i;
+const SCENE_RE = /^(?:第\s*[0-9零一二三四五六七八九十百]+\s*[集场幕章回]|场\s*[0-9]+|场景\s*[0-9]*|SCENE\s*\d+|INT[.．\s]|EXT[.．\s]|\d{1,3}[.、]\s*[^\d\s])/i;
+// markdown 小标题只有写了场/幕/集/章才算分场，`## 1.2 产品定位` 这种是章节，不是场
+const MD_SCENE_RE = /^#{1,6}\s*(?:第\s*[0-9零一二三四五六七八九十百]+\s*[集场幕章回]|[Ee]?[Pp]\s*\d+|Scene\s*\d+|场\s*\d+|.*?(?:场|幕)\s*[0-9一二三四五六七八九十]*)/;
 const META_RE = /^(时间|地点|景别|镜头|画面|美术|道具|服装|音效|音乐|备注|注|提示|字幕|标题|片名|人物|角色|大纲|梗概|集数|时长|日期|编号|名称|金额|价格|单价|数量|合计|总计|联系人|电话|地址|账号|开户|邮箱|工期|周期|期限|版本|单位|品牌|型号|客户|甲方|乙方|供应商|负责人|签名|盖章|审批|报价)\s*[：:]/;
 const NARRATOR_RE = /^(旁白|画外音|画外|内心|独白|OS|VO|V\.O\.|字幕|解说)$/i;
 const SPEAKER_RE = /^([^\s：:，。！？、；（）()「」“”"']{1,14})\s*[：:]\s*(.+)$/;
@@ -236,6 +238,10 @@ export function parseScript(raw) {
     }
     if (SCENE_RE.test(trimmed) && trimmed.length <= 48) {
       openScene(trimmed.replace(/^#{1,3}\s*/, ""), true);
+      continue;
+    }
+    if (MD_SCENE_RE.test(trimmed) && trimmed.length <= 48) {
+      openScene(stripMd(trimmed), true);
       continue;
     }
     if (!current) openScene("开场", false);
@@ -397,6 +403,232 @@ export function parseTable(rows) {
   return { scenes, warnings };
 }
 
+/* ---------------- 策划文档（立项文档）结构分析 ---------------- */
+
+const MD_HEAD = /^(#{1,6})\s+(.+)$/;
+const CN_HEAD = /^([一二三四五六七八九十]+)、\s*(.+)$/;
+const NUM_HEAD = /^(\d+(?:\.\d+)*)[.、]?\s+(.+)$/;
+const LEVEL_HEAD = /^(?:关卡\s*(\d+)|第\s*(\d+)\s*[关章节幕])\s*[·:：、.\s]*(.*)$/;
+const CHOICE_LINE = /^(?:核心)?(?:抉择|选择|分支|选项)\s*[:：]\s*(.+)$/;
+const HOOK_LINE = /^(钩子|画面|场景|开场|代价|后果|碎片|状态|死胡同判定|锁定条件)\s*[:：]\s*(.+)$/;
+
+/** 从一句「核心抉择」里拆出选项标签，兼容「A / B / C」和「是否X——做则…，不做则…」两种写法 */
+function splitChoiceLabels(text) {
+  const clean = (item) => {
+    let label = stripMd(item).replace(/[。；;，,]$/, "").trim();
+    const dash = label.split(/\s*[—–]{1,2}\s*/);
+    if (dash.length > 1) label = dash[dash.length - 1].trim();
+    return label.length <= 24 ? label : label.slice(0, 24);
+  };
+  const explicit = String(text || "").split(/\s*[\/／|｜]\s*/).filter((item) => item.trim());
+  if (explicit.length >= 2) return explicit.map(clean).filter((item) => item.length >= 2).slice(0, 4);
+  // 「是否上交——上交则牵连无辜，藏起则又一次反抗一半」→ 上交 / 藏起
+  const after = String(text || "").split(/\s*[—–]{1,2}\s*/).pop() || "";
+  const labels = after
+    .split(/[，,；;]/)
+    .map((clause) => {
+      const trimmed = clause.trim();
+      const then = trimmed.match(/^(.{1,10}?)则/);
+      if (then) return then[1].trim();
+      const either = trimmed.match(/^(?:要么|要不|或者)\s*(.{1,10})/);
+      if (either) return either[1].trim();
+      return "";
+    })
+    .filter((item) => item && item.length >= 2);
+  return [...new Set(labels)].slice(0, 4);
+}
+
+/** 去掉 markdown 装饰，留下能读的正文 */
+function stripMd(line) {
+  return String(line || "")
+    .replace(/^>\s?/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/^\d+[.、]\s+/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`(.+?)`/g, "$1")
+    .replace(/^#+\s*/, "")
+    .trim();
+}
+
+function isTableRow(line) {
+  return /^\|.*\|$/.test(String(line).trim());
+}
+
+/**
+ * 文本像不像「立项级策划文档」：
+ * 有关卡/章节标题、结局清单表、抉择机制这类策划词，而且几乎没有「角色：台词」对白。
+ */
+export function isDesignDoc(raw) {
+  const text = String(raw || "").replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  if (lines.length < 20) return false;
+  let levelHeads = 0;
+  let heads = 0;
+  let tables = 0;
+  let dialogues = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (MD_HEAD.test(trimmed) || CN_HEAD.test(trimmed) || NUM_HEAD.test(trimmed)) heads += 1;
+    if (LEVEL_HEAD.test(stripMd(trimmed)) && /关|章|幕/.test(stripMd(trimmed).slice(0, 8))) levelHeads += 1;
+    if (isTableRow(trimmed)) tables += 1;
+    const speaker = trimmed.match(SPEAKER_RE);
+    if (speaker && !/^[0-9]/.test(speaker[1]) && !META_RE.test(trimmed)) dialogues += 1;
+  }
+  const designWords = /(关卡设计|结局清单|机制|系统|抉择|分支叙事|产品定位|核心卖点|判定逻辑|世界观|时间线|策划)/.test(text);
+  // 有明显关卡/章节骨架 + 策划词，且对白很少 → 当策划文档；剧本（对白多）仍走剧本解析
+  if (levelHeads >= 3 && dialogues < 6) return true;
+  if (designWords && heads >= 5 && dialogues < Math.max(4, heads * 0.3) && tables >= 2) return true;
+  return false;
+}
+
+/** 从策划文档里抽「关卡 / 抉择 / 结局清单」 */
+export function parseDesign(raw) {
+  const text = String(raw || "").replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  const blocks = [];
+  let current = { level: 0, title: "", lines: [] };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\u00a0/g, " ").trimEnd();
+    const trimmed = line.trim();
+    let head = null;
+    let level = 0;
+    const md = trimmed.match(MD_HEAD);
+    if (md) {
+      head = md[2].trim();
+      level = md[1].length;
+    } else {
+      const cn = trimmed.match(CN_HEAD);
+      if (cn) {
+        head = cn[2].trim();
+        level = 2;
+      } else {
+        const num = trimmed.match(NUM_HEAD);
+        if (num && num[2].length <= 40 && !/[。；]$/.test(num[2])) {
+          head = num[2].trim();
+          level = num[1].split(".").length + 1;
+        }
+      }
+    }
+    if (head) {
+      if (current.title || current.lines.length) blocks.push(current);
+      current = { level, title: head, lines: [] };
+      continue;
+    }
+    current.lines.push(line);
+  }
+  if (current.title || current.lines.length) blocks.push(current);
+
+  const warnings = [];
+  const levels = [];
+  const endings = [];
+  let branches = 0;
+
+  const cleanLines = (arr) => arr.map((l) => l.trim()).filter((l) => l && !/^[-=*_]{3,}$/.test(l));
+
+  for (const block of blocks) {
+    const title = stripMd(block.title);
+    const body = cleanLines(block.lines);
+    if (!title) continue;
+
+    // 关卡块
+    if (LEVEL_HEAD.test(title) && /^(?:关卡|第\s*\d+\s*[关章节幕])/.test(title)) {
+      const choices = [];
+      const notes = [];
+      const talks = [];
+      for (const line of body) {
+        const plain = stripMd(line);
+        if (!plain || isTableRow(line)) continue;
+        const choice = plain.match(CHOICE_LINE);
+        if (choice) {
+          const labels = splitChoiceLabels(choice[1]);
+          if (labels.length >= 2) {
+            choices.push(...labels);
+            notes.push(plain);
+            continue;
+          }
+        }
+        const hook = plain.match(HOOK_LINE);
+        if (hook) {
+          notes.push(`${hook[1]}：${hook[2]}`);
+          continue;
+        }
+        const speaker = plain.match(SPEAKER_RE);
+        if (speaker && !/^[0-9]/.test(speaker[1]) && !META_RE.test(plain) && speaker[2].length <= 400) {
+          talks.push(plain);
+          continue;
+        }
+        notes.push(plain);
+      }
+      levels.push({
+        code: `关卡${levels.length + 1}`,
+        title: title.slice(0, 40),
+        choices: [...new Set(choices)].slice(0, 4),
+        autoChoice: choices.length < 2,
+        note: notes.join("\n").slice(0, 600) || body.slice(0, 3).map(stripMd).join("\n").slice(0, 600),
+        dialogue: talks.join("\n")
+      });
+      if (choices.length >= 2) branches += 1;
+      continue;
+    }
+
+    // 结局清单：标题带「结局」，正文是表格或列表
+    if (/结局/.test(title) && /清单|结局一览|结局列表|全部结局/.test(title)) {
+      for (const line of body) {
+        if (isTableRow(line)) {
+          const cells = line.split("|").map((cell) => cell.trim()).filter((cell) => cell !== "");
+          if (cells.length < 2) continue;
+          if (/^(结局|编号|名称)$/.test(cells[0]) || /^-+$/.test(cells[0])) continue;
+          const label = `${cells[0]} · ${cells[1]}`.replace(/^·\s*/, "").trim();
+          if (!label || /姓名|条件/.test(label)) continue;
+          endings.push({
+            title: label.slice(0, 24),
+            text: [cells[2], cells[3]].filter(Boolean).join(" ｜ ").slice(0, 200),
+            kind: /真/.test(label) ? "true" : /悬案|死胡同|坏|失败/.test(label) ? "bad" : /隐藏/.test(label) ? "hidden" : /普通/.test(label) ? "normal" : "good"
+          });
+          continue;
+        }
+        const item = stripMd(line).match(/^(?:结局\s*)?([A-Za-z甲乙丙丁戊己庚辛0-9一二三四五])?\s*[·:：、]?\s*(.+?)(?:\s*[—–-]{1,2}\s*(.+))?$/);
+        if (item && item[2] && item[2].length <= 24) {
+          const label = `${item[1] ? `${item[1]} · ` : ""}${item[2]}`.trim();
+          endings.push({
+            title: label.slice(0, 24),
+            text: (item[3] || "").slice(0, 200),
+            kind: /真/.test(label) ? "true" : /悬案|死胡同|坏|失败/.test(label) ? "bad" : /隐藏/.test(label) ? "hidden" : "good"
+          });
+        }
+      }
+      continue;
+    }
+  }
+
+  // 没有「关卡」标题时，退到「第N章 / 一、二、」这种大章做节点
+  if (levels.length < 3) {
+    const chapterBlocks = blocks.filter((block) => block.level <= 2 && block.lines.join("").length > 20);
+    if (chapterBlocks.length >= 3) {
+      levels.length = 0;
+      chapterBlocks.forEach((block) => {
+        const body = cleanLines(block.lines).map(stripMd).filter(Boolean);
+        levels.push({
+          code: `第${levels.length + 1}章`,
+          title: stripMd(block.title).slice(0, 40),
+          choices: [],
+          note: body.join("\n").slice(0, 600),
+          dialogue: ""
+        });
+      });
+      warnings.push("没找到「关卡N」这类标题，按文档大章切成了 %d 段".replace("%d", String(levels.length)));
+    }
+  }
+
+  if (!levels.length) warnings.push("没认出关卡或章节结构");
+  const autoCount = levels.filter((level) => level.autoChoice).length;
+  if (autoCount) warnings.push(`${autoCount} 关没写到「核心抉择」，已按「继续 / 另一条路」补了待补分支`);
+  if (endings.length < 2) warnings.push("没读到结局清单（表格或「结局A：…」列表），只生成一个占位结局");
+  return { levels, endings, branches, warnings };
+}
+
 /* ---------------- 汇总分析 ---------------- */
 
 export function summarize(scenes, warnings) {
@@ -419,13 +651,39 @@ export function summarize(scenes, warnings) {
   };
 }
 
+/** 策划文档的关卡 → buildStory 认的 scene 结构 */
+function levelsToScenes(levels) {
+  return (levels || []).map((level, index) => {
+    const lines = [];
+    if (level.note) lines.push({ kind: "meta", text: level.note });
+    if (level.dialogue) lines.push({ kind: "dialogue", speaker: "", text: level.dialogue });
+    return {
+      title: level.title || `关卡 ${index + 1}`,
+      marked: true,
+      code: String(index + 1).padStart(2, "0"),
+      lines,
+      choices: level.choices || [],
+      autoChoice: Boolean(level.autoChoice),
+      durationMs: 0
+    };
+  });
+}
+
+/** 文本类文件：先看是不是策划文档，不是再按剧本切 */
+function analyzeTextDoc(text, kind) {
+  if (isDesignDoc(text)) {
+    const { levels, endings, branches, warnings } = parseDesign(text);
+    return { kind: "design", text, scenes: levelsToScenes(levels), endings, branches, levels, warnings };
+  }
+  const { scenes, warnings } = parseScript(text);
+  return { kind, text, scenes, warnings };
+}
+
 /** 统一入口：拿到文件名 + 二进制 → { kind, text?, scenes, warnings } */
 export function analyzeFile(name, buffer) {
   const lower = String(name || "").toLowerCase();
   if (lower.endsWith(".docx")) {
-    const text = docxToText(buffer);
-    const { scenes, warnings } = parseScript(text);
-    return { kind: "docx", text, scenes, warnings };
+    return analyzeTextDoc(docxToText(buffer), "docx");
   }
   if (lower.endsWith(".xlsx")) {
     const rows = xlsxToRows(buffer);
@@ -453,9 +711,8 @@ export function analyzeFile(name, buffer) {
     if (Array.isArray(data?.chapters)) return { kind: "project", project: data, scenes: [], warnings: [] };
     throw new Error("json 既不是互动 story 也不是 H3 项目");
   }
-  // 兜底都当剧本文本
-  const { scenes, warnings } = parseScript(text);
-  return { kind: "txt", text, scenes, warnings };
+  // 兜底都当文本：先试策划文档，再当剧本
+  return analyzeTextDoc(text, "txt");
 }
 
 /* ---------------- 生成互动影游骨架 ---------------- */
@@ -468,12 +725,13 @@ const pad = (n) => String(n).padStart(2, "0");
  *  auto       按文本里识别到的选项块生成分支（默认）
  *  checkpoint 每隔 interval 个节点埋一个「待补选择点」
  */
-export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch = "auto", interval = 4 }) {
+export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch = "auto", interval = 4, endingSpecs = [] }) {
   const nodes = [];
   const endings = [];
+  const judges = [];
   const anchors = [];
 
-  const pushEnding = (label) => {
+  const pushEnding = (label, spec = {}) => {
     const node = {
       id: uid("n"),
       code: pad(scenes.length + endings.length + 1),
@@ -486,7 +744,7 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
       choices: [],
       events: [],
       position: { x: 0, y: 0 },
-      ending: { kind: "good", title: label, text: "" }
+      ending: { kind: spec.kind || "good", title: label, text: spec.text || "" }
     };
     endings.push(node);
     return node;
@@ -530,7 +788,53 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
     anchors.push({ node, scene });
   });
 
-  const mainEnding = pushEnding("结局 · 未命名");
+  // 结局：文档有结局清单就按清单出多结局，否则一个占位结局
+  const specs = (endingSpecs || []).filter((spec) => spec && spec.title).slice(0, 8);
+  if (specs.length) {
+    for (const spec of specs) pushEnding(String(spec.title).slice(0, 24), { kind: spec.kind, text: spec.text });
+  } else {
+    pushEnding("结局 · 未命名");
+  }
+
+  // 多结局时中间夹一个「结局判定」节点，把结局挂成选项（选项最多 4 个，多出来的再挂一层）
+  const makeJudge = (list, label, depth) => {
+    const judge = {
+      id: uid("n"),
+      code: `E${judges.length + 1}`,
+      title: label,
+      kind: "scene",
+      dialogue: list.map((item) => `${item.title}${item.ending?.text ? `：${item.ending.text}` : ""}`).join("\n").slice(0, 400),
+      speaker: "",
+      note: "结局按文档里的判定逻辑分流；每个选项可以再加变量 / 道具条件，做成真正的判定",
+      media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 3000 },
+      next: "",
+      choices: [],
+      events: [],
+      position: { x: 0, y: 0 }
+    };
+    judges.push(judge);
+    const option = (item, text) => ({
+      label: text,
+      targetNodeId: item.id,
+      conditions: [],
+      effects: [],
+      hidden: false,
+      once: false,
+      note: item.ending?.text || ""
+    });
+    if (list.length <= 4) {
+      judge.choices = list.map((item) => option(item, `结局 · ${item.title}`.slice(0, 40)));
+    } else {
+      const rest = makeJudge(list.slice(3), depth ? `其余结局（${list.length - 3}）` : "结局判定 · 其余", depth + 1);
+      judge.choices = [
+        ...list.slice(0, 3).map((item) => option(item, `结局 · ${item.title}`.slice(0, 40))),
+        option(rest, `还有 ${list.length - 3} 个结局`)
+      ];
+    }
+    return judge;
+  };
+
+  const mainEnding = endings.length > 1 ? makeJudge(endings, "结局判定 · 走到哪一条", 0) : endings[0];
 
   // 串主线
   for (let i = 0; i < nodes.length; i += 1) nodes[i].next = nodes[i + 1]?.id || mainEnding.id;
@@ -538,7 +842,34 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
   // 文本里的选项块 → 真分支（选项各带一个分支节点，出口接回主线）
   if (branch === "auto") {
     for (const { node, scene } of anchors) {
-      if (!scene.choices?.length || scene.choices.length < 2) continue;
+      if (!scene.choices?.length || scene.choices.length < 2) {
+        // 策划文档里这关没写核心抉择：补一个「继续 / 另一条路」，别让整关变成直线
+        if (!scene.autoChoice) continue;
+        // 最后一关后面接的是「结局判定」，那里已经有选项了，不再加一层
+        if (anchors[anchors.length - 1].node === node && endings.length > 1) continue;
+        const after = node.next;
+        if (!after) continue;
+        const sideNode = {
+          id: uid("n"),
+          code: `${node.code}-b`,
+          title: "〈待补支线〉另一条路",
+          kind: "scene",
+          dialogue: "（这一关文档里没写核心抉择，先留一条待补的分支）",
+          speaker: "",
+          media: { kind: "none", rel: "", posterRel: "", audioRel: "", durationMs: 4000 },
+          next: after,
+          choices: [],
+          events: [],
+          position: { x: 0, y: 0 }
+        };
+        nodes.splice(nodes.indexOf(node) + 1, 0, sideNode);
+        node.choices = [
+          { label: "继续（原主线）", targetNodeId: after, conditions: [], effects: [], hidden: false, once: false },
+          { label: "另一条路（待补）", targetNodeId: sideNode.id, conditions: [], effects: [], hidden: false, once: true, note: "文档里这关没写核心抉择，自动补的分支" }
+        ];
+        node.next = "";
+        continue;
+      }
       const options = scene.choices.slice(0, 4);
       const after = node.next;
       const insertAt = nodes.indexOf(node) + 1;
@@ -604,7 +935,7 @@ export function buildStory({ title, aspect = "16:9", intro = "", scenes, branch 
     }
   }
 
-  const all = [...nodes, ...endings];
+  const all = [...nodes, ...judges, ...endings];
   return {
     version: 2,
     id: uid("story"),

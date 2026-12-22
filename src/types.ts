@@ -962,7 +962,8 @@ export interface InteractiveAnalysis {
   usable: boolean;
   hint?: string;
   nodes?: number;
-  stats: { scenes: number; dialogues: number; choices: number; speakers: string[]; warnings: string[] };
+  design?: { levels: number; branches: number; endings: number };
+  stats: { scenes: number; dialogues: number; choices: number; speakers: string[]; warnings: string[]; levels?: number; branches?: number; endings?: number };
   preview: {
     code: string;
     title: string;

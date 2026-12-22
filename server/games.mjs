@@ -547,6 +547,7 @@ function analysisSummary(name, result, size) {
     choices: scene.choices?.length || 0
   }));
   const kindLabel = {
+    design: "策划文档（立项级）",
     txt: "剧本文本",
     md: "剧本文本",
     docx: "Word 剧本",
@@ -558,13 +559,26 @@ function analysisSummary(name, result, size) {
     json: "JSON",
     story: "互动 story"
   };
+  const isDesign = result.kind === "design";
+  const endings = result.endings || [];
+  if (isDesign) {
+    stats.levels = result.scenes?.length || 0;
+    stats.endings = endings.length;
+    stats.branches = result.branches || (result.scenes || []).filter((scene) => (scene.choices?.length || 0) >= 2).length;
+  }
   return {
     name,
     kind: result.kind,
     kindLabel: kindLabel[result.kind] || "文件",
     size,
     title: stemOf(name),
-    usable: true,
+    usable: isDesign ? Boolean(result.scenes?.length) : true,
+    design: isDesign ? { levels: result.scenes?.length || 0, branches: stats.branches || 0, endings: endings.length } : undefined,
+    hint: isDesign
+      ? endings.length >= 2
+        ? `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择 / ${endings.length} 个结局；关卡之间按「核心抉择」生成分支，结局按清单挂成判定选项`
+        : `按策划文档抽出了 ${result.scenes?.length || 0} 关 / ${stats.branches || 0} 个抉择；文档里没读到结局清单，先给一个占位结局`
+      : undefined,
     stats,
     preview,
     warnings: result.warnings || [],
@@ -662,6 +676,7 @@ export function mount(app, wrap) {
         aspect,
         intro: String(body.intro || "").slice(0, 200),
         scenes: result.scenes,
+        endingSpecs: result.endings || [],
         branch: ["linear", "auto", "checkpoint"].includes(body.branch) ? body.branch : "auto",
         interval: Number(body.interval) || 4
       });
@@ -710,6 +725,7 @@ export function mount(app, wrap) {
               aspect: base.aspect,
               intro: base.intro,
               scenes: result.scenes,
+              endingSpecs: result.endings || [],
               branch: ["linear", "auto", "checkpoint"].includes(body.branch) ? body.branch : "auto",
               interval: Number(body.interval) || 4
             }),

@@ -138,8 +138,16 @@ export function FileIngestDialog({
                   <CheckCircle2 size={14} /> 识别为 {analysis.kindLabel}
                   {analysis.usable && stats ? (
                     <span className="iv-analyze-nums">
-                      {stats.scenes} 场 · {stats.dialogues} 句台词 · {stats.choices} 个选项
-                      {stats.speakers.length ? ` · 角色 ${stats.speakers.slice(0, 5).join("、")}` : ""}
+                      {analysis.kind === "design" ? (
+                        <>
+                          {stats.levels ?? stats.scenes} 关 · {stats.branches || 0} 个抉择点 · {stats.endings || 0} 个结局
+                        </>
+                      ) : (
+                        <>
+                          {stats.scenes} 场 · {stats.dialogues} 句台词 · {stats.choices} 个选项
+                          {stats.speakers.length ? ` · 角色 ${stats.speakers.slice(0, 5).join("、")}` : ""}
+                        </>
+                      )}
                     </span>
                   ) : null}
                 </div>
