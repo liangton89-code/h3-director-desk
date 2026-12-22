@@ -143,6 +143,8 @@ export function normalizeStory(input, opts = {}) {
         gameplay: String(node.gameplay || ""),
         // 出画面用的参考图（作品内相对路径，顺序即 <Picture 1..N>）
         promptRefs: (Array.isArray(node.promptRefs) ? node.promptRefs : []).map(String).filter(Boolean).slice(0, 8),
+        // 出片后自动抽的尾帧：下一关接上一关尾帧要用
+        tailRel: String(node.tailRel || ""),
         media: {
           kind: ["video", "image", "none"].includes(media.kind) ? media.kind : media.rel ? "video" : "none",
           rel: String(media.rel || ""),

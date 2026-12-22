@@ -330,6 +330,8 @@
   max-width: 100%;
 }
 .iv-gen-hint { font-size: 10px; color: var(--dim); padding-top: 5px; }
+.iv-gen-tools { border-top: 1px dashed var(--line); padding-top: 7px; margin-top: 1px; }
+.iv-gen-tools .iv-gen-field input { width: 42px; }
 .iv-gen-msg {
   font-size: 11px;
   line-height: 1.55;

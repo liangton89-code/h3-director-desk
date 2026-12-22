@@ -5,6 +5,7 @@
 // 之后作品就是自包含的——短剧项目删了、出片覆盖了，都不影响已经做好的互动影游。
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import express from "express";
 import multer from "multer";
@@ -12,7 +13,8 @@ import archiver from "archiver";
 import * as store from "./store.mjs";
 import * as ingest from "./ingest.mjs";
 import * as gen from "./gen.mjs";
-import { probeDuration } from "./ffmpeg.mjs";
+import * as tela from "./tela.mjs";
+import { probeDuration, probeSize, extractTail, extractFrame, runFfmpeg } from "./ffmpeg.mjs";
 import { normalizeStory, validateStory, storyStats, autoLayout, STORY_VERSION } from "./interactive.mjs";
 
 const nowIso = () => new Date().toISOString();
@@ -266,8 +268,39 @@ async function copyIntoGame(game, absSource, hint) {
   return rel;
 }
 
-function pickShotMedia(shot, source) {
-  const order = source === "final" ? ["final"] : source === "preview" ? ["preview"] : source === "upscale" ? ["upscale"] : ["final", "preview", "upscale"];
+/**
+ * 主线上的「上一关」：谁默认指向它，取第一个非结局节点；没有就找带选项指过来的。
+ * 尾帧承接要的正是这一层关系，不是画布位置。
+ */
+function prevNodeOf(story, node) {
+  const direct = story.nodes.filter((n) => n.next === node.id && n.kind !== "ending");
+  if (direct.length) return direct[0];
+  const viaChoice = story.nodes.filter((n) => (n.choices || []).some((c) => c.targetNodeId === node.id));
+  return viaChoice[0] || null;
+}
+
+/** 读视频分辨率，读不到返回 null（拼接、超分展示用） */
+async function probeSizeSafe(abs) {
+  const size = await probeSize(abs).catch(() => null);
+  return size && size.width ? size : null;
+}
+
+/** 抽一帧尾帧存进作品素材，返回作品内相对路径（抽不出来就返回空） */
+async function tailFrameOf(game, videoAbs, hint) {
+  if (!videoAbs || !fs.existsSync(videoAbs)) return "";
+  const tmp = path.join(os.tmpdir(), `h3-tail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+  try {
+    await extractTail(videoAbs, tmp);
+    if (!fs.existsSync(tmp)) return "";
+    return await copyIntoGame(game, tmp, hint);
+  } catch {
+    return "";
+  } finally {
+    fsp.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+function pickShotMedia(shot, source) {  const order = source === "final" ? ["final"] : source === "preview" ? ["preview"] : source === "upscale" ? ["upscale"] : ["final", "preview", "upscale"];
   for (const key of order) {
     const ref = shot[key];
     if (ref?.rel) return { ref, source: key };
@@ -919,22 +952,41 @@ export function mount(app, wrap) {
       .filter((abs) => abs && fs.existsSync(abs));
     const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
 
+    // tela 的 daemon 可能被超分 / 别的活儿掐掉了，出画面前先确保它在跑（已 ready 时立即返回）
+    await tela.ensureServe();
+
     let imageRel = "";
+    let firstNote = "";
     if (mode === "image") {
       const img = await gen.image({ prompt, aspect, negative, refs, seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : undefined });
       imageRel = await copyIntoGame(game, img.abs, `${stem}-定帧`);
       node.media = { ...(node.media || {}), kind: "image", rel: imageRel, posterRel: "", audioRel: "", durationMs: 0, shotId: "", chapterId: "", source: "custom" };
       node.prompt = prompt;
     } else {
-      // 首帧：指定的作品素材 → 节点当前那张图 → 现场按提示词出一张
+      // 首帧：上一关尾帧（衔接）→ 指定的作品素材 → 节点当前那张图 → 现场按提示词出一张
       let firstAbs = "";
       const wantFirst = String(body.firstFrameRel || "");
-      if (wantFirst) firstAbs = mediaAbs(game.id, wantFirst);
-      if (!firstAbs && node.media?.kind === "image" && node.media?.rel) firstAbs = mediaAbs(game.id, node.media.rel);
+      if (wantFirst === "@prev-tail") {
+        const prev = prevNodeOf(story, node);
+        if (prev?.tailRel && fs.existsSync(mediaAbs(game.id, prev.tailRel))) {
+          firstAbs = mediaAbs(game.id, prev.tailRel);
+          firstNote = `接上一关尾帧：${prev.tailRel}`;
+        } else {
+          firstNote = "上一关还没有尾帧，退回自动出首帧";
+        }
+      } else if (wantFirst) {
+        firstAbs = mediaAbs(game.id, wantFirst);
+        firstNote = `用作品素材：${wantFirst}`;
+      }
+      if (!firstAbs && node.media?.kind === "image" && node.media?.rel) {
+        firstAbs = mediaAbs(game.id, node.media.rel);
+        firstNote = `用本关画面：${node.media.rel}`;
+      }
       if (!firstAbs || !fs.existsSync(firstAbs)) {
         const seedImg = await gen.image({ prompt, aspect, negative, refs });
         imageRel = await copyIntoGame(game, seedImg.abs, `${stem}-首帧`);
         firstAbs = mediaAbs(game.id, imageRel);
+        firstNote = `现场出了首帧：${imageRel}`;
       }
       const seconds = Math.max(3, Math.min(15, Number(body.seconds) || 6));
       const vid = await gen.video({
@@ -946,6 +998,9 @@ export function mount(app, wrap) {
       });
       const rel = await copyIntoGame(game, vid.abs, `${stem}`);
       node.media = { ...(node.media || {}), kind: "video", rel, posterRel: imageRel, audioRel: "", durationMs: Math.round((vid.duration || seconds) * 1000), shotId: "", chapterId: "", source: "custom" };
+      // 出完自动抽尾帧，下一关想接就用得上（衔接选项里会列出来）
+      const tailRel = await tailFrameOf(game, vid.abs, `${stem}-尾帧`);
+      if (tailRel) node.tailRel = tailRel;
       node.prompt = prompt;
     }
 
@@ -956,6 +1011,7 @@ export function mount(app, wrap) {
       ok: true,
       mode,
       seconds: mode === "video" ? Math.round((fresh.media.durationMs || 0) / 100) / 10 : 0,
+      firstFrame: firstNote,
       story: saved,
       node: fresh,
       media: { rel: fresh.media.rel, kind: fresh.media.kind, url: toMediaUrl(game.id, fresh.media.rel) },
@@ -964,6 +1020,138 @@ export function mount(app, wrap) {
       issues,
       errors,
       warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  /**
+   * 分段重抽：把节点视频某一小段单独重做，再拼回整条。
+   * 段首帧从原片里抽，所以接得上；拼完只保留画面（音轨丢掉，互动影游的声音走旁白 / 音效层）。
+   */
+  app.post("/api/interactive/games/:gid/nodes/:nid/segment", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const node = story.nodes.find((n) => n.id === req.params.nid);
+    if (!node) throw store.httpError(404, "作品里没有这个节点");
+    if (node.media?.kind !== "video" || !node.media?.rel) throw store.httpError(400, "这一关还没有片：先出整条再来掐段");
+    const srcAbs = mediaAbs(game.id, node.media.rel);
+    if (!fs.existsSync(srcAbs)) throw store.httpError(404, "片源文件不在了，先重新出片或同步片源");
+    const prompt = String(req.body?.prompt ?? node.prompt ?? "").trim();
+    if (!prompt) throw store.httpError(400, "先写分镜提示词");
+
+    const total = Number(node.media.durationMs) > 0 ? node.media.durationMs / 1000 : await probeDuration(srcAbs).catch(() => 0);
+    if (!(total > 3)) throw store.httpError(400, "这条片太短，没有可掐的段");
+    const start = Math.max(0, Math.min(total - 3, Number(req.body?.start) || 0));
+    const end = Math.max(start + 3, Math.min(total, Number(req.body?.end) || total));
+    const segSec = Math.max(3, Math.min(15, Math.round((end - start) * 10) / 10));
+    const aspect = ASPECTS.includes(String(req.body?.aspect)) ? String(req.body.aspect) : story.aspect || game.aspect || "16:9";
+    const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
+    const refs = (Array.isArray(req.body?.refs) ? req.body.refs : (node.promptRefs || []))
+      .map((rel) => mediaAbs(game.id, String(rel)))
+      .filter((abs) => abs && fs.existsSync(abs));
+
+    // 1) 段首帧：从原片这一秒抽，保证和前后接得上
+    const frameTmp = path.join(os.tmpdir(), `h3-seg-${Date.now()}.png`);
+    await extractFrame(srcAbs, frameTmp, start + 0.05);
+    if (!fs.existsSync(frameTmp)) throw store.httpError(500, "没能从原片里抽出这一段的首帧");
+    const frameAbs = frameTmp;
+    const frameRel = await copyIntoGame(game, frameAbs, `${stem}-第${Math.round(start)}秒首帧`);
+
+    await tela.ensureServe();
+
+    // 2) 只重做这一段
+    const segPrompt = `${prompt}\n\n【这一段是整条里第 ${Math.round(start)}–${Math.round(end)} 秒，只生成这一段，接住首帧的机位与光】`;
+    const vid = await gen.video({ prompt: segPrompt, aspect, seconds: segSec, refs: [frameAbs, ...refs] });
+
+    // 3) 拼回：原片前半 + 新段 + 原片后半
+    const stitchDir = path.join(store.DATA_DIR, "out");
+    await fsp.mkdir(stitchDir, { recursive: true });
+    const outTmp = path.join(stitchDir, `inv-stitch-${Date.now()}.mp4`);
+    const { width, height } = (await probeSizeSafe(srcAbs)) || { width: 0, height: 0 };
+    const norm = `fps=24${width && height ? `,scale=${width}:${height}` : ""},setsar=1`;
+    const parts = [];
+    const nodesIn = [];
+    let idx = 0;
+    if (start > 0.2) {
+      nodesIn.push("-i", srcAbs);
+      parts.push(`[${idx}:v]trim=0:${start.toFixed(3)},setpts=PTS-STARTPTS,${norm}[b${idx}]`);
+      idx += 1;
+    }
+    nodesIn.push("-i", vid.abs);
+    parts.push(`[${idx}:v]${norm},setpts=PTS-STARTPTS[m${idx}]`);
+    const mid = idx;
+    idx += 1;
+    if (total - end > 0.2) {
+      nodesIn.push("-i", srcAbs);
+      parts.push(`[${idx}:v]trim=start=${end.toFixed(3)},setpts=PTS-STARTPTS,${norm}[a${idx}]`);
+    }
+    const order = [];
+    if (start > 0.2) order.push(`[b0]`);
+    order.push(`[m${mid}]`);
+    if (total - end > 0.2) order.push(`[a${mid + 1}]`);
+    const filter = `${parts.join(";")};${order.join("")}concat=n=${order.length}:v=1:a=0[v]`;
+    await runFfmpeg(["-y", ...nodesIn, "-filter_complex", filter, "-map", "[v]", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", outTmp]);
+    await fsp.rm(frameTmp, { force: true }).catch(() => {});
+
+    const rel = await copyIntoGame(game, outTmp, `${stem}-重抽${Math.round(start)}-${Math.round(end)}s`);
+    const durationSec = await probeDuration(path.join(mediaDir(game.id), rel)).catch(() => total);
+    node.media = { ...(node.media || {}), kind: "video", rel, durationMs: Math.round((durationSec || total) * 1000), posterRel: frameRel, source: "custom" };
+    const tailRel = await tailFrameOf(game, path.join(mediaDir(game.id), rel), `${stem}-尾帧`);
+    if (tailRel) node.tailRel = tailRel;
+    await fsp.rm(outTmp, { force: true }).catch(() => {});
+
+    const saved = await saveStory(game, story);
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      range: { start, end, segSec },
+      story: saved,
+      node: saved.nodes.find((n) => n.id === node.id),
+      media: { rel, kind: "video", url: toMediaUrl(game.id, rel) },
+      poster: { rel: frameRel, url: toMediaUrl(game.id, frameRel) },
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
+  }));
+
+  /** 超分放大：tela 的 RelayVSR 2×（独占显存，跑之前先把 daemon 放掉，和短剧那边一个口径） */
+  app.post("/api/interactive/games/:gid/nodes/:nid/upscale", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const node = story.nodes.find((n) => n.id === req.params.nid);
+    if (!node) throw store.httpError(404, "作品里没有这个节点");
+    if (node.media?.kind !== "video" || !node.media?.rel) throw store.httpError(400, "这一关还没有片，超分无从下手");
+    const srcAbs = mediaAbs(game.id, node.media.rel);
+    if (!fs.existsSync(srcAbs)) throw store.httpError(404, "片源文件不在了");
+    const scale = Math.max(2, Math.min(4, Number(req.body?.scale) || 2));
+    const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
+    // tela 的 CLI 写不了带 8.3 短名的 Temp 路径（cannot create output file），放到数据目录里
+    const outDir = path.join(store.DATA_DIR, "out");
+    await fsp.mkdir(outDir, { recursive: true });
+    const outTmp = path.join(outDir, `inv-up-${Date.now()}.mp4`);
+    await tela.killDaemon().catch(() => {});
+    const result = await tela.upscale(srcAbs, outTmp, { scale, upscaler: "relayvsr" });
+    if (!fs.existsSync(outTmp)) throw store.httpError(500, "超分没落盘：看服务日志里的 tela 输出");
+    const rel = await copyIntoGame(game, outTmp, `${stem}-超分${scale}x`);
+    const size = await probeSizeSafe(path.join(mediaDir(game.id), rel));
+    node.media = { ...(node.media || {}), kind: "video", rel, source: "custom" };
+    const tailRel = await tailFrameOf(game, path.join(mediaDir(game.id), rel), `${stem}-超分尾帧`);
+    if (tailRel) node.tailRel = tailRel;
+    await fsp.rm(outTmp, { force: true }).catch(() => {});
+    await saveStory(game, story);
+    const saved = await ensureStory(game);
+    res.json({
+      ok: true,
+      scale,
+      size,
+      wallSec: Math.round(result.wallSec * 10) / 10,
+      story: saved,
+      node: saved.nodes.find((n) => n.id === node.id),
+      media: { rel, kind: "video", url: toMediaUrl(game.id, rel) },
+      stats: storyStats(saved),
       files: await listMedia(game)
     });
   }));

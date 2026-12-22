@@ -2,6 +2,23 @@
 
 ## 未发布 — 2026-12-22（本轮）
 
+**互动影游生产台补齐短剧那边的剩下三段：尾帧承接 / 掐一段重抽 / 超分**
+
+- `server/games.mjs`：
+  - 尾帧承接：新增 `prevNodeOf()`（谁 `next` 指向本节点，否则找 choices 指向它的）与 `tailFrameOf()`（抽尾帧 → `copyIntoGame` 存成 `<编号>-<标题>-尾帧.jpg`）。出片成功后自动抽尾帧写进节点 `tailRel`；`generate` 的首帧支持 `firstFrameRel:"@prev-tail"`，解析成上一关的 `tailRel`。
+  - 掐段重抽：新增 `POST .../nodes/:nid/segment` `{start,end,prompt,aspect}`——`extractFrame(start+0.05)` 抽段首帧 → 只生成这一段（段长夹 3–15 秒，提示词追加「这一段是整条里第 X–Y 秒…」）→ ffmpeg 用 `fps=24,scale=W:H,setsar=1` 把「原片前半 + 新段 + 原片后半」归一后 `concat` 拼回，重算 `durationMs`、重抽尾帧，段首帧另存成 `<标题>-第N秒首帧.png` 当封面。
+  - 超分：新增 `POST .../nodes/:nid/upscale` `{scale:2..4}`——先 `tela.killDaemon()` 独占显存，再 relayvsr 超分，产物存 `<标题>-超分2x.mp4` 并重抽尾帧，返回 `{size, wallSec}`。
+  - 中间产物不再落 `%TEMP%`：tela 的 CLI 写不了带 8.3 短名的 Temp 路径（`cannot create output file …\ADMINI~1\…`），改落数据目录 `data/out`。
+  - 出片 / 掐段前补 `tela.ensureServe()`：超分会把 daemon 掐掉，不补这一句下一次出片会直接 `ECONNREFUSED 127.0.0.1:8765`。
+  - 出片响应加 `firstFrame` 回执（「接上一关尾帧：… / 用本关画面：… / 现场出了首帧：…」），排查首帧到底用了哪张。
+- `server/interactive.mjs`：`normalizeStory` 白名单补 `tailRel`。
+- `src/views/InteractiveView.tsx`：首帧下拉新增「接上一关尾帧（文件名）」「本关尾帧：…」；新增工具行（起止秒 + 「掐这一段重抽」+「超分 2×」）；`genBusy` 扩到 `segment` / `upscale` 各有进度文案；`runSegment()` / `runUpscale()`。
+- `src/api.ts`：`regenerateSegmentNode` / `upscaleNode`；`src/types.ts`：`IStoryNode.tailRel`；`src/interactive.css`：`.iv-gen-tools`。
+- 实测（16:9、110 字提示词）：6 秒片 202 秒且尾帧自动落盘；掐 0–3 秒重抽并拼回整条 86 秒（拼回 5.9 秒、丢音轨）；1312×736 → 2624×1472 超分 36 秒。
+- `docs/互动影游.md`：第五节补三行口径、实测与两个代价（拼回丢音轨、超分打断短剧出片），接口表补 `segment` / `upscale`。
+
+## 未发布 — 2026-12-22（上两轮）
+
 **互动影游的画面生成改成和短剧「视频生产」一套**（此前只有一段提示词和一个复制按钮，想去出片得回短剧项目搬文件）
 
 - `server/games.mjs`：新增 `POST /api/interactive/games/:gid/nodes/:nid/generate`。`mode=image` 出一张定帧；`mode=video` 走图生视频（首帧优先级：手选的图 → 节点当前那张图 → 现场按提示词出一张）；参考图按清单顺序传给 tela，首帧固定排第一位；产物用 `copyIntoGame` 拷进作品 `media/` 并直接写回节点 `media`（视频带真实 `durationMs`），返回新 story / 校验 / 素材清单。

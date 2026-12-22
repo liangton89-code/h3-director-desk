@@ -928,6 +928,8 @@ export interface IStoryNode {
   gameplay?: string;
   /** 出画面用的参考图（作品内相对路径，顺序就是提示词里的 <Picture 1..N>） */
   promptRefs?: string[];
+  /** 出片后自动抽的尾帧（作品内相对路径）：下一关「接上一关尾帧」就用它 */
+  tailRel?: string;
   media: IStoryMedia;
   shotId?: string;
   next: string;

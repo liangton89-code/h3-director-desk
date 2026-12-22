@@ -870,17 +870,30 @@ function NodeInspector({
   const set = (fn: (target: IStoryNode) => void) => patchNode(node.id, (target) => fn(target));
 
   /* ---- 画面生成：和视频生产一个口径 ---- */
-  const [genBusy, setGenBusy] = useState<"" | "image" | "video">("");
+  const [genBusy, setGenBusy] = useState<"" | "image" | "video" | "segment" | "upscale">("");
   const [genMsg, setGenMsg] = useState("");
   const [firstPick, setFirstPick] = useState("");
   const [genSeconds, setGenSeconds] = useState(6);
+  const [segStart, setSegStart] = useState(0);
+  const [segEnd, setSegEnd] = useState(3);
   const genAspect = (story.aspect || "16:9") as Aspect;
+
+  /** 主线上的上一关（尾帧承接用）：谁默认指向它 */
+  const prevNode = useMemo(() => {
+    const direct = story.nodes.filter((n) => n.next === node.id && n.kind !== "ending");
+    if (direct.length) return direct[0];
+    const viaChoice = story.nodes.filter((n) => (n.choices || []).some((c) => c.targetNodeId === node.id));
+    return viaChoice[0] || null;
+  }, [story.nodes, node.id]);
+  const prevTailRel = prevNode?.tailRel || "";
 
   useEffect(() => {
     const sec = Math.round((node.media.durationMs || 0) / 1000);
     setGenSeconds(sec >= 3 && sec <= 15 ? sec : 6);
-    setFirstPick("");
-  }, [node.id, node.media.durationMs]);
+    setSegStart(0);
+    setSegEnd(Math.max(3, Math.min(15, sec || 3)));
+    setFirstPick(prevTailRel ? "@prev-tail" : "");
+  }, [node.id, node.media.durationMs, prevTailRel]);
 
   const runGenerate = async (mode: "image" | "video") => {
     if (!(node.prompt || "").trim()) {
@@ -907,6 +920,50 @@ function NodeInspector({
           : `出片完成：片长 ${res.seconds || genSeconds}s，从点下到挂好用了 ${cost}s。`
       );
       toast(mode === "image" ? "定帧已挂到这一关" : "片源已挂到这一关");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setGenBusy("");
+    }
+  };
+
+  /** 掐一段重抽：只重做 [segStart, segEnd]，其余保留 */
+  const runSegment = async () => {
+    const start = Math.max(0, segStart);
+    const end = Math.max(start + 3, segEnd);
+    setGenBusy("segment");
+    setGenMsg("");
+    const started = Date.now();
+    try {
+      const res = await interactiveGames.regenerateSegment(gid, node.id, {
+        start,
+        end,
+        prompt: node.prompt,
+        aspect: genAspect
+      });
+      onGenerated(res);
+      setGenMsg(
+        `第 ${Math.round(res.range.start)}–${Math.round(res.range.end)} 秒重抽好并拼回去了（段长 ${res.range.segSec}s），从点下到挂好 ${((Date.now() - started) / 1000).toFixed(1)}s。`
+      );
+      toast("这一段已重抽并拼回整条");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setGenBusy("");
+    }
+  };
+
+  /** 超分 2× */
+  const runUpscale = async () => {
+    setGenBusy("upscale");
+    setGenMsg("");
+    const started = Date.now();
+    try {
+      const res = await interactiveGames.upscaleNode(gid, node.id, { scale: 2 });
+      onGenerated(res);
+      const size = res.size ? `${res.size.width}×${res.size.height}` : "尺寸未知";
+      setGenMsg(`超分完成：${size}，tela 跑了 ${res.wallSec}s，从点下到挂好 ${((Date.now() - started) / 1000).toFixed(1)}s。`);
+      toast("超分版已挂到这一关");
     } catch (error) {
       toastError(error);
     } finally {
@@ -1090,6 +1147,8 @@ function NodeInspector({
           <span className="iv-gen-lab">首帧</span>
           <select className="iv-gen-pick" value={firstPick} onChange={(e) => setFirstPick(e.target.value)}>
             <option value="">自动：先按提示词出一张定帧，再拿它当首帧</option>
+            {prevTailRel ? <option value="@prev-tail">接上一关尾帧（{prevTailRel.split("/").pop()}）</option> : null}
+            {node.tailRel ? <option value={node.tailRel}>本关尾帧：{node.tailRel.split("/").pop()}</option> : null}
             {mediaOptions.filter((option) => option.isImage).map((option) => (
               <option key={option.rel} value={option.rel}>用素材：{option.label}</option>
             ))}
@@ -1097,8 +1156,42 @@ function NodeInspector({
           <span className="iv-gen-hint">出片时首帧固定排第一位，参考图从第二张算</span>
         </div>
 
+        {node.media.kind === "video" && node.media.rel ? (
+          <div className="iv-gen-row iv-gen-tools">
+            <span className="iv-gen-lab">接着修</span>
+            <label className="iv-gen-field" title="只重做这一段，其余保留；段首帧从原片抽，接得上">
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={segStart}
+                onChange={(e) => setSegStart(Math.max(0, Number(e.target.value) || 0))}
+              />
+              –
+              <input
+                type="number"
+                min={3}
+                step={0.5}
+                value={segEnd}
+                onChange={(e) => setSegEnd(Math.max(0, Number(e.target.value) || 0))}
+              />
+              秒
+            </label>
+            <button className="btn ghost sm" disabled={Boolean(genBusy)} onClick={() => void runSegment()}>
+              {genBusy === "segment" ? "重抽这一段…" : "掐这一段重抽"}
+            </button>
+            <button className="btn ghost sm" disabled={Boolean(genBusy)} onClick={() => void runUpscale()}>
+              {genBusy === "upscale" ? "放大中…" : "超分 2×"}
+            </button>
+          </div>
+        ) : null}
+
         {genBusy === "video" ? (
           <div className="iv-gen-msg">本机 tela 在出片，几分钟一条；这期间先去别的节点，回来再看。</div>
+        ) : genBusy === "segment" ? (
+          <div className="iv-gen-msg">正在抽段首帧 → 重抽这一段 → 拼回整条，几分钟；拼回的整条只保留画面，声音留给旁白层。</div>
+        ) : genBusy === "upscale" ? (
+          <div className="iv-gen-msg">超分独占显存，先放掉 tela daemon 再跑，短剧那边正在出的片会被打断，跑完会自动热回来。</div>
         ) : genMsg ? (
           <div className="iv-gen-msg">{genMsg}</div>
         ) : null}

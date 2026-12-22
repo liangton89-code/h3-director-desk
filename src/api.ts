@@ -511,6 +511,18 @@ export const interactiveGames = {
       `/api/interactive/games/${gid}/nodes/${nid}/generate`,
       json(body)
     ),
+  /** 分段重抽：把某一小段重做再拼回整条 */
+  regenerateSegment: (gid: string, nid: string, body: { start: number; end: number; prompt?: string; aspect?: Aspect }) =>
+    request<InteractiveGamePayload & { range: { start: number; end: number; segSec: number }; node: InteractiveStory["nodes"][number]; media: { rel: string; kind: string; url: string } }>(
+      `/api/interactive/games/${gid}/nodes/${nid}/segment`,
+      json(body)
+    ),
+  /** 超分放大（tela RelayVSR） */
+  upscaleNode: (gid: string, nid: string, body: { scale?: number }) =>
+    request<InteractiveGamePayload & { scale: number; size: { width: number; height: number } | null; wallSec: number; node: InteractiveStory["nodes"][number]; media: { rel: string; kind: string; url: string } }>(
+      `/api/interactive/games/${gid}/nodes/${nid}/upscale`,
+      json(body)
+    ),
   files: (gid: string) => request<{ ok: boolean; files: InteractiveMediaFile[] }>(`/api/interactive/games/${gid}/files`),
   /** 所有作品的素材汇总：项目管理、素材管理里罗列用 */
   media: () => request<{ ok: boolean; total: number; games: InteractiveMediaGroup[] }>("/api/interactive/media"),
