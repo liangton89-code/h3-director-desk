@@ -917,7 +917,7 @@ function NodeInspector({
                   // 热点得有个出口，不然试玩会卡在这关：先接默认下一个，没有就接编号后面的主线节点
                   const fallbackTarget =
                     node.next ||
-                    story.nodes.find((n) => n.kind !== "ending" && n.id !== node.id && n.code > node.code)?.id ||
+                    story.nodes.find((n) => /^\d+$/.test(n.code) && n.code > node.code && n.kind !== "ending")?.id ||
                     "";
                   changeKind(kind);
                   set((t) => {
