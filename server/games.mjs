@@ -1305,6 +1305,117 @@ function gameNodeStage(node) {
   return "end";
 }
 
+/** 从节点 note 里取一行（策划文档里写的是「关卡玩法：…」「钩子：…」） */
+function gameNoteField(note, label) {
+  const re = new RegExp(`${label}\\s*[：:]\\s*([^\\n]+)`);
+  const hit = re.exec(String(note || ""));
+  return hit ? hit[1].trim() : "";
+}
+
+function gameAspectLead(aspect) {
+  const value = String(aspect || "");
+  if (value.startsWith("9:16")) return `电影感竖屏 ${value}，`;
+  if (value.startsWith("1:1")) return `电影感方画幅 1:1，`;
+  return `电影感横屏 ${value || "16:9"}，`;
+}
+
+/** 这一镜的「动作」：短台词优先，长台词（比如结局判定那种一串）换成标题 */
+function gameNodeAction(node) {
+  const dialogue = String(node.dialogue || "").trim();
+  const titleText = String(node.title || "")
+    .replace(/^关卡\s*\d+\s*[·.、:：-]\s*/, "")
+    .replace(/^〈待补分支〉/, "")
+    .replace(/^结局判定\s*[·.、:：-]\s*/, "")
+    .trim();
+  if (dialogue && dialogue.length <= 24 && !/[｜|]/.test(dialogue) && !/[：:]/.test(dialogue)) return dialogue;
+  return titleText;
+}
+
+/** 作品里最后一个关（数字关号最大那个）的主镜提示词：结局类镜头拿它当画面基调 */
+function gameLastStageBase(story) {
+  const nodes = story.nodes || [];
+  let best = null;
+  for (const node of nodes) {
+    const stage = gameNodeStage(node);
+    if (typeof stage !== "number") continue;
+    if (String(node.code || "").includes("-") || String(node.kind || "") === "ending") continue;
+    if (!best || stage > best.stage) best = { stage, node };
+  }
+  return String(best?.node?.prompt || "").trim();
+}
+
+/**
+ * 这一镜该填什么分镜提示词。
+ *
+ * 影游的一条支线 = 同一关里的另一种走法，画面基调跟这一关的主镜一致，
+ * 所以支线没有自己的提示词时，继承本关主镜的词 + 补上这一镜特有的动作（台词 / 分支名），
+ * 而不是留空。主镜自己也没有词时，用策划文档里的钩子 + 玩法拼一个能出图的底稿。
+ */
+export function shotPromptForNode(story, node) {
+  const own = String(node.prompt || node.visual || "").trim();
+  if (own) return own;
+  const stage = gameNodeStage(node);
+  const nodes = story.nodes || [];
+  const main = nodes.find(
+    (item) =>
+      String(item.id) !== String(node.id) &&
+      gameNodeStage(item) === stage &&
+      !String(item.code || "").includes("-") &&
+      String(item.kind || "") !== "ending"
+  );
+  const action = gameNodeAction(node);
+  const base = String(main?.prompt || "").trim();
+  const kind = String(node.kind || "");
+
+  if (kind === "ending") {
+    const tail = gameLastStageBase(story) || gameAspectLead(story.aspect).replace(/[，,]$/, "");
+    return `${tail} 结局：${action || "收束"}，情绪落定，留白收尾，无字幕。`;
+  }
+  if (stage === "end") {
+    /* 结局判定 / 分流这类过场：画面停在关键物件上，不新增人物动作 */
+    const tail = gameLastStageBase(story) || gameAspectLead(story.aspect).replace(/[，,]$/, "");
+    return `${tail} 过场：${action || "结局分流"}，定格在关键证物上，静一息再切，无字幕。`;
+  }
+  if (base) {
+    return `${base} 本镜：${action || "同一场景里的另一条走法"}。`;
+  }
+  const hook = gameNoteField(node.note, "钩子") || gameNoteField(main?.note, "钩子");
+  /* 支线跟本关主镜共用一个场景名，别把「〈待补分支〉」当场景写进提示词 */
+  const scene = gameChapterTitle(main?.title || node.title, 1);
+  const bits = [gameAspectLead(story.aspect) + scene];
+  if (hook) bits.push(hook.replace(/。$/, ""));
+  if (action && action !== scene) bits.push(`本镜：${action}`);
+  /* 玩法（QTE 几秒内点什么）是交互要求，不是画面内容，不写进提示词 */
+  return `${bits.join("，")}，实拍质感，浅景深，胶片颗粒，无字幕。`;
+}
+
+/**
+ * 项目镜头 ↔ 作品节点 的提示词对账：
+ * 镜头里有词就以镜头为准（主人是在分镜编辑台里改的），空着的按上面那条规则补，
+ * 补完写回节点，保证「分镜台里看到的就是绑镜头取图用的那一句」。
+ */
+export function reconcileShotPrompts(story, project) {
+  const byId = new Map((story.nodes || []).map((node) => [String(node.id), node]));
+  let filled = 0;
+  let pulled = 0;
+  for (const chapter of project.chapters || []) {
+    for (const shot of chapter.shots || []) {
+      const node = byId.get(String(shot.id));
+      if (!node) continue;
+      const shotPrompt = String(shot.prompt || "").trim();
+      if (!shotPrompt) {
+        shot.prompt = shotPromptForNode(story, node);
+        node.prompt = shot.prompt;
+        filled += 1;
+      } else if (String(node.prompt || "").trim() !== shotPrompt) {
+        node.prompt = shotPrompt;
+        pulled += 1;
+      }
+    }
+  }
+  return { filled, pulled };
+}
+
 /**
  * 每部作品有自己的「生产项目」：素材库和分镜编辑台都用短剧那套界面，只是定位到这一个项目。
  * 第一次打开时自动建：关 → 章、节点 → 镜（镜 id 直接沿用节点 id，绑镜头天然一一对应），
@@ -1314,7 +1425,16 @@ export async function ensureProjectForGame(game) {
   if (game.projectId) {
     try {
       const existed = await store.loadProject(game.projectId);
-      if (existed) return { project: existed, created: false };
+      if (existed) {
+        /* 已有的项目也顺手对一次提示词：空的补上，分镜台里改过的拉回节点 */
+        const story = await ensureStory(game);
+        const { filled, pulled } = reconcileShotPrompts(story, existed);
+        if (filled || pulled) {
+          await store.saveProject(existed);
+          await saveStory(game, story);
+        }
+        return { project: existed, created: false };
+      }
     } catch {
       /* 项目被删了：重建一个 */
     }
@@ -1364,7 +1484,7 @@ async function buildProjectForGame(game) {
         id: String(node.id),
         no: index + 1,
         title: String(node.title || `${chapterNo}-${index + 1}`),
-        prompt: String(node.prompt || node.visual || ""),
+        prompt: shotPromptForNode(story, node),
         aspect: story.aspect || project.aspect,
         length: Math.min(15, Math.max(3, Math.round(Number(node.seconds) || 4))),
         firstFrame: null,
@@ -1423,6 +1543,8 @@ async function buildProjectForGame(game) {
     }
   }
 
+  /* 新建的项目：补出来的提示词同时写回节点，两边同一句 */
+  reconcileShotPrompts(story, project);
   await store.saveProject(project);
 
   const shotIndex = new Map();
@@ -1925,6 +2047,19 @@ export function mount(app, wrap) {
     const game = await loadGame(req.params.gid);
     const { project, created } = await ensureProjectForGame(game);
     res.json({ ok: true, projectId: project.id, title: project.title, created });
+  }));
+
+  /** 分镜提示词对账：镜头空的按节点规则补，镜头里改过的拉回节点 */
+  app.post("/api/interactive/games/:gid/sync-prompts", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const { project } = await ensureProjectForGame(game);
+    const story = await ensureStory(game);
+    const { filled, pulled } = reconcileShotPrompts(story, project);
+    if (filled || pulled) {
+      await store.saveProject(project);
+      await saveStory(game, story);
+    }
+    res.json({ ok: true, projectId: project.id, filled, pulled });
   }));
 
   // 从短剧分镜导入（素材复制进作品）
