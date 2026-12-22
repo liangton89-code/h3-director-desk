@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { interactiveGames } from "../api";
 import { toastError } from "../toast";
 import type { InteractiveGame, InteractiveGamePayload, InteractiveNodeKind } from "../types";
@@ -39,6 +39,17 @@ export function GameNodesView({
   const [data, setData] = useState<InteractiveGamePayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [only, setOnly] = useState<"all" | "branch" | "ending">("all");
+  /** 右侧副驾展开时主区只剩五百多，窄了就少显示两列，别让表格挤成一团 */
+  const [narrow, setNarrow] = useState(false);
+  const obsRef = useRef<ResizeObserver | null>(null);
+  /* 表格要等 story 读回来才渲染，所以用 callback ref 挂观测，别指望首次 effect */
+  const attachWrap = useCallback((node: HTMLDivElement | null) => {
+    obsRef.current?.disconnect();
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 720));
+    observer.observe(node);
+    obsRef.current = observer;
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -76,7 +87,7 @@ export function GameNodesView({
   }
 
   return (
-    <div className="gx-wrap">
+    <div className={`gx-wrap${narrow ? " narrow" : ""}`} ref={attachWrap}>
       <div className="gx-head">
         <div className="gx-head-main">
           <h2 className="gx-title">{story.title || game.title}</h2>
@@ -147,6 +158,17 @@ export function GameNodesView({
                 {isStart && <i className="gx-badge start">起点</i>}
                 {node.kind === "ending" && <i className="gx-badge end">{ENDING_LABEL[node.ending?.kind || "neutral"]}</i>}
                 {line && line !== node.title && <span className="gx-line">{line.slice(0, 140)}</span>}
+                {narrow && (
+                  <span className="gx-line gx-line-media">
+                    {node.media?.rel ? (
+                      <>
+                        <IconFilm size={11} /> {baseName(node.media.rel)}
+                      </>
+                    ) : (
+                      "未挂片源"
+                    )}
+                  </span>
+                )}
               </span>
               <span className="gx-c-kind">{KIND_LABEL[node.kind]}</span>
               <span className="gx-c-choice">

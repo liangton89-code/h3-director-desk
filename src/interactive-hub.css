@@ -627,10 +627,10 @@
 }
 .gx-row {
   display: grid;
-  grid-template-columns: 40px 76px minmax(240px, 1fr) 84px 72px 170px;
-  min-width: 760px;
+  grid-template-columns: 36px 64px minmax(150px, 1fr) 70px 62px 148px;
+  min-width: 610px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 8px 12px;
   font-size: 12.5px;
   cursor: pointer;
@@ -785,4 +785,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 主区窄（右侧副驾展开）时：砍掉「场」「片源」两列，片源挪到标题下面一行 */
+.gx-wrap.narrow .gx-row {
+  grid-template-columns: 30px minmax(120px, 1fr) 62px 56px;
+  min-width: 0;
+  gap: 7px;
+  padding: 8px 10px;
+}
+.gx-wrap.narrow .gx-c-code,
+.gx-wrap.narrow .gx-c-media,
+.gx-wrap.narrow .gx-th .gx-c-code,
+.gx-wrap.narrow .gx-th .gx-c-media {
+  display: none;
+}
+.gx-line-media {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: color-mix(in srgb, var(--text) 70%, var(--dim));
 }
