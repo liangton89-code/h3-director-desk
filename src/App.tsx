@@ -11,8 +11,7 @@ import { AssetsView } from "./views/AssetsView";
 import { ShotsView } from "./views/ShotsView";
 import { Director3DView } from "./views/Director3DView";
 import { InteractiveView } from "./views/InteractiveView";
-import { GameAssetsView } from "./views/GameAssetsView";
-import { GameNodesView } from "./views/GameNodesView";
+import { GameCallPanel } from "./views/GameCallPanel";
 import { ShotTargetSelect } from "./views/ShotTargetSelect";
 import { InteractiveHubView } from "./views/InteractiveHubView";
 import { StudioView } from "./views/StudioView";
@@ -348,31 +347,33 @@ export default function App() {
   );
 
   /** 分镜编辑台的「产出目标」：短剧项目 / 互动影游都从这里换，选哪个就产哪个的素材和片 */
+  /** 分镜编辑台只产短剧项目：顶上「产出目标」换项目就是换短剧项目 */
   const pickShotTarget = useCallback(
-    (kind: "project" | "game", id: string) => {
+    (id: string) => {
       if (!id) return;
-      if (kind === "project") {
-        setGame(null);
-        setGameFocus("");
-        void openProject(id);
-        return;
-      }
+      setGame(null);
       setGameFocus("");
-      setGame(games.find((item) => item.id === id) || null);
-      setTab("shots");
+      void openProject(id);
     },
-    [games, openProject]
+    [openProject]
   );
 
-  const shotTarget = (gameId: string) => (
-    <ShotTargetSelect
-      projects={projects}
-      games={games}
-      projectId={project?.id || ""}
-      gameId={gameId}
-      onPickProject={(id) => pickShotTarget("project", id)}
-      onPickGame={(id) => pickShotTarget("game", id)}
-    />
+  /** 影游侧「画面生产 / 素材管理」只有一个调用：送到短剧项目那套界面里去（没指定项目就先留在作品里挑） */
+  const openShortsProject = useCallback(
+    (projectId: string, mode: "shots" | "assets") => {
+      if (!projectId) {
+        setTab(mode);
+        return;
+      }
+      setGame(null);
+      setGameFocus("");
+      void openProject(projectId).then(() => setTab(mode));
+    },
+    [openProject]
+  );
+
+  const shotTarget = () => (
+    <ShotTargetSelect projects={projects} projectId={project?.id || ""} onPickProject={pickShotTarget} />
   );
 
   const newProjectCreated = useCallback(
@@ -646,10 +647,12 @@ export default function App() {
           )}
 
           {tab === "assets" && game && (
-            <GameAssetsView
+            <GameCallPanel
               game={game}
-              onOpenEditor={(nodeId) => {
-                setGameFocus(nodeId || "");
+              mode="assets"
+              onOpenProject={openShortsProject}
+              onBack={() => {
+                setGameFocus("");
                 setTab("interactive");
               }}
             />
@@ -667,17 +670,14 @@ export default function App() {
           )}
 
           {tab === "shots" && game && (
-            <GameNodesView
+            <GameCallPanel
               game={game}
-              onOpenNode={(nodeId) => {
-                setGameFocus(nodeId);
-                setTab("interactive");
-              }}
-              onOpenEditor={() => {
+              mode="shots"
+              onOpenProject={openShortsProject}
+              onBack={() => {
                 setGameFocus("");
                 setTab("interactive");
               }}
-              targetBar={shotTarget(game.id)}
             />
           )}
 
@@ -691,7 +691,7 @@ export default function App() {
               setSelection={setSelection}
               onGoDirector={() => setTab("director")}
               onGoStudio={() => setTab("studio")}
-              targetBar={shotTarget("")}
+              targetBar={shotTarget()}
             />
           )}
 
@@ -707,7 +707,15 @@ export default function App() {
 
           {tab === "interactive" &&
             (game ? (
-              <InteractiveView game={game} focusNodeId={gameFocus} onBack={() => { setGame(null); setGameFocus(""); }} />
+              <InteractiveView
+                game={game}
+                focusNodeId={gameFocus}
+                onBack={() => {
+                  setGame(null);
+                  setGameFocus("");
+                }}
+                onOpenShorts={openShortsProject}
+              />
             ) : (
               <InteractiveHubView onOpen={(next) => { setGameFocus(""); setGame(next); }} />
             ))}

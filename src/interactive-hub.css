@@ -1405,3 +1405,115 @@
 .gnv.tight .chapter-head .cname {
   -webkit-line-clamp: 2;
 }
+
+/* ---------- 影游侧「画面生产」调用面板：只有入口，没有生产界面 ---------- */
+.gcp {
+  padding: 22px 26px 40px;
+  max-width: 980px;
+  overflow: auto;
+}
+
+.gcp-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.gcp-head > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.gcp-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.gcp-tag {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  margin-left: 6px;
+}
+
+.gcp-sub {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--dim);
+}
+
+.gcp-acts {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.gcp-stat {
+  margin: 14px 0 6px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.gcp-sec {
+  margin-top: 16px;
+}
+
+.gcp-sec-head {
+  font-size: 12px;
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+
+.gcp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--pane);
+  margin-bottom: 8px;
+}
+
+.gcp-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.gcp-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gcp-row-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.gcp-row-acts {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.gcp-empty {
+  font-size: 12px;
+  color: var(--faint);
+  padding: 10px 2px;
+}
+
+.gcp-note {
+  margin-top: 22px;
+  padding: 11px 13px;
+  border-left: 2px solid var(--accent-line);
+  background: rgba(217, 161, 92, 0.06);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--dim);
+}

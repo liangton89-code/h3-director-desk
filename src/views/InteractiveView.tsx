@@ -3,7 +3,6 @@ import { AlertTriangle, CheckCircle2, ClipboardList, Download, FileText, Film, G
 import { interactiveGames } from "../api";
 import { toast, toastError } from "../toast";
 import { FileIngestDialog } from "./InteractiveFileDialog";
-import { GameAssetShelf } from "./GameAssetShelf";
 import type {
   Aspect,
   EndingKind,
@@ -86,12 +85,15 @@ function nodeTargets(node: IStoryNode): { id: string; kind: string }[] {
 export function InteractiveView({
   game,
   focusNodeId,
-  onBack
+  onBack,
+  onOpenShorts
 }: {
   game: InteractiveGame;
   /** 从分镜编辑台 / 资产库点进某个节点时，直接选中它 */
   focusNodeId?: string;
   onBack: () => void;
+  /** 画面生产 / 素材全在短剧项目里做：这里只把主人送过去（一个调用） */
+  onOpenShorts?: (projectId: string, mode: "shots" | "assets") => void;
 }) {
   const [story, setStory] = useState<InteractiveStory | null>(null);
   const [stats, setStats] = useState<InteractiveStats | null>(null);
@@ -109,8 +111,6 @@ export function InteractiveView({
   const [fileOpen, setFileOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [prodOpen, setProdOpen] = useState(false);
-  /** 素材库弹层：角色 / 场景 / 道具 + 提示词 + 出图 */
-  const [assetOpen, setAssetOpen] = useState(false);
   /** 短剧项目清单：绑镜头、素材清单都要选项目 */
   const [projects, setProjects] = useState<InteractiveSource[]>([]);
   const editSeq = useRef(0);
@@ -517,6 +517,23 @@ export function InteractiveView({
     isImage: /\.(png|jpe?g|webp|gif)$/i.test(file.rel)
   }));
 
+  /* 这部作品主要在用哪个短剧项目（节点绑得最多的那个）：素材 / 分镜都去那个项目里做 */
+  const mainProjectId = (() => {
+    const counts: Record<string, number> = {};
+    for (const node of story.nodes) {
+      const pid = node.link?.projectId;
+      if (pid) counts[pid] = (counts[pid] || 0) + 1;
+    }
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    return top ? top[0] : "";
+  })();
+
+  const goShorts = (mode: "shots" | "assets") => {
+    if (!onOpenShorts) return;
+    /* 还没绑镜头也别抱怨：把主人送到调用面板，那儿列着所有短剧项目可以挑 */
+    onOpenShorts(mainProjectId, mode);
+  };
+
   return (
     <div className="iview">
       <div className="iv-bar">
@@ -561,7 +578,11 @@ export function InteractiveView({
               </div>
             )}
           </div>
-          <button className="btn sm" onClick={() => setAssetOpen(true)} title="作品素材库：角色 / 场景 / 道具的图和提示词，一条条出图">
+          <button
+            className="btn sm"
+            onClick={() => goShorts("assets")}
+            title="素材管理就是短剧项目的资产库（角色 / 场景 / 道具的图和提示词都在那边出），这里只是入口"
+          >
             <Images size={14} /> 素材库
           </button>
           <button className="btn sm" onClick={() => setProdOpen(true)} title="按节点看：绑了哪条短剧镜头、图 / 片齐不齐，缺什么从短剧那边取">
@@ -738,56 +759,6 @@ export function InteractiveView({
             </div>
           </div>
           <iframe key={playStamp} title="互动影游试玩" src={interactiveGames.playUrl(game.id, playStamp)} />
-        </div>
-      )}
-
-      {assetOpen && (
-        <div className="gal-mask" onPointerDown={() => setAssetOpen(false)}>
-          <div className="gal-modal" style={{ width: "min(1120px, 96vw)", maxHeight: "90vh" }} onPointerDown={(event) => event.stopPropagation()}>
-            <div className="gal-modal-head">
-              <span>素材库 · 角色 / 场景 / 道具（出图直接落进作品）</span>
-              <button className="btn ghost sm" onClick={() => setAssetOpen(false)}>
-                <X size={13} /> 关闭
-              </button>
-            </div>
-            <div className="gal-modal-body">
-              <GameAssetShelf
-                gid={game.id}
-                aspect={story.aspect}
-                onFilesChanged={(next) => setFiles(next)}
-                onUseAsRef={(rel) => {
-                  const target = story.nodes.find((node) => node.id === selectedId);
-                  if (!target) {
-                    toastError("先在画布上选一个节点，再把图塞进它的参考图");
-                    return;
-                  }
-                  if ((target.promptRefs || []).includes(rel)) {
-                    toast("这张图已经在参考图里了");
-                    return;
-                  }
-                  if ((target.promptRefs || []).length >= 8) {
-                    toastError("参考图最多 8 张，先摘掉一张");
-                    return;
-                  }
-                  patchNode(target.id, (node) => {
-                    node.promptRefs = [...(node.promptRefs || []), rel];
-                  });
-                  toast(`已加进「${target.code}」的参考图清单`);
-                }}
-                onPickPrompt={(prompt) => {
-                  const target = story.nodes.find((node) => node.id === selectedId);
-                  if (!target) {
-                    toastError("先在画布上选一个节点");
-                    return;
-                  }
-                  patchNode(target.id, (node) => {
-                    node.prompt = prompt;
-                  });
-                  toast(`已填进「${target.code}」的分镜提示词`);
-                }}
-              />
-            </div>
-          </div>
         </div>
       )}
 
