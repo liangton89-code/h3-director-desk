@@ -926,6 +926,8 @@ export interface IStoryNode {
   prompt?: string;
   /** 文档里写的玩法原文（探索 / 解谜这类缺热点数据的，先挂在这里，到编辑器里再转类型） */
   gameplay?: string;
+  /** 出画面用的参考图（作品内相对路径，顺序就是提示词里的 <Picture 1..N>） */
+  promptRefs?: string[];
   media: IStoryMedia;
   shotId?: string;
   next: string;

@@ -11,6 +11,7 @@ import multer from "multer";
 import archiver from "archiver";
 import * as store from "./store.mjs";
 import * as ingest from "./ingest.mjs";
+import * as gen from "./gen.mjs";
 import { probeDuration } from "./ffmpeg.mjs";
 import { normalizeStory, validateStory, storyStats, autoLayout, STORY_VERSION } from "./interactive.mjs";
 
@@ -863,8 +864,7 @@ export function mount(app, wrap) {
   }));
 
   // 从短剧分镜导入（素材复制进作品）
-  app.post("/api/interactive/games/:gid/import", wrap(async (req, res) => {
-    const game = await loadGame(req.params.gid);
+  app.post("/api/interactive/games/:gid/import", wrap(async (req, res) => {    const game = await loadGame(req.params.gid);
     const body = req.body || {};
     if (!body.projectId) throw store.httpError(400, "请先选一个短剧项目");
     const project = await store.loadProject(String(body.projectId));
@@ -896,6 +896,76 @@ export function mount(app, wrap) {
     autoLayout(story);
     const saved = await saveStory(game, story);
     res.json({ ok: true, story: saved, stats: storyStats(saved) });
+  }));
+
+  /**
+   * 节点出画面：和短剧「视频生产」一个口径——分镜提示词 + 参考图 + 首帧 + 时长 + 画幅。
+   * mode=image 出一张定帧；mode=video 出片（没首帧就先按提示词出一张当首帧）。
+   * 产物拷进作品自己的 media/，直接挂到节点的 media 上，播放器里马上能看。
+   */
+  app.post("/api/interactive/games/:gid/nodes/:nid/generate", wrap(async (req, res) => {
+    const game = await loadGame(req.params.gid);
+    const story = await ensureStory(game);
+    const node = story.nodes.find((n) => n.id === req.params.nid);
+    if (!node) throw store.httpError(404, "作品里没有这个节点");
+    const body = req.body || {};
+    const prompt = String(body.prompt ?? node.prompt ?? "").trim();
+    if (!prompt) throw store.httpError(400, "先写分镜提示词：这一段是投给模型的正文");
+    const mode = body.mode === "video" ? "video" : "image";
+    const aspect = ASPECTS.includes(String(body.aspect)) ? String(body.aspect) : story.aspect || game.aspect || "16:9";
+    const negative = String(body.negative || "").trim();
+    const refs = (Array.isArray(body.refs) ? body.refs : [])
+      .map((rel) => mediaAbs(game.id, String(rel)))
+      .filter((abs) => abs && fs.existsSync(abs));
+    const stem = `${node.code || "节点"}-${node.title || "画面"}`.slice(0, 30);
+
+    let imageRel = "";
+    if (mode === "image") {
+      const img = await gen.image({ prompt, aspect, negative, refs, seed: Number.isFinite(Number(body.seed)) ? Number(body.seed) : undefined });
+      imageRel = await copyIntoGame(game, img.abs, `${stem}-定帧`);
+      node.media = { ...(node.media || {}), kind: "image", rel: imageRel, posterRel: "", audioRel: "", durationMs: 0, shotId: "", chapterId: "", source: "custom" };
+      node.prompt = prompt;
+    } else {
+      // 首帧：指定的作品素材 → 节点当前那张图 → 现场按提示词出一张
+      let firstAbs = "";
+      const wantFirst = String(body.firstFrameRel || "");
+      if (wantFirst) firstAbs = mediaAbs(game.id, wantFirst);
+      if (!firstAbs && node.media?.kind === "image" && node.media?.rel) firstAbs = mediaAbs(game.id, node.media.rel);
+      if (!firstAbs || !fs.existsSync(firstAbs)) {
+        const seedImg = await gen.image({ prompt, aspect, negative, refs });
+        imageRel = await copyIntoGame(game, seedImg.abs, `${stem}-首帧`);
+        firstAbs = mediaAbs(game.id, imageRel);
+      }
+      const seconds = Math.max(3, Math.min(15, Number(body.seconds) || 6));
+      const vid = await gen.video({
+        prompt,
+        aspect,
+        seconds,
+        // 首帧永远排在参考图第一位，正文里的 <Picture N> 从第二张开始
+        refs: [firstAbs, ...refs.filter((rel) => rel !== firstAbs)]
+      });
+      const rel = await copyIntoGame(game, vid.abs, `${stem}`);
+      node.media = { ...(node.media || {}), kind: "video", rel, posterRel: imageRel, audioRel: "", durationMs: Math.round((vid.duration || seconds) * 1000), shotId: "", chapterId: "", source: "custom" };
+      node.prompt = prompt;
+    }
+
+    const saved = await saveStory(game, story);
+    const fresh = saved.nodes.find((n) => n.id === node.id);
+    const { issues, errors, warns } = validateStory(saved);
+    res.json({
+      ok: true,
+      mode,
+      seconds: mode === "video" ? Math.round((fresh.media.durationMs || 0) / 100) / 10 : 0,
+      story: saved,
+      node: fresh,
+      media: { rel: fresh.media.rel, kind: fresh.media.kind, url: toMediaUrl(game.id, fresh.media.rel) },
+      poster: imageRel ? { rel: imageRel, url: toMediaUrl(game.id, imageRel) } : null,
+      stats: storyStats(saved),
+      issues,
+      errors,
+      warns,
+      files: await listMedia(game)
+    });
   }));
 
   app.get("/api/interactive/games/:gid/files", wrap(async (req, res) => {

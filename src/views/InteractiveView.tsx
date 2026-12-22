@@ -13,6 +13,7 @@ import type {
   IStoryNode,
   IStoryVariable,
   InteractiveGame,
+  InteractiveGamePayload,
   InteractiveIssue,
   InteractiveMediaFile,
   InteractiveSource,
@@ -609,12 +610,20 @@ export function InteractiveView({
                 <NodeInspector
                   node={selected}
                   story={story}
+                  gid={game.id}
                   mediaUrlOf={mediaUrlOf}
                   mediaOptions={mediaOptions}
                   patchNode={patchNode}
                   patchStory={patchStory}
                   onDelete={() => deleteNode(selected.id)}
                   onSelect={setSelectedId}
+                  onGenerated={(payload) => {
+                    if (payload.story) setStory(payload.story);
+                    if (payload.stats) setStats(payload.stats);
+                    if (payload.issues) setIssues(payload.issues);
+                    if (payload.files) setFiles(payload.files);
+                    setDirty(false);
+                  }}
                 />
               ) : (
                 <StoryInspector story={story} patchStory={patchStory} />
@@ -837,23 +846,73 @@ interface MediaOption {
 function NodeInspector({
   node,
   story,
+  gid,
   mediaUrlOf,
   mediaOptions,
   patchNode,
   patchStory,
   onDelete,
-  onSelect
+  onSelect,
+  onGenerated
 }: {
   node: IStoryNode;
   story: InteractiveStory;
+  gid: string;
   mediaUrlOf: (rel: string) => string;
   mediaOptions: MediaOption[];
   patchNode: (id: string, fn: (node: IStoryNode, draft: InteractiveStory) => void) => void;
   patchStory: (fn: (draft: InteractiveStory) => void) => void;
   onDelete: () => void;
   onSelect: (id: string) => void;
+  /** 出完画面：把服务端存好的 story / 校验 / 素材清单灌回去 */
+  onGenerated: (payload: InteractiveGamePayload) => void;
 }) {
   const set = (fn: (target: IStoryNode) => void) => patchNode(node.id, (target) => fn(target));
+
+  /* ---- 画面生成：和视频生产一个口径 ---- */
+  const [genBusy, setGenBusy] = useState<"" | "image" | "video">("");
+  const [genMsg, setGenMsg] = useState("");
+  const [firstPick, setFirstPick] = useState("");
+  const [genSeconds, setGenSeconds] = useState(6);
+  const genAspect = (story.aspect || "16:9") as Aspect;
+
+  useEffect(() => {
+    const sec = Math.round((node.media.durationMs || 0) / 1000);
+    setGenSeconds(sec >= 3 && sec <= 15 ? sec : 6);
+    setFirstPick("");
+  }, [node.id, node.media.durationMs]);
+
+  const runGenerate = async (mode: "image" | "video") => {
+    if (!(node.prompt || "").trim()) {
+      toastError("先在提示词里写一段：这段就是投给模型的正文");
+      return;
+    }
+    setGenBusy(mode);
+    setGenMsg("");
+    const started = Date.now();
+    try {
+      const res = await interactiveGames.generateNode(gid, node.id, {
+        mode,
+        prompt: node.prompt,
+        aspect: genAspect,
+        seconds: genSeconds,
+        refs: node.promptRefs || [],
+        firstFrameRel: firstPick
+      });
+      onGenerated(res);
+      const cost = ((Date.now() - started) / 1000).toFixed(1);
+      setGenMsg(
+        mode === "image"
+          ? `定帧已出（${cost}s），已挂到这一关；想出片就直接点「出片」，拿它当首帧。`
+          : `出片完成：片长 ${res.seconds || genSeconds}s，从点下到挂好用了 ${cost}s。`
+      );
+      toast(mode === "image" ? "定帧已挂到这一关" : "片源已挂到这一关");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setGenBusy("");
+    }
+  };
 
   const changeKind = (kind: InteractiveNodeKind) => {
     set((target) => {
@@ -952,31 +1011,110 @@ function NodeInspector({
         </div>
       ) : null}
 
-      <label className="ivf">
-        <span>分镜提示词（出图 / 出片用）</span>
+      <div className="iv-sec">画面生成</div>
+      <div className="iv-gen">
+        <div className="iv-gen-bar">
+          <span className="iv-gen-tag">{genAspect} · {node.media.kind === "video" ? "视频" : node.media.kind === "image" ? "图片" : "空画面"}</span>
+          <span className="iv-gen-chars">{(node.prompt || "").length} 字 → 投给模型</span>
+          <span className="iv-gen-gap" />
+          <label className="iv-gen-field" title="按内容定，3–15 秒；tela 会就近取帧数档">
+            时长
+            <input
+              type="number"
+              min={3}
+              max={15}
+              step={1}
+              value={genSeconds}
+              onChange={(e) => setGenSeconds(Math.max(3, Math.min(15, Number(e.target.value) || 6)))}
+            />
+            秒
+          </label>
+          <div className="iv-gen-actions">
+            <button className="btn sm" disabled={Boolean(genBusy)} onClick={() => void runGenerate("image")}>
+              {genBusy === "image" ? "出图中…" : "出定帧"}
+            </button>
+            <button className="btn primary sm" disabled={Boolean(genBusy)} onClick={() => void runGenerate("video")}>
+              {genBusy === "video" ? "出片中…" : "出片"}
+            </button>
+          </div>
+        </div>
+
         <textarea
-          rows={5}
+          className="iv-gen-prompt"
+          rows={9}
           value={node.prompt || ""}
-          placeholder="文档里的「分镜提示词」会带到这里；没有就自己补一段"
+          placeholder={"分镜提示词：写什么就投什么。\n参考图按 <Picture 1>、<Picture 2> 对应下面的清单；首帧出片时会自动排到第一位。"}
           onChange={(e) => set((t) => { t.prompt = e.target.value; })}
         />
-      </label>
-      {node.prompt ? (
-        <div className="iv-row-btns">
-          <button
-            className="btn ghost sm"
-            onClick={() => {
-              void navigator.clipboard
-                .writeText(node.prompt || "")
-                .then(() => toast("分镜提示词已复制"))
-                .catch(() => toastError("复制失败，手动选中复制"));
+
+        <div className="iv-gen-row">
+          <span className="iv-gen-lab">参考图清单</span>
+          <div className="iv-gen-chips">
+            {(node.promptRefs || []).length ? (
+              (node.promptRefs || []).map((rel, index) => (
+                <button
+                  key={rel}
+                  className="iv-gen-chip"
+                  title="点掉就把这张从参考图清单里去掉"
+                  onClick={() => set((t) => { t.promptRefs = (t.promptRefs || []).filter((item) => item !== rel); })}
+                >
+                  <b>图{index + 1}</b>
+                  {rel.split("/").pop()}
+                  <span className="iv-gen-x">×</span>
+                </button>
+              ))
+            ) : (
+              <span className="iv-gen-empty">还没加参考图：纯文字出画面也能出，加了才锁得住人和景</span>
+            )}
+          </div>
+          <select
+            className="iv-gen-pick"
+            value=""
+            onChange={(e) => {
+              const rel = e.target.value;
+              if (!rel) return;
+              set((t) => {
+                const list = t.promptRefs || [];
+                if (!list.includes(rel)) t.promptRefs = [...list, rel];
+              });
             }}
           >
-            复制提示词
-          </button>
+            <option value="">+ 从作品素材加图</option>
+            {mediaOptions.filter((option) => option.isImage).map((option) => (
+              <option key={option.rel} value={option.rel}>{option.label}</option>
+            ))}
+          </select>
         </div>
-      ) : null}
 
+        <div className="iv-gen-row">
+          <span className="iv-gen-lab">首帧</span>
+          <select className="iv-gen-pick" value={firstPick} onChange={(e) => setFirstPick(e.target.value)}>
+            <option value="">自动：先按提示词出一张定帧，再拿它当首帧</option>
+            {mediaOptions.filter((option) => option.isImage).map((option) => (
+              <option key={option.rel} value={option.rel}>用素材：{option.label}</option>
+            ))}
+          </select>
+          <span className="iv-gen-hint">出片时首帧固定排第一位，参考图从第二张算</span>
+        </div>
+
+        {genBusy === "video" ? (
+          <div className="iv-gen-msg">本机 tela 在出片，几分钟一条；这期间先去别的节点，回来再看。</div>
+        ) : genMsg ? (
+          <div className="iv-gen-msg">{genMsg}</div>
+        ) : null}
+      </div>
+
+      {node.media.rel ? (
+        node.media.kind === "image" ? (
+          <img className="iv-preview" src={mediaUrlOf(node.media.rel)} alt="" />
+        ) : (
+          <video className="iv-preview" src={mediaUrlOf(node.media.rel)} controls preload="metadata" />
+        )
+      ) : (
+        <div className="iv-preview iv-preview-empty">还没有画面</div>
+      )}
+
+      <div className="iv-sec">或者直接挂已有素材</div>
       <label className="ivf">
         <span>用作品里的素材</span>
         <select
@@ -1019,15 +1157,6 @@ function NodeInspector({
           />
         </label>
       </div>
-      {node.media.rel ? (
-        node.media.kind === "image" ? (
-          <img className="iv-preview" src={mediaUrlOf(node.media.rel)} alt="" />
-        ) : (
-          <video className="iv-preview" src={mediaUrlOf(node.media.rel)} controls preload="metadata" />
-        )
-      ) : (
-        <div className="iv-preview iv-preview-empty">还没有画面</div>
-      )}
 
       <div className="iv-sec">台词</div>
       <div className="iv-row2">

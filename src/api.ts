@@ -501,6 +501,16 @@ export const interactiveGames = {
     ),
   layout: (gid: string) =>
     request<{ ok: boolean; story: InteractiveStory; stats: InteractiveStats }>(`/api/interactive/games/${gid}/layout`, json({})),
+  /** 节点出画面：和视频生产一个口径（提示词 + 参考图 + 首帧 + 时长） */
+  generateNode: (
+    gid: string,
+    nid: string,
+    body: { mode: "image" | "video"; prompt?: string; aspect?: Aspect; seconds?: number; negative?: string; refs?: string[]; firstFrameRel?: string; seed?: number }
+  ) =>
+    request<InteractiveGamePayload & { mode: string; seconds: number; node: InteractiveStory["nodes"][number]; media: { rel: string; kind: string; url: string }; poster: { rel: string; url: string } | null }>(
+      `/api/interactive/games/${gid}/nodes/${nid}/generate`,
+      json(body)
+    ),
   files: (gid: string) => request<{ ok: boolean; files: InteractiveMediaFile[] }>(`/api/interactive/games/${gid}/files`),
   /** 所有作品的素材汇总：项目管理、素材管理里罗列用 */
   media: () => request<{ ok: boolean; total: number; games: InteractiveMediaGroup[] }>("/api/interactive/media"),

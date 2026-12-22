@@ -141,6 +141,8 @@ export function normalizeStory(input, opts = {}) {
         prompt: String(node.prompt || ""),
         // 文档里写的玩法原文（探索 / 解谜还没转成真节点时留个底）
         gameplay: String(node.gameplay || ""),
+        // 出画面用的参考图（作品内相对路径，顺序即 <Picture 1..N>）
+        promptRefs: (Array.isArray(node.promptRefs) ? node.promptRefs : []).map(String).filter(Boolean).slice(0, 8),
         media: {
           kind: ["video", "image", "none"].includes(media.kind) ? media.kind : media.rel ? "video" : "none",
           rel: String(media.rel || ""),
