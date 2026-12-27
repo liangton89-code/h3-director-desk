@@ -382,8 +382,8 @@ async function pump() {
   }
 }
 
-/** tela 能接的工作流（H3 视频的预览 / 生产链，以及本地 CLI 跑的 RelayVSR 超分） */
-export const TELA_WORKFLOWS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow", "relayvsr-upscale"]);
+/** tela 能接的工作流（H3 视频的预览 / 生产链、本地 CLI 跑的 RelayVSR 超分，以及 FaceFix 换脸） */
+export const TELA_WORKFLOWS = new Set(["h3-sequence-api", "h3-ref2va-hyperflow", "relayvsr-upscale", "tela-faceswap"]);
 
 /** 工作台只有 tela 一个引擎，定下任务走哪条链；非 H3 工作流直接拒。 */
 export function pickEngine(workflowKey, requested) {
@@ -405,6 +405,7 @@ async function run(job) {
   broadcast(job);
 
   if (job.engine === "tela" && job.kind === "upscale") return runTelaUpscale(job);
+  if (job.engine === "tela" && job.kind === "faceswap") return runTelaFaceSwap(job);
   if (job.engine === "tela") return runTela(job);
 
   // 工作台只跑 tela，非 tela 的任务一律拒掉
@@ -462,7 +463,7 @@ async function recordShotVideo(job, project, abs, info) {
     }
 
     // 勾了「抽尾帧给下一镜」的，出完自动抽一张尾帧（失败不影响任务本身）
-    if (found.shot.exportTail && job.kind !== "upscale" && job.kind !== "segment") {
+    if (found.shot.exportTail && job.kind !== "upscale" && job.kind !== "segment" && job.kind !== "faceswap") {
       const tailAbs = path.join(dir, "tail.jpg");
       try {
         await extractTail(abs, tailAbs);
@@ -612,8 +613,22 @@ async function runTela(job) {
 
   const seconds = Number(params.seconds) || (Number(params.length) || 124) / 24;
   // 画幅跟项目走。不能写 size:"0.92mp"，那是「跟随第一张参考图比例」，角色卡是方图时整条片子就成正方形了。
-  // 出片分辨率保持 1312x736（16:9，0.97 MP），这是用户定的规格；别再降档。
-  const shotSize = tela.sizeFor(params.aspect || project.aspect || "16:9");
+  // 档位 auto / high / 2k → 0.97 / 1.5 / 2.07 MP；老项目的 360P…1080P 一律当 auto（历史上就是按 0.97 MP 出的）。
+  const shotMp = tela.mpFor(project.resolution || params.resolution);
+  const shotSize = tela.sizeFor(params.aspect || project.aspect || "16:9", shotMp);
+  // 采样档位必须和真正加载的权重配对：LCM/4 步是给 4-step 蒸馏 LoRA 用的。
+  // 没挂 LoRA 还跑 4 步就是欠去噪——引擎自己会报 "can produce under-denoised video and quiet audio"，
+  // 表象是皮肤发蜡、边缘发软、几何每帧轻微漂（看着“抖”）。
+  const engine = tela.runtimeConfig();
+  const distilled = /turbo|4-?step|lightning|distill|pika|dwd|fast/i.test(String(engine.lora || "none"));
+  let sampler = String(params.sampler || (distilled ? "lcm" : "euler"));
+  let steps = Number(params.steps);
+  if (!Number.isFinite(steps) || steps <= 0) steps = sampler === "lcm" ? 4 : 24;
+  if (!distilled && sampler === "lcm" && steps <= 8) {
+    sampler = "euler";
+    steps = 24;
+    job.tailError = `引擎没挂蒸馏 LoRA（lora=${engine.lora || "none"}），4 步 lcm 会欠去噪，已自动改成 ${steps} 步 euler`;
+  }
   const body = {
     prompt: audioPrompt,
     out: abs,
@@ -622,10 +637,10 @@ async function runTela(job) {
     height: shotSize.height,
     frames: tela.framesFor(seconds),
     audio: String(params.audio || "generate"),
-    sampler: String(params.sampler || "lcm"),
-    // 配了 pika 4-step LoRA 就是 4 步；没 LoRA 的 euler 要 25 步左右才收得住
-    steps: Number(params.steps) || (String(params.sampler || "lcm") === "lcm" ? 4 : 25),
-    cfg: Number.isFinite(Number(params.cfg)) ? Number(params.cfg) : 1.0,
+    sampler,
+    // 配了 4-step / turbo 蒸馏 LoRA 才走 4 步；没 LoRA 的 euler 要 20 步以上才收得住
+    steps,
+    cfg: Number.isFinite(Number(params.cfg)) ? Number(params.cfg) : distilled ? 1.0 : 4.0,
     seed: Number.isInteger(params.seed) && params.seed >= 0 ? params.seed : -1
   };
   job.label = job.label || "预览";
@@ -690,18 +705,25 @@ async function runTelaUpscale(job) {
   job.label = job.label || `${found.shot.title} · 超分`;
   broadcast(job);
 
-  // 一张卡只跑一个引擎：serve daemon 先放掉显存，再起 CLI
-  await tela.killDaemon();
-  if (job.cancelRequested) throw new Error("已取消");
-  const result = await tela.upscale(srcAbs, abs, {
-    scale: job.params?.scale || 2,
-    detail: job.params?.detail,
-    upscaler: job.params?.upscaler || "relayvsr",
-    onProgress: (line) => {
-      job.progressLine = line;
-      broadcast(job);
-    }
-  });
+  // 一张卡只跑一个引擎：serve daemon 先放掉显存，再起 CLI（独占期间不要后台预热来抢/杀）
+  tela.setExclusive(true);
+  let result;
+  try {
+    await tela.killDaemon();
+    await tela.waitGpuRoom(11000, 90000);
+    if (job.cancelRequested) throw new Error("已取消");
+    result = await tela.upscale(srcAbs, abs, {
+      scale: job.params?.scale || 2,
+      detail: job.params?.detail,
+      upscaler: job.params?.upscaler || "relayvsr",
+      onProgress: (line) => {
+        job.progressLine = line;
+        broadcast(job);
+      }
+    });
+  } finally {
+    tela.setExclusive(false);
+  }
   job.renderMs = Math.round(result.wallSec * 1000);
   const prev = found.shot.preview || found.shot.final || {};
   await recordShotVideo(job, project, abs, {
@@ -712,6 +734,61 @@ async function runTelaUpscale(job) {
     height: Number(prev.height) || 0
   });
   // 超分是 CLI 独占显存，跑完 daemon 是冷的；这里顺手后台热起，下一个预览就不用再等读权重
+  void tela.ensureServe().catch(() => {});
+}
+
+/**
+ * tela 原生换脸（FaceFix 链路）：遮罩算好之后整段重绘脸部并羽化贴回，原片运镜/背景/音轨不动。
+ * 落盘成 shot.faceswap，不覆盖 preview/final/upscale。
+ */
+async function runTelaFaceSwap(job) {
+  const project = await loadProject(job.projectId);
+  const found = findShot(project, job.shotId);
+  if (!found) throw new Error("镜头不存在");
+  const srcRel = String(job.params?.srcRel || "");
+  const srcAbs = srcRel ? mediaAbsPath(project.id, srcRel) : "";
+  if (!srcAbs || !fs.existsSync(srcAbs)) throw new Error("源视频不在了");
+  const faceRel = String(job.params?.faceRel || "");
+  const faceAbs = faceRel ? mediaAbsPath(project.id, faceRel) : String(job.params?.faceAbs || "");
+  if (!faceAbs || !fs.existsSync(faceAbs)) throw new Error("换脸用的脸模图不在了");
+
+  const dir = shotDir(project.id, job.shotId);
+  await fsp.mkdir(dir, { recursive: true });
+  const abs = path.join(dir, "faceswap.mp4");
+  job.label = job.label || `${found.shot.title} · 换脸`;
+  broadcast(job);
+
+  // 一张卡只跑一个引擎：serve daemon 先放掉显存，等驱动真回收了再起 CLI（不等就会 OOM 静默退出）
+  // 同时打上独占标记：否则后台的 daemon 预热降档重试会 taskkill 掉正在跑的 CLI
+  tela.setExclusive(true);
+  let result;
+  try {
+    await tela.killDaemon();
+    await tela.waitGpuRoom(11000, 90000);
+    if (job.cancelRequested) throw new Error("已取消");
+    result = await tela.faceSwap(srcAbs, faceAbs, abs, {
+      denoise: job.params?.denoise,
+      grow: job.params?.grow,
+      feather: job.params?.feather,
+      pick: job.params?.pick,
+      onProgress: (line) => {
+        job.progressLine = line;
+        broadcast(job);
+      }
+    });
+  } finally {
+    tela.setExclusive(false);
+  }
+  job.renderMs = Math.round(result.wallSec * 1000);
+  const prev = found.shot.final || found.shot.upscale || found.shot.preview || {};
+  await recordShotVideo(job, project, abs, {
+    file: "faceswap.mp4",
+    bytes: result.bytes,
+    length: Number(prev.length) || 0,
+    width: Number(prev.width) || 0,
+    height: Number(prev.height) || 0
+  });
+  // 换脸也是 CLI 独占显存，跑完顺手后台热起 daemon，下一次预览不用再等读权重
   void tela.ensureServe().catch(() => {});
 }
 

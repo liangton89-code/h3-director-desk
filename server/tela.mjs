@@ -7,8 +7,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
-import { probeSize, runFfmpeg } from "./ffmpeg.mjs";
+import { probeDuration, probeHasAudio, probeSize, runFfmpeg } from "./ffmpeg.mjs";
 import { DATA_DIR, ROOT } from "./store.mjs";
 
 const LOG_DIR = path.join(DATA_DIR, "tela");
@@ -21,9 +22,25 @@ const TMP_DIR = path.join(LOG_DIR, "tmp");
 /** tela 只认 17k+5 的帧数 */
 const FRAME_STEPS = [5, 22, 39, 56, 73, 90, 124, 141, 243, 362, 481, 597];
 
+/**
+ * 运行配置落在哪：TELA_CONFIG 显式指定 > 引擎 exe 旁边的 .tela/config.json > 安装目录下的 .tela/config.json。
+ * 安装版 ROOT 是 resources/app，而权重、工作区都在 D:\director\.tela；只认 ROOT 会读不到用户改过的配置，
+ * 静默落回代码默认（FL2VA + 无 LoRA + 4 步 lcm = 欠去噪），表象就是画面糊、帧间发飘。
+ */
+function configFile() {
+  const explicit = process.env.TELA_CONFIG;
+  if (explicit) return path.resolve(explicit);
+  const exe = process.env.TELA_EXE || process.env.TELA_EXE_PATH;
+  if (exe) {
+    const beside = path.join(path.dirname(path.resolve(exe)), "..", "config.json");
+    if (fs.existsSync(beside)) return beside;
+  }
+  return path.join(ROOT, ".tela", "config.json");
+}
+
 function savedConfig() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(ROOT, ".tela", "config.json"), "utf8")) || {};
+    return JSON.parse(fs.readFileSync(configFile(), "utf8")) || {};
   } catch {
     return {};
   }
@@ -146,7 +163,7 @@ export function runtimeConfig() {
  * 下次出片 ensureServe 会按新参数重起（84 s 那条是热起的基线，冷启约 20 s 权重读取）。
  */
 export async function saveRuntimeConfig(patch) {
-  const file = path.join(ROOT, ".tela", "config.json");
+  const file = configFile();
   let prev = {};
   try {
     prev = JSON.parse(fs.readFileSync(file, "utf8")) || {};
@@ -182,48 +199,144 @@ export function framesFor(seconds, fps = 24) {
 }
 
 /**
+ * 出片画布档位。UI 上只给这三个，名字就是它的真实像素量，不再拿 360P/480P/720P 骗人。
+ * auto = 一直以来的默认（0.97 MP，16:9 落 1312×736，720p 级）；
+ * high / 2k 才会真的把渲染画布撑大，显存吃紧时出片时间按面积线性上涨。
+ */
+export const RES_PRESETS = {
+  draft: { mp: 0.46, label: "草稿 0.46 MP（480p 级）" },
+  auto: { mp: 0.97, label: "自动（0.97 MP · 720p 级）" },
+  high: { mp: 1.5, label: "高 1.5 MP" },
+  "2k": { mp: 2.07, label: "2K 2.07 MP" }
+};
+
+/** 档位名 → 兆像素。老项目里的 360P…1080P 从来就是名义档位（一直按 0.97 MP 出），照旧映射到 auto，尺寸不跳变。 */
+export function mpFor(resolution) {
+  const key = String(resolution || "").trim().toLowerCase();
+  return RES_PRESETS[key]?.mp || RES_PRESETS.auto.mp;
+}
+
+/**
  * 按项目的画幅（"16:9"）算出一对 32 的倍数的宽高，面积贴近 mp 兆像素。
  * 不能用 size:"0.92mp" —— 那是「跟随第一张参考图的比例」，角色卡是方图时出片就成正方形（3-2 就是这么翻的）。
+ * 竖画幅先按横的比例算再交换宽高，否则长边会被 1408 的上限卡住（9:16 撑不到 2 MP）。
  */
 export function sizeFor(aspect, mp = 0.97) {
   const m = /^(\d+(?:\.\d+)?)\s*[:x/]\s*(\d+(?:\.\d+)?)$/.exec(String(aspect || "16:9"));
   const ratio = m ? Number(m[1]) / Number(m[2]) : 16 / 9;
+  const portrait = ratio < 1;
+  const r = portrait ? 1 / ratio : ratio;
   const target = mp * 1e6;
   let best = null;
   for (let h = 512; h <= 1408; h += 32) {
-    const w = Math.max(32, Math.round((h * ratio) / 32) * 32);
+    const w = Math.max(32, Math.round((h * r) / 32) * 32);
     if (w > 2048) continue;
     const areaErr = Math.abs(w * h - target) / target;
-    const ratioErr = Math.abs(w / h - ratio) / ratio;
+    const ratioErr = Math.abs(w / h - r) / r;
     const score = areaErr + ratioErr * 4;
     if (!best || score < best.score) best = { score, width: w, height: h };
   }
-  return { width: best.width, height: best.height };
+  return portrait ? { width: best.height, height: best.width } : { width: best.width, height: best.height };
 }
 
-async function shortJson(url, timeoutMs, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    const text = await res.text();
-    let data = null;
+/**
+ * 端口上是不是已经有人在监听（哪怕还没 ready）。
+ * 用来避免「两个 server 进程同时冷启各起一个 daemon」——后起的那个 bind 失败，
+ * 却照样把 18 GB 权重读进内存白吃一半宿主内存。
+ */
+function portInUse(baseUrl) {
+  return new Promise((resolve) => {
+    let target;
     try {
-      data = text ? JSON.parse(text) : null;
+      target = new URL(baseUrl);
     } catch {
-      data = { raw: text };
+      return resolve(false);
     }
-    if (!res.ok) throw new Error(`tela ${res.status}：${data?.error || data?.raw || res.statusText}`);
-    return data;
-  } finally {
-    clearTimeout(timer);
+    const sock = net.connect({ host: target.hostname, port: Number(target.port) || 80 });
+    const done = (value) => {
+      try {
+        sock.destroy();
+      } catch {
+        /* 已经断了 */
+      }
+      resolve(value);
+    };
+    sock.setTimeout(1500, () => done(false));
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+}
+
+/** 机器上是否已有 tela.exe 进程（加载早期端口还没 listen，光看端口会漏） */
+function telaProcesses() {
+  try {
+    const out = execFileSync("tasklist", ["/FI", "IMAGENAME eq tela.exe", "/FO", "CSV", "/NH"], {
+      windowsHide: true,
+      encoding: "utf8"
+    });
+    return (String(out).match(/tela\.exe/gi) || []).length;
+  } catch {
+    return 0;
   }
+}
+
+/**
+ * 一次短 JSON 往返。必须走 node:http 而不是 fetch/undici：
+ * undici 默认的 keep-alive 连接池会在 tela 重启后留着死 socket，之后所有请求直接
+ * ECONNREFUSED（本机实测：引擎明明 ready，工作台却一直报 fetch failed → 反复重启引擎）。
+ * 这里禁用连接复用，每次新建 TCP，状态判断才不会被脏池骗过去。
+ */
+async function shortJson(url, timeoutMs, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  const payload = options.body != null ? Buffer.from(String(options.body), "utf8") : null;
+  const target = new URL(url);
+  return await new Promise((resolve, reject) => {
+    const headers = { ...(options.headers || {}) };
+    if (payload) {
+      headers["Content-Type"] = headers["Content-Type"] || "application/json";
+      headers["Content-Length"] = payload.length;
+    }
+    headers.Connection = "close";
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port || 80,
+        path: target.pathname + target.search,
+        method,
+        headers,
+        agent: false // 不复用连接：tela 被杀/重启后不会复用死 socket
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch {
+            data = { raw: text };
+          }
+          if (!res.statusCode || res.statusCode >= 400) {
+            reject(new Error(`tela ${res.statusCode}：${data?.error || data?.raw || "请求失败"}`));
+            return;
+          }
+          resolve(data);
+        });
+      }
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`tela ${method} ${target.pathname} 超时`)));
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 export async function status() {
   const cfg = resolveConfig();
   try {
-    const health = await shortJson(`${cfg.base}/health`, 3000);
+    // 出图/出片进行中时 /health 会变慢（几秒才回），超时太短会被误判成「引擎没起」→ 又去 spawn 第二个
+    const health = await shortJson(`${cfg.base}/health`, 8000);
     return {
       ok: true,
       base: cfg.base,
@@ -309,7 +422,7 @@ export async function ensureServe({ timeoutMs = 180000 } = {}) {
   // 并发保护：预热和第一条出片可能同时调到这里，两个都 spawn 就会起两个 daemon，
   // 各占 19.5 GB 内存，把宿主内存吃干净 → tela 退化成低驻留流式（慢 3 倍）。只留一个在飞。
   if (!serveLock) {
-    serveLock = ensureServeOnce({ timeoutMs }).finally(() => {
+    serveLock = ensureServeWithRetry({ timeoutMs }).finally(() => {
       serveLock = null;
     });
   }
@@ -317,14 +430,73 @@ export async function ensureServe({ timeoutMs = 180000 } = {}) {
 }
 
 let serveLock = null;
+/**
+ * CLI 独占显存标记：超分 / 换脸这类本地 CLI 任务跑的时候，daemon 那条预热链不能再动。
+ * 它的降档重试里有 `killDaemon()`（taskkill /IM tela.exe /F），会把正在跑的 CLI 一起杀掉，
+ * 表现就是「任务跑到一半退出码 1、日志里只有加载信息」。
+ */
+let cliExclusive = false;
 
-async function ensureServeOnce({ timeoutMs }) {
+export function setExclusive(value) {
+  cliExclusive = Boolean(value);
+}
+
+const OOM_RE = /out of memory/i;
+
+/**
+ * 起 daemon 时按显存预算逐级降档：桌面/微信/浏览器多占一点，16 GB 卡的 14gb 档就会 preflight OOM，
+ * 然后卡在 mmap 流式里不 ready（等满 180 s 报「起不来」）。先按配置档试，OOM 就杀掉重来，
+ * 依次降到 12gb / 10gb——宁可少驻留慢一点，也别让生图直接失败。
+ */
+async function ensureServeWithRetry({ timeoutMs }) {
+  const cfg = resolveConfig();
+  const ladder = [...new Set([cfg.vramBudget, "12gb", "10gb"].filter((b) => b && b !== "auto"))];
+  let lastError = null;
+  for (let i = 0; i < ladder.length; i += 1) {
+    if (cliExclusive) throw new Error("本地 CLI 任务正独占显存，本次不起 daemon");
+    try {
+      return await ensureServeOnce({ timeoutMs, budget: ladder[i] });
+    } catch (error) {
+      lastError = error;
+      if (!OOM_RE.test(String(error?.message || ""))) throw error;
+      if (i === ladder.length - 1) break;
+      // 降档重试要杀 daemon：CLI 正在跑就到此为止，别把人家杀了
+      if (cliExclusive) throw new Error("本地 CLI 任务正独占显存，停止 daemon 预热重试");
+      console.log(`  [tela] 按 ${ladder[i]} 起不来（显存不够），降一档重试`);
+      await killDaemon().catch(() => {});
+      await sleep(8000); // 等驱动把被杀进程的显存还回来
+    }
+  }
+  throw lastError;
+}
+
+async function ensureServeOnce({ timeoutMs, budget: budgetOverride }) {
   const cfg = resolveConfig();
   aborted = false;
   const alive = await status();
-  if (alive.ok && alive.ready) return alive;
-  if (!fs.existsSync(cfg.exe)) throw new Error(`找不到 tela 可执行文件：${cfg.exe}（先跑一次 .tela 里的下载脚本）`);
-  if (!fs.existsSync(cfg.modelsDir)) throw new Error(`找不到权重目录：${cfg.modelsDir}`);
+  if (alive.ok && alive.ready) {
+    // 权重/LoRA 是 serve 的启动参数，改配置不会热加载。daemon 里跑的还是旧权重时直接换进程，
+    // 否则「配置改了但出片还是老样子」（欠去噪、糊、抖）会一直查不出原因。
+    const want = String(cfg.checkpoint || "");
+    const got = String(alive.checkpoint || "");
+    if (!want || !got || got === want) return alive;
+    await killDaemon().catch(() => {});
+    await sleep(1500);
+  }
+  // 端口已被占（通常是另一个 server 进程正在冷启，或上一轮僵尸进程）：先等它 ready，
+  // 别再起第二个 daemon——两个一起读 18 GB 权重，宿主内存和显存都会被吃穿，最后一个都不 ready。
+  // 注意要连「进程在但端口还没 listen」（冷启前 20 s）也算：只看端口会漏掉这一段。
+  if ((await portInUse(cfg.base)) || telaProcesses() > 0) {
+    // 最长等 3 分钟：首次出图要把 image 权重读进显存，期间 /health 可能一直不 ready
+    for (let i = 0; i < 36; i += 1) {
+      await sleep(5000);
+      const again = await status();
+      if (again.ok && again.ready) return again;
+    }
+    await killDaemon().catch(() => {});
+    await sleep(2500);
+  }
+  if (!fs.existsSync(cfg.exe)) throw new Error(`找不到 tela 可执行文件：${cfg.exe}（先跑一次 .tela 里的下载脚本）`);  if (!fs.existsSync(cfg.modelsDir)) throw new Error(`找不到权重目录：${cfg.modelsDir}`);
 
   await fsp.mkdir(LOG_DIR, { recursive: true });
   await fsp.mkdir(TMP_DIR, { recursive: true });
@@ -340,7 +512,8 @@ async function ensureServeOnce({ timeoutMs }) {
     "--listen", cfg.base.replace(/^https?:\/\//, "")
   ];
   if (cfg.lora && cfg.lora !== "none") args.push("--lora", cfg.lora);
-  if (cfg.vramBudget && cfg.vramBudget !== "auto") args.push("--vram-budget", cfg.vramBudget);
+  const budget = String(budgetOverride || cfg.vramBudget || "");
+  if (budget && budget !== "auto") args.push("--vram-budget", budget);
   // 0.5.24+ 的加速开关：默认值不传参数就等价于 tela 自己的默认，只有显式开了才进命令行
   if (cfg.stepCache && cfg.stepCache !== "off") args.push("--step-cache", cfg.stepCache);
   if (cfg.spectral && cfg.spectral !== "off") args.push("--spectral", cfg.spectral);
@@ -377,7 +550,7 @@ async function ensureServeOnce({ timeoutMs }) {
     // daemon 直接挂了（权重缺失/被占用/文件损坏）就别干等满 180s，把原因原样抛出去
     const fresh = await readNewLog();
     if (/ready_s=/.test(fresh)) continue; // 已经起来了，只是 /health 还没转 ready
-    const fatal = fresh.split(/\r?\n/).filter(Boolean).reverse().find((line) => /(cannot open|no such file|invalid|panic)/i.test(line)) || "";
+    const fatal = fresh.split(/\r?\n/).filter(Boolean).reverse().find((line) => /(cannot open|no such file|invalid|panic|out of memory)/i.test(line)) || "";
     if (fatal) throw new Error(`tela 起不来：${fatal.replace(/^tela: /, "")}`);
   }
   const tail = await readNewLog().then((t) => t.split(/\r?\n/).filter(Boolean).slice(-12).join("\n"));
@@ -392,6 +565,8 @@ async function ensureServeOnce({ timeoutMs }) {
 export async function render(body, { timeoutMs = 45 * 60 * 1000 } = {}) {
   const cfg = resolveConfig();
   if (aborted) throw new Error("已取消");
+  // 出片也走同一道兜底：任务队列会在提交前 ensure，但图生视频这类直调入口没有，别让它吃到连接被拒
+  await ensureServe({ timeoutMs: 300000 });
   const started = Date.now();
   const deadline = started + timeoutMs;
 
@@ -470,6 +645,12 @@ export async function render(body, { timeoutMs = 45 * 60 * 1000 } = {}) {
 export async function image(body, { timeoutMs = 10 * 60 * 1000 } = {}) {
   const cfg = resolveConfig();
   if (aborted) throw new Error("已取消");
+  // 出图和出片共用同一个 daemon：没跑时先拉起来（冷启约 20 s），别让前端直接吃到 connect ECONNREFUSED
+  // 这台机 16 GB 卡 + 桌面常占 1.5 GB 时，冷启要到 12gb/10gb 档并反复重试，实测 20–100 s，
+  // 所以这里给足 300 s：宁可多等，也别在加载到一半时被判「起不来」白等 180 s 再失败一次。
+  const bootStarted = Date.now();
+  await ensureServe({ timeoutMs: 300000 });
+  const bootSec = +((Date.now() - bootStarted) / 1000).toFixed(1);
   const started = Date.now();
 
   const payload = {
@@ -493,7 +674,15 @@ export async function image(body, { timeoutMs = 10 * 60 * 1000 } = {}) {
     }
   }
 
-  const res = await requestJson("POST", "/v1/images/generations", payload, timeoutMs);
+  let res;
+  try {
+    res = await requestJson("POST", "/v1/images/generations", payload, timeoutMs);
+  } catch (error) {
+    // 中途 daemon 被掐（切配置 / 手动掐进程）时再拉起一次，别把连接被拒原样丢给界面
+    if (!/ECONNREFUSED|ECONNRESET|socket hang up/i.test(String(error?.message || error))) throw error;
+    await ensureServe({ timeoutMs: 300000 });
+    res = await requestJson("POST", "/v1/images/generations", payload, timeoutMs);
+  }
   const item = Array.isArray(res?.data) ? res.data[0] : null;
   const b64 = item?.b64_json || item?.b64 || "";
   if (!b64) throw new Error(`tela 没回图片数据：${JSON.stringify(res).slice(0, 200)}`);
@@ -501,7 +690,7 @@ export async function image(body, { timeoutMs = 10 * 60 * 1000 } = {}) {
   await fsp.mkdir(path.dirname(body.out), { recursive: true });
   await fsp.writeFile(body.out, bytes);
   const wallSec = +((Date.now() - started) / 1000).toFixed(1);
-  return { ok: true, bytes: bytes.length, wallSec, wall_ms: Math.round(wallSec * 1000) };
+  return { ok: true, bytes: bytes.length, wallSec, wall_ms: Math.round(wallSec * 1000), bootSec };
 }
 
 /** 一次 JSON 往返（提交 / 轮询 / 删除），非 2xx 抛错 */
@@ -709,12 +898,385 @@ export async function refvsrUpscale(srcAbs, outAbs, { scale = 2, denoise, steps,
   return runCli(args, outAbs, onProgress, "RefVSR 超分");
 }
 
+/* ---------------- 换脸（FaceFix） ----------------
+ * tela 的原生换脸不是逐帧贴图，而是：用一张黑白遮罩圈出要换的脸 → 整段按 --canvas 锁住遮罩外像素 →
+ * --facefix 把所有帧遮罩的并集包围盒裁出来、超高分辨率重绘、羽化贴回 → 重绘区由 --ref 那张脸决定长相。
+ * 遮罩我们本地算：YuNet 逐帧检测最大脸 → 椭圆覆盖 → 检不到就沿用上一帧（防抖），2× 放大补检小脸。
+ * 实测口径：60 帧 896×512 · denoise 0.95 · 原生脸 240×320 级，约 75–80s 出片，峰值显存 14.4GiB。
+ */
+const FACESWAP_MODEL = path.join(ROOT, ".tela", "tools", "yunet.onnx");
+const FACESWAP_SCRIPT = path.join(ROOT, "tools", "faceswap", "face_mask.py");
+
+/** 遮罩脚本与 YuNet 模型按「models 目录的兄弟 tools 目录」找：安装版的 ROOT 不是工作区，只能靠 TELA_MODELS 反推 */
+function faceswapToolsDir() {
+  return path.dirname(resolveConfig().modelsDir);
+}
+
+function faceswapScriptPath() {
+  const candidates = [
+    process.env.TELA_FACEMASK_SCRIPT,
+    path.join(faceswapToolsDir(), "tools", "face_mask.py"),
+    FACESWAP_SCRIPT
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || FACESWAP_SCRIPT;
+}
+
+function faceswapModelPath() {
+  const candidates = [
+    process.env.TELA_FACEMASK_MODEL,
+    path.join(faceswapToolsDir(), "tools", "yunet.onnx"),
+    FACESWAP_MODEL
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || FACESWAP_MODEL;
+}
+
+function faceswapCheckpoint() {
+  return (
+    process.env.TELA_FACESWAP_CHECKPOINT ||
+    savedConfig().faceswapCheckpoint ||
+    "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+  );
+}
+
+function faceswapLora() {
+  return process.env.TELA_FACESWAP_LORA || savedConfig().faceswapLora || "pika_h3_flex_ref2va_v1_bf16.safetensors:1.0:branch";
+}
+
+/** 换脸是 CLI 独占显存（daemon 已被 killDaemon 让出去），预算按 14gb 给；桌面占 3GB 时 10gb 档会在加载中途静默退出 */
+function faceswapVram() {
+  return process.env.TELA_FACESWAP_VRAM || savedConfig().faceswapVram || "14gb";
+}
+
+/** 解释器挑能 import cv2 的那个并缓存：Electron / 计划任务 / 终端里的 PATH 各不相同，裸 "python" 会撞到没装 opencv 的版本 */
+let faceMaskPyCache = "";
+function faceswapPython() {
+  if (faceMaskPyCache) return faceMaskPyCache;
+  const candidates = [
+    process.env.TELA_FACEMASK_PY,
+    process.env.TELA_PYTHON,
+    "python",
+    "py",
+    "C:\\Program Files\\Python310\\python.exe",
+    "C:\\Program Files\\Python313\\python.exe",
+    "C:\\Program Files\\Python312\\python.exe",
+    "C:\\Program Files\\Python311\\python.exe",
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python313", "python.exe"),
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python312", "python.exe")
+  ].filter(Boolean);
+  for (const cand of candidates) {
+    try {
+      const out = execFileSync(cand, ["-c", "import cv2,sys;sys.stdout.write(cv2.__version__)"], {
+        encoding: "utf8",
+        timeout: 20000,
+        windowsHide: true
+      });
+      if (String(out).trim()) {
+        faceMaskPyCache = cand;
+        console.log(`[换脸] 人脸遮罩用解释器：${cand}（cv2 ${String(out).trim()}）`);
+        return cand;
+      }
+    } catch {
+      /* 换下一个候选 */
+    }
+  }
+  throw new Error("找不到装了 opencv 的 python（pip install opencv-python-headless），可用环境变量 TELA_FACEMASK_PY 指定解释器路径");
+}
+
+/** 逐帧人脸遮罩：spawn python 跑 tools/faceswap/face_mask.py，失败时把 stderr 尾巴带出去 */
+function buildFaceMask(srcAbs, maskAbs, { grow = 6, pick = "largest", minScore = 0.5, onProgress } = {}) {
+  const py = faceswapPython();
+  const script = faceswapScriptPath();
+  const model = faceswapModelPath();
+  const args = [
+    srcAbs,
+    maskAbs,
+    "--model", model,
+    "--grow", String(Math.max(0, Math.round(Number(grow) || 0))),
+    "--pick", String(pick || "largest"),
+    "--min-score", String(Number(minScore) || 0.5)
+  ];
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(script)) return reject(new Error("缺换脸遮罩脚本 face_mask.py（tools/faceswap 里）"));
+    if (!fs.existsSync(model)) return reject(new Error("缺人脸检测模型 yunet.onnx（.tela/tools 里）"));
+    const logAbs = path.join(LOG_DIR, `facemask-${Date.now().toString(36)}.log`);
+    const sink = fs.createWriteStream(logAbs, { flags: "a" });
+    sink.write(`script=${script}\nmodel=${model}\nargs=${args.join(" ")}\n`);
+    const child = spawn(py, [script, ...args], { cwd: ROOT, windowsHide: true, env: { ...process.env } });
+    let tail = "";
+    const eat = (chunk) => {
+      const text = String(chunk);
+      sink.write(text);
+      tail = (tail + text).slice(-2000);
+      if (!onProgress) return;
+      for (const line of text.split(/\r?\n/)) if (line.trim() && /mask 完成|%|Traceback|Error/i.test(line)) onProgress(line.trim());
+    };
+    child.stdout.on("data", eat);
+    child.stderr.on("data", eat);
+    child.on("error", (err) => {
+      sink.end();
+      reject(new Error(`调不起 python（${py}）：${err.message}`));
+    });
+    child.on("close", (code) => {
+      sink.end();
+      if (code !== 0) return reject(new Error(`人脸遮罩失败（退出码 ${code}，日志 ${logAbs}）：${tail.slice(-400)}`));
+      const stat = fs.statSync(maskAbs, { throwIfNoEntry: false });
+      if (!stat || stat.size < 1024) return reject(new Error("人脸遮罩没生成出来（片子里可能没检测到人脸）"));
+      resolve({ ok: true, bytes: stat.size, log: logAbs, tail });
+    });
+  });
+}
+
+/**
+ * 换脸主流程：遮罩 → tela CLI 重绘 → 落盘。
+ *
+ * 长片必须分段：FaceFix 的收益来自「把所有帧遮罩的并集裁出来只重绘那一块」，帧越多并集越大，
+ * 15s/362 帧时 crop 直接等于整帧、显存规划被压到 4.5GiB，实测会静默退出（OOM）。
+ * 所以按 ≤96 帧一段切开，每段单独算遮罩、单独 render（crop 才收得紧），最后拼回整片并沿用源音轨。
+ *
+ * @param {string} srcAbs 源片（成品/超分/预览都行）
+ * @param {string} faceAbs 目标脸参考图（角色卡变体或上传的真人照）
+ */
+export async function faceSwap(srcAbs, faceAbs, outAbs, { denoise = 0.95, grow = 6, feather = 14, pick = "largest", prompt, onProgress } = {}) {
+  const cfg = resolveConfig();
+  if (!fs.existsSync(srcAbs)) throw new Error("源视频不在了");
+  if (!faceAbs || !fs.existsSync(faceAbs)) throw new Error("没给换脸参考图（脸模）");
+
+  await fsp.mkdir(path.dirname(outAbs), { recursive: true });
+  await fsp.mkdir(TMP_DIR, { recursive: true });
+
+  const dn = Math.min(1, Math.max(0.3, Number(denoise) || 0.95));
+  const featherPx = Math.max(1, Math.round(Number(feather) || 14));
+  const fps = Number(process.env.TELA_FACESWAP_FPS) || 24;
+  const maxFrames = Math.max(24, Number(process.env.TELA_FACESWAP_CHUNK_FRAMES) || 96);
+  const duration = (await probeDuration(srcAbs)) || 0;
+  const totalFrames = Math.max(1, Math.round(duration * fps));
+  const promptText = String(
+    prompt ||
+      "Replace the face with the person from <Picture 1>, preserving his exact facial features, eyebrows, eyes, nose and mouth, matching the original head pose, expression, age and lighting."
+  );
+  // 提示词走 @文件：直接当参数传（含空格与 <Picture 1> 尖括号）时 tela 会在加载权重前就退出
+  const promptFile = path.join(TMP_DIR, `faceprompt_${Date.now().toString(36)}.txt`);
+  await fsp.writeFile(promptFile, promptText, "utf8");
+
+  const renderOne = async (canvasAbs, maskAbs, segOutAbs) => {
+    // 段与段之间是连续起 CLI：上一段退出后显存要几秒才回收，不等就会 OOM 静默退出
+    const idle = await waitGpuIdle(11000, 120000);
+    if (!idle) await waitGpuRoom(11000, 60000);
+    const args = [
+      "render",
+      "--models", cfg.modelsDir,
+      "--checkpoint", faceswapCheckpoint(),
+      "--quant", "dit=int8",
+      "--quant", "text=int8",
+      "--quant", "vae-video-dec=int8",
+      "--lora", faceswapLora(),
+      "--canvas", canvasAbs,
+      "--mask", `${maskAbs}:feather=${featherPx}`,
+      "--facefix",
+      "--denoise", String(dn),
+      "--ref", faceAbs,
+      "--audio", canvasAbs,
+      "--seed", "42",
+      "--vram-budget", faceswapVram(),
+      "--spill-dir", path.join(TMP_DIR, "spill"),
+      "--prompt", `@${promptFile}`,
+      "-o", segOutAbs
+    ];
+    return runCli(args, segOutAbs, onProgress, "换脸");
+  };
+
+  // 短片：一段跑完
+  if (totalFrames <= maxFrames) {
+    const maskAbs = path.join(TMP_DIR, `facemask_${Date.now().toString(36)}.mp4`);
+    onProgress?.("计算逐帧人脸遮罩…");
+    try {
+      await buildFaceMask(srcAbs, maskAbs, { grow, pick, onProgress });
+      return await renderOne(srcAbs, maskAbs, outAbs);
+    } finally {
+      await fsp.rm(maskAbs, { force: true }).catch(() => {});
+      await fsp.rm(`${maskAbs}.raw.mp4`, { force: true }).catch(() => {});
+      await fsp.rm(promptFile, { force: true }).catch(() => {});
+    }
+  }
+
+  // 长片：按 ≤maxFrames 帧一段切开，逐段换脸后再拼
+  const segCount = Math.max(1, Math.ceil(totalFrames / maxFrames));
+  // 均分而不是「末段吃零头」：尾段只剩几帧时 tela 那边容易出空片
+  const segSec = duration / segCount;
+  const workDir = path.join(TMP_DIR, `faceswap_${Date.now().toString(36)}`);
+  await fsp.mkdir(workDir, { recursive: true });
+  const segFiles = [];
+  const started = Date.now();
+  try {
+    for (let i = 0; i < segCount; i += 1) {
+      const startSec = i * segSec;
+      const thisSec = Math.min(segSec, Math.max(0.1, duration - startSec));
+      const tag = `seg${String(i + 1).padStart(2, "0")}`;
+      const cutAbs = path.join(workDir, `${tag}.mp4`);
+      const maskAbs = path.join(workDir, `${tag}_mask.mp4`);
+      const outSeg = path.join(workDir, `${tag}_swap.mp4`);
+      onProgress?.(`[${i + 1}/${segCount}] 切段 ${startSec.toFixed(1)}s 起 ${thisSec.toFixed(1)}s`);
+      await runFfmpeg([
+        "-y", "-v", "error",
+        "-ss", startSec.toFixed(3), "-t", thisSec.toFixed(3), "-i", srcAbs,
+        "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k", cutAbs
+      ]);
+      await buildFaceMask(cutAbs, maskAbs, { grow, pick, onProgress });
+      await renderOne(cutAbs, maskAbs, outSeg);
+      segFiles.push(outSeg);
+      await fsp.rm(cutAbs, { force: true }).catch(() => {});
+      await fsp.rm(maskAbs, { force: true }).catch(() => {});
+      await fsp.rm(`${maskAbs}.raw.mp4`, { force: true }).catch(() => {});
+    }
+    // 拼画面：用 concat 滤镜重编码（-c copy 的 demuxer 拼接会在段边界丢帧，实测 362 帧拼成 343 帧）
+    const joined = path.join(workDir, "joined.mp4");
+    onProgress?.("拼接各段…");
+    const inputs = segFiles.flatMap((f) => ["-i", f]);
+    const filter = `${segFiles.map((_, i) => `[${i}:v]`).join("")}concat=n=${segFiles.length}:v=1:a=0[v]`;
+    await runFfmpeg([
+      "-y", "-v", "error",
+      ...inputs,
+      "-filter_complex", filter,
+      "-map", "[v]",
+      "-r", String(fps),
+      "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
+      joined
+    ]);
+    // 音轨沿用源片（换脸不动声音）
+    const hasAudio = await probeHasAudio(srcAbs).catch(() => false);
+    if (hasAudio) {
+      await runFfmpeg([
+        "-y", "-v", "error",
+        "-i", joined, "-i", srcAbs,
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", outAbs
+      ]);
+    } else {
+      await fsp.copyFile(joined, outAbs);
+    }
+    const stat = fs.statSync(outAbs);
+    return { ok: true, bytes: stat.size, wallSec: Math.round((Date.now() - started) / 100) / 10, out: outAbs };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(promptFile, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 单张图换脸：和视频同一套 FaceFix，只是遮罩是一张 png、输出是一张 png。
+ * `--canvas 图 --mask mask.png:feather=N --facefix --denoise 0.95 --ref 脸图`，
+ * 只重绘脸部椭圆那一块，其余像素严格锁住（眼镜、发丝、背景都不动）。
+ */
+export async function faceSwapImage(srcAbs, faceAbs, outAbs, { denoise = 0.95, grow = 6, feather = 14, prompt, onProgress } = {}) {
+  const cfg = resolveConfig();
+  if (!fs.existsSync(srcAbs)) throw new Error("源图不在了");
+  if (!faceAbs || !fs.existsSync(faceAbs)) throw new Error("没给换脸参考图（脸模）");
+
+  await fsp.mkdir(path.dirname(outAbs), { recursive: true });
+  await fsp.mkdir(TMP_DIR, { recursive: true });
+
+  const dn = Math.min(1, Math.max(0.3, Number(denoise) || 0.95));
+  const featherPx = Math.max(1, Math.round(Number(feather) || 14));
+  const stamp = Date.now().toString(36);
+  const maskAbs = path.join(TMP_DIR, `facemask_${stamp}.png`);
+  const promptFile = path.join(TMP_DIR, `faceprompt_${stamp}.txt`);
+  const promptText = String(
+    prompt ||
+      "Replace the face with the person from <Picture 1>, preserving his exact facial features, eyebrows, eyes, nose and mouth, matching the original head pose, expression, age and lighting."
+  );
+  await fsp.writeFile(promptFile, promptText, "utf8");
+
+  onProgress?.("计算人脸遮罩…");
+  try {
+    await buildFaceMask(srcAbs, maskAbs, { grow, pick: "largest", minScore: 0.5, onProgress });
+    await waitGpuRoom(9000, 90000);
+    const args = [
+      "render",
+      "--models", cfg.modelsDir,
+      "--checkpoint", faceswapCheckpoint(),
+      "--quant", "dit=int8",
+      "--quant", "text=int8",
+      "--quant", "vae-video-dec=int8",
+      "--lora", faceswapLora(),
+      "--canvas", srcAbs,
+      "--mask", `${maskAbs}:feather=${featherPx}`,
+      "--facefix",
+      "--denoise", String(dn),
+      "--ref", faceAbs,
+      "--seed", "42",
+      "--vram-budget", faceswapVram(),
+      "--spill-dir", path.join(TMP_DIR, "spill"),
+      "--prompt", `@${promptFile}`,
+      "-o", outAbs
+    ];
+    return await runCli(args, outAbs, onProgress, "换脸-图");
+  } finally {
+    await fsp.rm(maskAbs, { force: true }).catch(() => {});
+    await fsp.rm(promptFile, { force: true }).catch(() => {});
+  }
+}
+
+/** 等显卡把显存放出来（daemon 刚被 taskkill 时驱动还没回收，立刻起 CLI 会直接 OOM 退出） */
+export async function waitGpuRoom(freeNeedMiB = 11000, timeoutMs = 120000) {
+  const total = 16 * 1024;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const used = await gpuUsedMiB();
+    if (used === null) return; // 没 nvidia-smi 就交给 tela 自己判断
+    if (total - used >= freeNeedMiB) return;
+    await sleep(1500);
+  }
+}
+
+/** 当前显卡已用显存（MiB）；读不到返回 null */
+function gpuUsedMiB() {
+  return new Promise((resolve) => {
+    const child = spawn("nvidia-smi", ["--query-gpu=memory.used", "--format=csv,noheader,nounits"], { windowsHide: true });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.on("error", () => resolve(null));
+    child.on("close", () => resolve(Number(String(out).trim().split(/\s+/)[0]) || null));
+  });
+}
+
+/** 还剩几个 tela.exe 活着（自己这条 CLI 起之前查，用来确认 daemon 真退了） */
+function telaProcessCount() {
+  return new Promise((resolve) => {
+    const child = spawn("tasklist", ["/FI", "IMAGENAME eq tela.exe", "/NH"], { windowsHide: true });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.on("error", () => resolve(0));
+    child.on("close", () => resolve((String(out).match(/tela\.exe/gi) || []).length));
+  });
+}
+
+/**
+ * 等「tela 全部退出 + 显存真空出来」再起换脸 CLI。
+ * 只看 free 不够：预热 daemon 正在加载权重时会先吃满 39GB 内存再占 8–10GB 显存，
+ * 这期间起 CLI 会在加载到一半时静默退出（退出码 1、日志停在 audio_refs）。
+ */
+export async function waitGpuIdle(freeNeedMiB = 11000, timeoutMs = 180000) {
+  const total = 16 * 1024;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const alive = await telaProcessCount();
+    const used = await gpuUsedMiB();
+    if (alive === 0 && (used === null || total - used >= freeNeedMiB)) return true;
+    await sleep(2000);
+  }
+  return false;
+}
+
 /** 起一条 tela CLI、把输出按行回吐、跑完检查产物 */
 function runCli(args, outAbs, onProgress, label = "超分") {
   const cfg = resolveConfig();
   const started = Date.now();
+  // CLI 的完整输出落盘：出问题只看 500 字尾巴会漏掉真正的报错行
+  const logAbs = path.join(LOG_DIR, `cli-${label}-${Date.now().toString(36)}.log`);
   return (async () => {
     await fsp.mkdir(path.dirname(outAbs), { recursive: true });
+    const sink = fs.createWriteStream(logAbs, { flags: "a" });
     return new Promise((resolve, reject) => {
       const child = spawn(cfg.exe, args, {
         cwd: ROOT,
@@ -729,6 +1291,7 @@ function runCli(args, outAbs, onProgress, label = "超分") {
       let tail = "";
       const eat = (chunk) => {
         const text = String(chunk);
+        sink.write(text);
         tail = (tail + text).slice(-4000);
         if (!onProgress) return;
         for (const line of text.split(/\r?\n/)) if (line.trim()) onProgress(line.trim());
@@ -737,7 +1300,8 @@ function runCli(args, outAbs, onProgress, label = "超分") {
       child.stderr.on("data", eat);
       child.on("error", reject);
       child.on("close", (code) => {
-        if (code !== 0) return reject(new Error(`tela ${label}退出码 ${code}：${tail.slice(-500)}`));
+        sink.end();
+        if (code !== 0) return reject(new Error(`tela ${label}退出码 ${code}（完整日志 ${logAbs}）：${tail.slice(-500)}`));
         const stat = fs.statSync(outAbs, { throwIfNoEntry: false });
         if (!stat) return reject(new Error(`tela ${label}跑完但没生成输出文件`));
         resolve({ ok: true, bytes: stat.size, wallSec: Math.round((Date.now() - started) / 100) / 10, out: outAbs });
@@ -749,3 +1313,4 @@ function runCli(args, outAbs, onProgress, label = "超分") {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+

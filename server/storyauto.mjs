@@ -234,11 +234,9 @@ async function runJob(job) {
       await storyline.saveEpisode({ project, number: no, json: data });
     }
     job.done += 1;
-    if (job.only === "episode") {
-      finish(job, `第 ${no} 集剧本已生成，接着点④审核`);
-      return;
-    }
 
+    // 写完本集剧本不在这里停：接着自动审核、落章、拆分镜与出词，
+    // 只在「只补大纲」这种明确的一步任务里才提前收尾。
     job.stage = "review";
     const initial = storyline.storyOf(project).episodes[String(no)];
     if (!initial?.review) {
@@ -258,10 +256,6 @@ async function runJob(job) {
       await storyline.saveReview({ project, number: no, json: recheck });
     }
     job.done += 1;
-    if (job.only === "review") {
-      finish(job, `第 ${no} 集审核完成`);
-      return;
-    }
 
     job.stage = "apply";
     const prefix = `第${no}集`;

@@ -4,7 +4,14 @@ import { toast, toastError } from "../toast";
 import { IconFolder, IconRefresh, IconSpark } from "../icons";
 import type { GenLibraryItem, TelaStatus } from "../types";
 
-type Mode = "image" | "video";
+type Mode = "image" | "video" | "faceswap";
+
+/** 垫进来的素材：换脸模式下第一张可以是视频（要换的那条片子） */
+interface RefItem {
+  name: string;
+  dataUrl: string;
+  kind: "image" | "video";
+}
 
 /** 出图 / 出片记录（本机留痕，文件本体在工作台的 data/out 目录里） */
 interface Recent {
@@ -90,6 +97,24 @@ function readImage(file: File): Promise<{ name: string; dataUrl: string; width: 
   });
 }
 
+/** 读本地视频：换脸要的是整条片子，不缩放不转码，只把上限拦住 */
+function readVideo(file: File): Promise<RefItem> {
+  return new Promise((resolve, reject) => {
+    if (file.size > 240 * 1024 * 1024) {
+      reject(new Error(`${file.name} 超过 240 MB，先剪短一点再换`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`${file.name} 读不出来`));
+    reader.onload = () => {
+      const src = String(reader.result || "");
+      if (!src.startsWith("data:video/")) reject(new Error(`${file.name} 不是能读的视频`));
+      else resolve({ name: file.name, dataUrl: src, kind: "video" });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 /** 把产出里的图（/api/gen/file/x.png）拉回来当首帧 */
 async function refFromUrl(url: string): Promise<{ name: string; dataUrl: string; width: number; height: number }> {
   const res = await fetch(pic(url));
@@ -110,8 +135,9 @@ export function ImageView() {
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [zoom, setZoom] = useState<Recent | null>(null);
-  /** 垫进来的参考图：图生图里对应 <Picture 1/2…>；图生视频里第一张就是首帧 */
-  const [refs, setRefs] = useState<{ name: string; dataUrl: string }[]>([]);
+  /** 垫进来的参考图：图生图里对应 <Picture 1/2…>；图生视频里第一张就是首帧；换脸里第 1 张是源、第 2 张是脸模 */
+  const [refs, setRefs] = useState<RefItem[]>([]);
+  const [fsDenoise, setFsDenoise] = useState(0.95);
   const startedAt = useRef(0);
 
   const refreshStatus = useCallback(async () => {
@@ -155,6 +181,37 @@ export function ImageView() {
 
   const submit = async () => {
     const text = prompt.trim();
+    if (mode === "faceswap") {
+      if (refs.length < 2) {
+        toastError(new Error("换脸要两张：第一张是源（图或视频），第二张是脸模"));
+        return;
+      }
+      if (refs[1].kind !== "image") {
+        toastError(new Error("第二张（脸模）必须是图片"));
+        return;
+      }
+      setBusy(true);
+      try {
+        const data = await gen.faceswap({
+          source: { name: refs[0].name, dataUrl: refs[0].dataUrl },
+          face: { name: refs[1].name, dataUrl: refs[1].dataUrl },
+          denoise: fsDenoise
+        });
+        const label = `换脸 · ${refs[0].name} → ${refs[1].name}`;
+        remember({ url: data.url, prompt: label, at: Date.now(), kind: data.kind, duration: data.duration });
+        toast(
+          data.kind === "video"
+            ? `换脸出片：${data.duration || 0}s，用时 ${data.seconds}s`
+            : `换脸成图：${data.width}×${data.height}，用时 ${data.seconds}s`
+        );
+        void refreshLibrary();
+      } catch (error) {
+        toastError(error);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (mode === "video" && !refs.length) {
       toastError(new Error("先垫一张首帧图：图生视频得有一张起点画面"));
       return;
@@ -198,16 +255,38 @@ export function ImageView() {
     }
   };
 
-  /** 垫图：图生图最多 4 张；图生视频 1 首帧 + 最多 3 张参考 */
+  /** 垫图：图生图最多 4 张；图生视频 1 首帧 + 最多 3 张参考；换脸固定 2 张（源 + 脸模） */
   const pickRefs = async (files: FileList | null) => {
     if (!files?.length) return;
     const list = Array.from(files);
-    const room = 4 - refs.length;
+    const cap = mode === "faceswap" ? 2 : 4;
+    const room = cap - refs.length;
     if (room <= 0) {
-      toastError(new Error("最多垫 4 张图"));
+      toastError(new Error(mode === "faceswap" ? "换脸只要两张：源 + 脸模" : "最多垫 4 张图"));
       return;
     }
+    let count = refs.length;
     for (const file of list.slice(0, room)) {
+      const isVideo = file.type.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(file.name);
+      if (mode === "faceswap") {
+        if (count === 0 && isVideo) {
+          try {
+            const item = await readVideo(file);
+            setRefs((prev) => [...prev, item]);
+            count += 1;
+          } catch (error) {
+            toastError(error);
+          }
+          continue;
+        }
+        if (isVideo) {
+          toastError(new Error("脸模只能是一张图片"));
+          continue;
+        }
+      } else if (isVideo) {
+        toastError(new Error(`${file.name} 是视频，这里只收图片`));
+        continue;
+      }
       if (!file.type.startsWith("image/")) {
         toastError(new Error(`${file.name} 不是图片`));
         continue;
@@ -215,9 +294,10 @@ export function ImageView() {
       try {
         const item = await readImage(file);
         const picked = nearestAspect(item.width, item.height);
-        setRefs((prev) => (prev.length >= 4 ? prev : [...prev, { name: item.name, dataUrl: item.dataUrl }]));
+        setRefs((prev) => (prev.length >= cap ? prev : [...prev, { name: item.name, dataUrl: item.dataUrl, kind: "image" }]));
+        count += 1;
         // 图生视频第一张决定了画幅：竖图不会出来一张横片
-        if (mode === "video" && picked && refs.length === 0) setAspect(picked);
+        if (mode === "video" && picked && count === 1) setAspect(picked);
       } catch (error) {
         toastError(error);
       }
@@ -239,7 +319,7 @@ export function ImageView() {
   const useAsFirstFrame = async (url: string) => {
     try {
       const item = await refFromUrl(url);
-      setRefs([{ name: item.name, dataUrl: item.dataUrl }]);
+      setRefs([{ name: item.name, dataUrl: item.dataUrl, kind: "image" }]);
       const picked = nearestAspect(item.width, item.height);
       if (picked) setAspect(picked);
       setMode("video");
@@ -260,8 +340,9 @@ export function ImageView() {
     [library]
   );
   const gpu = status?.gpu || "";
-  const state = busy ? (mode === "video" ? "出片中" : "生成中") : status?.ok ? "已连接" : "待连接";
-  const canSubmit = mode === "video" ? refs.length > 0 : Boolean(prompt.trim());
+  const state = busy ? (mode === "video" ? "出片中" : mode === "faceswap" ? "换脸中" : "生成中") : status?.ok ? "已连接" : "待连接";
+  const canSubmit =
+    mode === "video" ? refs.length > 0 : mode === "faceswap" ? refs.length >= 2 && refs[1].kind === "image" : Boolean(prompt.trim());
   const firstIsFrame = mode === "video" && refs.length > 0;
 
   const renderCell = (item: { url: string; kind?: "image" | "video"; label: string; prompt: string; duration?: number; at: number }) => {
@@ -325,16 +406,33 @@ export function ImageView() {
               <button
                 className={`btn sm${mode === "image" ? " primary" : " ghost"}`}
                 disabled={busy}
-                onClick={() => setMode("image")}
+                onClick={() => {
+                  setMode("image");
+                  setRefs([]);
+                }}
               >
                 出图 / 改图
               </button>
               <button
                 className={`btn sm${mode === "video" ? " primary" : " ghost"}`}
                 disabled={busy}
-                onClick={() => setMode("video")}
+                onClick={() => {
+                  setMode("video");
+                  setRefs([]);
+                }}
               >
                 图生视频
+              </button>
+              <button
+                className={`btn sm${mode === "faceswap" ? " primary" : " ghost"}`}
+                disabled={busy}
+                onClick={() => {
+                  setMode("faceswap");
+                  setRefs([]);
+                  setPrompt("");
+                }}
+              >
+                换脸
               </button>
             </div>
           </div>
@@ -345,10 +443,13 @@ export function ImageView() {
               className="textarea"
               rows={mode === "video" ? 4 : 5}
               value={prompt}
+              disabled={mode === "faceswap"}
               placeholder={
-                mode === "video"
-                  ? "镜头缓慢推进，女子抬眼看向镜头，风把旗袍下摆吹动（不用再描述图里已有的东西）"
-                  : "雨夜霓虹街头，一位撑伞的旗袍女子回头，电影感浅景深"
+                mode === "faceswap"
+                  ? "换脸不用写提示词：选好源素材和脸模，点下面的「开始换脸」"
+                  : mode === "video"
+                    ? "镜头缓慢推进，女子抬眼看向镜头，风把旗袍下摆吹动（不用再描述图里已有的东西）"
+                    : "雨夜霓虹街头，一位撑伞的旗袍女子回头，电影感浅景深"
               }
               onChange={(event) => setPrompt(event.target.value)}
             />
@@ -356,15 +457,33 @@ export function ImageView() {
 
           <div className="field">
             <label className="label">
-              {mode === "video" ? "首帧图（必填 · 后面可再垫参考）" : "参考图（可选 · 垫了就是图生图）"}
+              {mode === "video"
+                ? "首帧图（必填 · 后面可再垫参考）"
+                : mode === "faceswap"
+                  ? "① 源素材（图或视频）　② 脸模（图片）"
+                  : "参考图（可选 · 垫了就是图生图）"}
             </label>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
               {refs.map((item, index) => (
                 <div key={`${item.name}-${index}`} style={{ position: "relative" }}>
+                  {item.kind === "video" ? (
+                    <video
+                      src={item.dataUrl}
+                      title={item.name}
+                      muted
+                      style={{ width: 62, height: 62, objectFit: "cover", borderRadius: 8, border: "1px solid rgba(255,255,255,.16)" }}
+                    />
+                  ) : (
                   <img
                     src={item.dataUrl}
                     alt={item.name}
-                    title={mode === "video" && index === 0 ? `首帧 ${item.name}` : `<Picture ${index + 1}> ${item.name}`}
+                    title={
+                      mode === "video" && index === 0
+                        ? `首帧 ${item.name}`
+                        : mode === "faceswap"
+                          ? `${index === 0 ? "源" : "脸模"} ${item.name}`
+                          : `<Picture ${index + 1}> ${item.name}`
+                    }
                     style={{
                       width: 62,
                       height: 62,
@@ -373,9 +492,15 @@ export function ImageView() {
                       border: mode === "video" && index === 0 ? "2px solid var(--accent, #d9a15c)" : "1px solid rgba(255,255,255,.16)"
                     }}
                   />
+                  )}
                   {mode === "video" && index === 0 && (
                     <span className="tag ok" style={{ position: "absolute", left: -2, bottom: -8, fontSize: 10 }}>
                       首帧
+                    </span>
+                  )}
+                  {mode === "faceswap" && (
+                    <span className="tag ok" style={{ position: "absolute", left: -2, bottom: -8, fontSize: 10 }}>
+                      {index === 0 ? "源" : "脸模"}
                     </span>
                   )}
                   <button
@@ -388,13 +513,19 @@ export function ImageView() {
                   </button>
                 </div>
               ))}
-              {refs.length < 4 && (
+              {refs.length < (mode === "faceswap" ? 2 : 4) && (
                 <label className="btn ghost sm" style={{ cursor: "pointer" }}>
-                  {mode === "video" && !refs.length ? "+ 垫首帧" : "+ 垫图"}
+                  {mode === "faceswap"
+                    ? refs.length === 0
+                      ? "+ 源素材"
+                      : "+ 脸模"
+                    : mode === "video" && !refs.length
+                      ? "+ 垫首帧"
+                      : "+ 垫图"}
                   <input
                     type="file"
-                    accept="image/*"
-                    multiple
+                    accept={mode === "faceswap" && refs.length === 0 ? "image/*,video/*" : "image/*"}
+                    multiple={mode !== "faceswap"}
                     style={{ display: "none" }}
                     onChange={(event) => {
                       void pickRefs(event.target.files);
@@ -407,24 +538,44 @@ export function ImageView() {
             <p className="hint">
               {mode === "video"
                 ? "第一张就是片子的起点，画幅会跟着它走；右边任意一张图也能直接「做成视频」。"
-                : "按顺序当 <Picture 1/2…>：换衣服、换背景、锁人物脸都用这个，最多 4 张。"}
+                : mode === "faceswap"
+                  ? "第一张放要换脸的画面（整条视频也行，音轨原样保留），第二张放脸模；只重绘脸部椭圆，眼镜、发丝、背景都不动。"
+                  : "按顺序当 <Picture 1/2…>：换衣服、换背景、锁人物脸都用这个，最多 4 张。"}
             </p>
           </div>
 
-          <div className="field">
-            <label className="label">画幅</label>
-            <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
-              {ASPECTS.map((item) => (
-                <button
-                  key={item}
-                  className={`btn sm${aspect === item ? " primary" : " ghost"}`}
-                  onClick={() => setAspect(item)}
-                >
-                  {item}
-                </button>
-              ))}
+          {mode === "faceswap" && (
+            <div className="field">
+              <label className="label">换脸强度 · {fsDenoise.toFixed(2)}</label>
+              <input
+                type="range"
+                min={0.6}
+                max={1}
+                step={0.05}
+                value={fsDenoise}
+                style={{ width: "100%" }}
+                onChange={(event) => setFsDenoise(Number(event.target.value))}
+              />
+              <p className="hint">0.95 是实测口径：低于 0.8 只微调五官，换不过去。</p>
             </div>
-          </div>
+          )}
+
+          {mode !== "faceswap" && (
+            <div className="field">
+              <label className="label">画幅</label>
+              <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                {ASPECTS.map((item) => (
+                  <button
+                    key={item}
+                    className={`btn sm${aspect === item ? " primary" : " ghost"}`}
+                    onClick={() => setAspect(item)}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {mode === "video" && (
             <div className="field">
@@ -445,9 +596,15 @@ export function ImageView() {
           <div className="field">
             <label className="label">模型</label>
             {/* 本机只有 tela 这一套权重，选择框留在原位置，避免布局变动 */}
-            <select className="select" defaultValue={mode === "video" ? "minimax-h3-video" : "minimax-h3-image"} key={mode}>
+            <select
+              className="select"
+              defaultValue={mode === "video" ? "minimax-h3-video" : mode === "faceswap" ? "minimax-h3-facefix" : "minimax-h3-image"}
+              key={mode}
+            >
               {mode === "video" ? (
                 <option value="minimax-h3-video">本机 MiniMax H3 Video（图生视频）</option>
+              ) : mode === "faceswap" ? (
+                <option value="minimax-h3-facefix">本机 MiniMax H3 + FaceFix（换脸）</option>
               ) : (
                 <option value="minimax-h3-image">本机 MiniMax H3 Image</option>
               )}
@@ -459,21 +616,31 @@ export function ImageView() {
             {busy
               ? mode === "video"
                 ? `出片中… ${elapsed}s`
-                : "生成中…"
+                : mode === "faceswap"
+                  ? `换脸中… ${elapsed}s`
+                  : "生成中…"
               : mode === "video"
                 ? `图生视频（${videoSeconds}s）`
-                : refs.length
-                  ? `图生图（${refs.length} 张参考）`
-                  : "出图"}
+                : mode === "faceswap"
+                  ? refs.length >= 2
+                    ? `开始换脸（${refs[0].kind === "video" ? "视频" : "图片"}）`
+                    : "开始换脸"
+                  : refs.length
+                    ? `图生图（${refs.length} 张参考）`
+                    : "出图"}
           </button>
 
           {busy && (
             <p className="hint">
               {mode === "video"
                 ? `正在本机渲染 ${videoSeconds}s 的片子，通常 1–5 分钟（显卡忙的时候更久），已等 ${elapsed}s，出片会直接出现。`
-                : refs.length
-                  ? "正在按参考图重画，通常 10–30 秒，图好了会直接出现。"
-                  : "正在本机出图，通常 5–30 秒，图好了会直接出现。"}
+                : mode === "faceswap"
+                  ? refs[0]?.kind === "video"
+                    ? `正在分段换脸并拼回整片（每段 ≤96 帧，一条 15 秒镜头约 5 分钟），已等 ${elapsed}s。`
+                    : `正在重绘脸部那一块（先加载权重再采样，通常 2–3 分钟），已等 ${elapsed}s。`
+                  : refs.length
+                    ? "正在按参考图重画，通常 10–30 秒，图好了会直接出现。"
+                    : "正在本机出图，通常 5–30 秒，图好了会直接出现。"}
             </p>
           )}
           {!busy && firstIsFrame && <p className="hint">首帧已就位，共 {refs.length} 张图会按顺序交给引擎。</p>}

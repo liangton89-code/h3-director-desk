@@ -214,6 +214,8 @@ export interface Shot {
   final: MediaRef | null;
   /** 超分 / 修复产物（RelayVSR 2×） */
   upscale?: MediaRef | null;
+  /** 换脸产物（tela FaceFix：只重绘脸部再贴回，背景与音轨沿用源片） */
+  faceswap?: MediaRef | null;
   /** 分段：只重抽不满意的某几秒，抽完可以拼回整镜 */
   segments?: ShotSegment[];
   /** 剪辑台：从多版里各取一段拼起来 */
@@ -253,7 +255,7 @@ export interface Project {
   title: string;
   intro: string;
   aspect: Aspect;
-  /** 出片画布分辨率（360P…1080P），预览与分段都跟着它 */
+  /** 出片画布档位：auto=0.97 MP（16:9 落 1312×736，720p 级）/ high=1.5 MP / 2k=2.07 MP；预览与分段都跟着它 */
   resolution?: string;
   createdAt: string;
   updatedAt: string;

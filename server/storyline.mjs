@@ -7,11 +7,47 @@
 // 产物统一落 project.story，结构：
 //   { topic, outline, episodes: { "1": {number,title,scenes,places,props,review} }, updatedAt }
 // 本文件只做「拼上下文 + 规范化 + 落盘」；生成由接入的 AI 副驾（MCP agent）按上下文里的技能规则完成。
+import fsp from "node:fs/promises";
+import path from "node:path";
 import * as store from "./store.mjs";
 import * as skillpack from "./skillpack.mjs";
 
 // 提示词走技能包仓（server/skills）：默认吃 chain/<slot>.md，可在「技能包」页换绑
 const rules = (slot) => skillpack.body(slot);
+
+/**
+ * 互动影游每部作品有自己一个「生产项目」，素材库和分镜编辑台都定位到它。
+ * 短剧那套流程一旦写进这个项目，作品的素材 / 分镜就被别的片子占了（还会把项目改名），
+ * 所以从这里开始就要拦住：导入剧本、保存选题都不许落在作品的生产项目上。
+ */
+async function ownerGameTitle(projectId) {
+  const id = String(projectId || "");
+  if (!id) return "";
+  const dir = path.join(store.DATA_DIR, "interactive");
+  let names = [];
+  try {
+    names = await fsp.readdir(dir);
+  } catch {
+    return "";
+  }
+  for (const name of names) {
+    const meta = await fsp
+      .readFile(path.join(dir, name, "game.json"), "utf8")
+      .then((raw) => JSON.parse(raw))
+      .catch(() => null);
+    if (meta?.projectId === id) return String(meta.title || "互动影游");
+  }
+  return "";
+}
+
+async function assertStoryWritable(project) {
+  const owner = await ownerGameTitle(project?.id);
+  if (!owner) return;
+  throw store.httpError(
+    400,
+    `「${project.title || ""}」是互动影游《${owner}》的生产项目，短剧流程不能写在这里：请先「新建项目」，再导入剧本。`
+  );
+}
 
 function text(value) {
   return String(value ?? "").trim();
@@ -426,6 +462,7 @@ export function sourceMeta(project) {
 export async function importSource({ project, text: raw, name = "" }) {
   const content = text(raw);
   if (!content) throw new Error("剧本正文不能为空");
+  await assertStoryWritable(project);
   const source = { name: text(name) || "导入剧本", text: content, updatedAt: new Date().toISOString() };
   project.story = { ...storyOf(project), source, updatedAt: new Date().toISOString() };
   await store.saveProject(project);
@@ -434,6 +471,7 @@ export async function importSource({ project, text: raw, name = "" }) {
 
 export async function saveTopic({ project, topic: input }) {
   if (!input || typeof input !== "object") throw new Error("选题草稿为空");
+  await assertStoryWritable(project);
   const old = storyOf(project).topic || {};
   const topic = { ...old, ...input };
   if (topic.title) {

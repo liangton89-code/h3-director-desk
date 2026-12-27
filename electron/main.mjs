@@ -17,6 +17,47 @@ app.commandLine.appendSwitch("disable-gpu-sandbox");
 
 let win = null;
 
+// GUI 进程没有可写的控制台：服务端（tela 预热、出片进度轮询）一 console.log，
+// 管道是断的就会抛 EPIPE，Electron 直接弹「A JavaScript error occurred in the main process」。
+// 这里统一兜住：stdout/stderr 的写错误只吞掉，console 换成永不抛的实现；
+// 真出错也先落 desktop.log，不打断窗口。
+function hardenStdio() {
+  for (const stream of [process.stdout, process.stderr]) {
+    if (!stream || typeof stream.on !== "function") continue;
+    stream.on("error", (error) => {
+      if (error?.code === "EPIPE") return;
+      try {
+        logLine(`stdout/stderr 出错：${String(error?.stack || error)}`);
+      } catch {
+        /* 记不下来就算了 */
+      }
+    });
+  }
+  const write = (stream) => (...args) => {
+    try {
+      if (!stream || stream.destroyed || stream.writableEnded) return;
+      stream.write(`${args.map((arg) => (typeof arg === "string" ? arg : String(arg))).join(" ")}\n`);
+    } catch {
+      /* 控制台没了就算了 */
+    }
+  };
+  console.log = write(process.stdout);
+  console.info = write(process.stdout);
+  console.debug = () => {};
+  console.warn = write(process.stderr);
+  console.error = write(process.stderr);
+  process.on("uncaughtException", (error) => {
+    if (error?.code === "EPIPE") return;
+    try {
+      logLine(`主进程未捕获异常：${String(error?.stack || error)}`);
+    } catch {
+      /* 日志失败不上抛 */
+    }
+  });
+}
+
+hardenStdio();
+
 function logLine(text) {
   try {
     if (!process.env.DIRECTOR_DATA) return;

@@ -20,7 +20,7 @@ import { normalizeStory, validateStory, storyStats, autoLayout, STORY_VERSION } 
 
 const nowIso = () => new Date().toISOString();
 const nid = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const ASPECTS = ["16:9", "9:16", "1:1", "4:3"];
+const ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:2"];
 
 /** 上传文件：剧本/字幕/表格都当纯内存读，32MB 够放几十万字 */
 const ingestUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 32 * 1024 * 1024 } });
@@ -1014,14 +1014,14 @@ export async function createAsset(game, input = {}) {
     type,
     name,
     desc: String(input.desc || ""),
-    prompt: String(input.prompt || ""),
-    aspect: ASPECTS.includes(String(input.aspect)) ? String(input.aspect) : type === "character" ? "9:16" : type === "prop" ? "1:1" : "16:9",
+    prompt: String(input.prompt || ""),    aspect: ASPECTS.includes(String(input.aspect)) ? String(input.aspect) : type === "character" ? "3:2" : type === "prop" ? "1:1" : "16:9",
     tags: [],
     coverRel: "",
     variants: [],
     createdAt: nowIso(),
     updatedAt: nowIso()
   };
+  if (asset.type === "character") { asset.prompt = ensureCharacterCard(asset.prompt); asset.aspect = "3:2"; }
   list.push(asset);
   await saveAssets(game, list);
   const fresh = await listAssets(game);
@@ -1036,6 +1036,7 @@ export async function updateAsset(game, aid, patch = {}) {
   if (patch.desc !== undefined) asset.desc = String(patch.desc || "");
   if (patch.prompt !== undefined) asset.prompt = String(patch.prompt || "");
   if (patch.type !== undefined && ASSET_TYPES.includes(String(patch.type))) asset.type = String(patch.type);
+  if (asset.type === "character") { asset.prompt = ensureCharacterCard(asset.prompt); asset.aspect = "3:2"; }
   if (patch.aspect !== undefined && ASPECTS.includes(String(patch.aspect))) asset.aspect = String(patch.aspect);
   if (patch.coverRel !== undefined) asset.coverRel = String(patch.coverRel || "");
   if (patch.tags !== undefined) asset.tags = (Array.isArray(patch.tags) ? patch.tags : []).map(String).filter(Boolean).slice(0, 8);
@@ -1064,7 +1065,8 @@ export async function generateAssetImage(game, aid, opts = {}) {
   if (!asset) throw store.httpError(404, "素材不存在");
   const prompt = String(opts.prompt ?? asset.prompt ?? "").trim();
   if (!prompt) throw store.httpError(400, "这条素材还没写提示词：先写一段它长什么样");
-  const aspect = ASPECTS.includes(String(opts.aspect)) ? String(opts.aspect) : asset.aspect || "1:1";
+  const finalPrompt = asset.type === "character" ? ensureCharacterCard(prompt) : prompt;
+  const aspect = asset.type === "character" ? "3:2" : ASPECTS.includes(String(opts.aspect)) ? String(opts.aspect) : asset.aspect || "1:1";
   const refs = (Array.isArray(opts.refs) ? opts.refs : [])
     .map((rel) => {
       try {
@@ -1077,7 +1079,7 @@ export async function generateAssetImage(game, aid, opts = {}) {
   const started = Date.now();
   await tela.ensureServe();
   const img = await gen.image({
-    prompt,
+    prompt: finalPrompt,
     aspect,
     negative: String(opts.negative || ""),
     refs,
@@ -1160,6 +1162,27 @@ function storyDigest(story) {
 }
 
 const CHAR_PROMPT_TAIL = "头肩大特写（头顶到锁骨），纯浅灰无缝背景，正面平视看镜头，右后侧边缘光，竖版 9:16，写实质感，无字幕";
+
+/** 角色卡出图口径：直接出「横向三联三视图」，右格才是头肩特写。任何写入/出图都补回这段。 */
+const CHAR_THREE_VIEW = "横向三联角色三视图（横版 3:2，一行三格、三格等宽并排，格间 1 像素浅灰细线分隔）：左格 正面无头身体——领口以上全部留空，不画头、脸、头发、脖子，从衣领到鞋底，双臂自然下垂；中格 严格 180° 背面无头身体——同样领口以上留空，只有肩背、后腰、双腿与鞋；右格 正面头肩特写（不是大脸特写）——取景头顶到锁骨，整颗头、双耳、下巴全在格内，头顶留约 6% 背景，脸宽约占本格六成，正视镜头、双眼平视、表情自然不笑。三格同一人、同一套服装与配饰、同一柔和棚拍光、平视机位，肤色体型服装版型完全一致。整图纯浅灰无缝背景（#d9d9d9），无文字、无编号、无标题、无水印、无辅助线。";
+
+/** 把任意角色描述整理成「三视图」口径的完整提示词（可重复调用，不会叠加） */
+export function ensureCharacterCard(prompt) {
+  let text = String(prompt || "").trim();
+  // 去掉以前落在尾部的旧口径（头肩大特写 / 全身 / 半身 等）
+  text = text
+    .replace(/[，,、]?\s*横向三联角色三视图[\s\S]*$/g, "")
+    .replace(/[，,、]?\s*(?:头肩大特写|大头照|头肩特写|半身)[^。]*?无字幕\s*$/g, "")
+    .replace(/[，,、\s]+$/, "")
+    .trim();
+  text = text.replace(/^人物[:：]\s*/, "");
+  return `${CHAR_THREE_VIEW}${text ? `人物：${text}。` : ""}不要换人、不要美化、不要改服装颜色与版型。`;
+}
+
+/** 兼容旧调用名 */
+export function ensureCharacterTail(prompt) {
+  return ensureCharacterCard(prompt);
+}
 
 function heuristicAssets(story) {
   const { text, items, characters } = storyDigest(story);

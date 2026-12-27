@@ -417,6 +417,19 @@ const GAMEPLAY_LINE = /^(?:关卡玩法|玩法类型|玩法|交互形式|交互�
 const PROMPT_LINE = /^(?:分镜提示词|画面提示词|出图提示词|镜头提示词|生图提示词|图像提示词|视频提示词|提示词|prompt)\s*[:：]\s*(.*)$/i;
 /** 提示词正文到哪里为止：遇到别的字段名就断 */
 const FIELD_KEY_LINE = /^(钩子|碎片|核心抉择|抉择|代价|状态|死胡同判定|锁定条件|玩法|关卡玩法|交互形式|交互玩法|台词|对白|字幕|备注|说明|演出|音效|音乐|时长|画幅|镜头|场景|转场)\s*[:：]/;
+/** 独立分镜稿的段标记：【段C01】/【镜1】/【镜头3-2】—— 一行就是一镜的提示词开头 */
+const SHOT_TAG_LINE = /^【(?:段|镜|镜头)\s*[^】]{0,26}】/;
+/** markdown 代码围栏：解析时直接跳过，不能吃进提示词正文 */
+const FENCE_LINE = /^\s*```/;
+/** 这些行是「字段」不是「对白」，判断是不是策划文档时不能算说话人 */
+const isFieldLine = (plain) =>
+  PROMPT_LINE.test(plain) ||
+  HOOK_LINE.test(plain) ||
+  CHOICE_LINE.test(plain) ||
+  FIELD_KEY_LINE.test(plain) ||
+  SHOT_TAG_LINE.test(plain) ||
+  /^(参考图清单|音频参考|主体定义|声音约束|目标视频|运镜|分镜表)\s*[:：]/.test(plain) ||
+  /^[a-z][a-z_]{2,30}\s*:$/.test(plain);
 
 /** 把文档里的玩法描述认成节点类型；认不出就还是剧情 */
 function detectGameplay(raw) {
@@ -532,20 +545,32 @@ function isTableRow(line) {
 export function isDesignDoc(raw) {
   const text = String(raw || "").replace(/\r\n?/g, "\n");
   const lines = text.split("\n");
-  if (lines.length < 20) return false;
+  if (lines.length < 6) return false;
   let levelHeads = 0;
   let heads = 0;
   let tables = 0;
   let dialogues = 0;
+  let shotHits = 0;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    if (FENCE_LINE.test(trimmed)) continue;
     if (MD_HEAD.test(trimmed) || CN_HEAD.test(trimmed) || NUM_HEAD.test(trimmed)) heads += 1;
     if (LEVEL_HEAD.test(stripMd(trimmed)) && /关|章|幕/.test(stripMd(trimmed).slice(0, 8))) levelHeads += 1;
     if (isTableRow(trimmed)) tables += 1;
+    const plain = stripMd(trimmed);
+    if (PROMPT_LINE.test(plain) || SHOT_TAG_LINE.test(plain)) {
+      shotHits += 1;
+      continue;
+    }
+    // 字段行（分镜提示词 / 钩子 / 抉择 / 参考图清单 / 声音约束 / 英文字段名）不是对白
+    if (isFieldLine(plain)) continue;
     const speaker = trimmed.match(SPEAKER_RE);
     if (speaker && !/^[0-9]/.test(speaker[1]) && !META_RE.test(trimmed)) dialogues += 1;
   }
+  // 独立分镜稿：没几关标题、全篇是提示词/段标记，也必须走策划文档解析，不能当剧本切
+  if (shotHits >= 3 && dialogues < 6) return true;
+  if (shotHits >= 2 && levelHeads >= 1 && dialogues < 12) return true;
   const designWords = /(关卡设计|结局清单|机制|系统|抉择|分支叙事|产品定位|核心卖点|判定逻辑|世界观|时间线|策划)/.test(text);
   // 有明显关卡/章节骨架 + 策划词，且对白很少 → 当策划文档；剧本（对白多）仍走剧本解析
   if (levelHeads >= 3 && dialogues < 6) return true;
@@ -563,6 +588,7 @@ export function parseDesign(raw) {
   for (const rawLine of lines) {
     const line = rawLine.replace(/\u00a0/g, " ").trimEnd();
     const trimmed = line.trim();
+    if (FENCE_LINE.test(trimmed)) continue;
     let head = null;
     let level = 0;
     const md = trimmed.match(MD_HEAD);
@@ -581,6 +607,11 @@ export function parseDesign(raw) {
           level = num[1].split(".").length + 1;
         }
       }
+    }
+    // 【段C01】这类镜标记只是「一镜的开头」，不是关卡/章节边界，留在本关里当提示词
+    if (head && SHOT_TAG_LINE.test(head)) {
+      current.lines.push(head);
+      continue;
     }
     if (head) {
       if (current.title || current.lines.length) blocks.push(current);
@@ -616,6 +647,18 @@ export function parseDesign(raw) {
         const plain = stripMd(line);
         if (!plain) continue;
 
+        // 【段C01】/【镜2】这类标记 = 这一镜提示词的开头
+        if (SHOT_TAG_LINE.test(plain)) {
+          const last = promptList[promptList.length - 1];
+          // 有的文件标题行和围栏内首行是同一句，别拆成两镜
+          if (last && String(last).split("\n")[0].trim() === plain) {
+            inPrompt = promptList.length - 1;
+            continue;
+          }
+          promptList.push(plain);
+          inPrompt = promptList.length - 1;
+          continue;
+        }
         // 分镜提示词：一条 = 一个场景（一关可以有多条），同一条可跨多行，直到撞上别的字段名
         const promptHit = plain.match(PROMPT_LINE);
         if (promptHit) {
@@ -812,12 +855,23 @@ function levelsToScenes(levels) {
 
 /** 文本类文件：先看是不是策划文档，不是再按剧本切 */
 function analyzeTextDoc(text, kind) {
-  if (isDesignDoc(text)) {
-    const { levels, endings, branches, warnings } = parseDesign(text);
-    return { kind: "design", text, scenes: levelsToScenes(levels), endings, branches, levels, warnings };
+  let source = text;
+  // 独立分镜稿常常一个关卡标题都不写，只有【段C01】/「分镜提示词：」：先给它补一层关卡壳，才切得出关
+  const shotTitles = (source.match(/^(?:#{1,6}\s*)?(?:关卡\s*\d+|第\s*\d+\s*[关章节幕])/m) || []).length;
+  const shotTags =
+    (source.match(/^【(?:段|镜|镜头)\s*[^】]{0,26}】/gm) || []).length +
+    (source.match(/^(?:分镜提示词|画面提示词|出图提示词|镜头提示词|提示词)\s*[:：]/gm) || []).length;
+  if (!shotTitles && shotTags >= 2) {
+    // 文件大标题（# 标题）会切断关卡块，先降级成普通行，再把整篇收进一个关卡
+    source = source.replace(/^#\s+(.+)$/gm, "$1");
+    source = `# 关卡1 · 分镜\n\n${source}`;
   }
-  const { scenes, warnings } = parseScript(text);
-  return { kind, text, scenes, warnings };
+  if (isDesignDoc(source)) {
+    const { levels, endings, branches, warnings } = parseDesign(source);
+    return { kind: "design", text: source, scenes: levelsToScenes(levels), endings, branches, levels, warnings };
+  }
+  const { scenes, warnings } = parseScript(source);
+  return { kind, text: source, scenes, warnings };
 }
 
 /** 统一入口：拿到文件名 + 二进制 → { kind, text?, scenes, warnings } */

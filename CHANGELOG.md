@@ -1,5 +1,181 @@
 # 更新记录
 
+## 未发布 — 2026-12-27（图像视图新增第三个模式「换脸」：出图 / 修图 / 图生视频之外，图与视频都能换脸）
+
+**能力**：图像视图左边「做什么」多了第三个按钮「换脸」。第一张放要换的画面（**整条视频也行**），第二张放脸模，强度滑块 0.6–1（默认 0.95），点「开始换脸」；图片出 png、视频出 mp4 落到 `data/out`，和出图/出片一起进产出区。眼镜、发丝、服装、背景、运镜与原音轨都不动，只重绘脸部椭圆。
+
+**做法**
+- `face_mask.py` 支持图片输入：`cv2.imread` 单帧 → YuNet 检测（漏检自动 2× 放大重试）→ 椭圆遮罩存 png；视频路径不变。
+- `tela.mjs` 新增 `faceSwapImage()`（`--canvas 图 --mask mask.png:feather=14 --facefix --denoise 0.95 --ref 脸图`，提示词一律走 `@文件`）与 `faceswapVram()`（默认 `14gb`，可用 `TELA_FACESWAP_VRAM` 或配置 `faceswapVram` 覆盖）。分镜台那条 `faceSwap()` 的提示词也一并改成 `@文件`、预算改 14gb。
+- `tela.mjs` 新增 `waitGpuIdle()`：必须「tela.exe 全部退出」+「显存真空出来」才起换脸 CLI。只等 free 不够——预热 daemon 加载权重时会先吃满 ~39 GB 内存再占 8–10 GB 显存，这期间起 CLI 会在 `audio_refs` 之后静默退出（退出码 1）。
+- `index.mjs` 新增 `POST /api/gen/faceswap`：接收 `{source:{name,dataUrl}, face:{name,dataUrl}, denoise}`，按 dataUrl 的 mime 分流（`image/*` 出 png、`video/*` 走分段 FaceFix 出 mp4 并套回源音轨）；跑前 `killDaemon()` + `waitGpuIdle()`（超时回 503，不再硬跑送死），跑完后台 `ensureServe()` 热回来。
+- 前端 `ImageView`：`Mode` 加 `faceswap`，垫图槽分「源 / 脸模」（源支持 `image/*,video/*`），换脸模式隐藏画幅与提示词，按钮显示「开始换脸（视频/图片）」，进度文案区分「分段换脸约 5 分钟」与「重绘脸部 2–3 分钟」；`api.gen.faceswap`。
+
+**验证**
+- 图片：896×512 静帧 → `fsimg_my5z17g0392da5.png`，183 s；白发老人换成角色卡年轻面孔，眼镜/背景/构图保留。
+- 视频：896×512 / 90 帧 / 3.75 s → `fsvid_my5zr1h43f2e2a.mp4`，68 s（缓存命中）/ 104 s（冷启），aac 音轨在位，分段口径与分镜台换脸一致。
+- `npx tsc --noEmit` 通过；`vite build` 产出 `dist/assets/index-B2IyJ9Tu.js` 532.61 kB；安装版 `server` 与 `dist` 已同步。
+
+**注意**：单次渲染 ≤96 帧，长视频按段切；一张卡同时只能跑一个引擎，换脸期间后台出图会让路。
+
+## 未发布 — 2026-12-27（二次加固：引擎被抢/被误判，改成独立守护 + 防双拉起）
+
+**现象**：上一轮修完后过一会儿再点生图，又回到 `connect ECONNREFUSED 127.0.0.1:8765`。
+
+**根因**（这轮才看清）
+1. tela daemon 是工作台的**子进程**，工作台一关/一换实例，引擎就跟着没了，界面再点就是裸的连接被拒。
+2. `status()` 的健康检查超时只有 3 s，**出图/出片时 /health 会慢到几秒**，于是被判「没起来」→ 又 spawn 一个 daemon；两个 daemon 同时读 18 GB 权重，内存和显存都被吃穿，越起越坏（实测峰值 35 GB 内存、GPU 15.6/16.3 GB）。
+3. 本机还有并行的 `tela render`（换脸批处理，14gb 档）和源码版 `server\index.mjs --prod` 在抢 8765 和显存，点了生图也出不来。
+
+**改动**
+- 新增 `tools/tela-serve-guard.ps1` + 计划任务 `H3TelaGuard`（登录时起，之后每 1 分钟巡检，`IgnoreNew` 不并发）：引擎不在就按 `.tela/config.json` 起一个 `tela serve`，起来就退出。引擎从此独立于工作台存活。
+- `status()` 健康检查超时 3000 → 8000 ms，避免出图期间的慢响应被误判。
+- `ensureServeOnce` 新增 `portInUse()` 探测：8765 已有人在监听时先**等 3 分钟**（首次出图要读 11 GB image 权重），期间变 ready 就直接复用，不再盲目 spawn 第二个 daemon。
+- 禁用老计划任务 `H3DirectorSrv`（源码版 8787 服务，启动就抢引擎）。
+
+**验证**：清场后单实例 `tela serve` 24 s ready（GPU 10.8 GB）→ 工作台复用 → 冷态出图 59.2 s、热态 25.9 s（`img_my5znu13b3666d.png` / `img_my5zphgr372244.png`，均 1024×1024），出图后引擎自动回落到 1 个实例、GPU 8.6 GB。
+
+## 未发布 — 2026-12-27（分镜台新增「换脸」：tela FaceFix 锁定背景换脸 + 保留原音）
+
+**能力**：分镜台每一镜（有预览/成片/超分产物即可）多一个「换脸」按钮，选项目里的角色定妆图当脸模，强度 0.6–1（默认 0.95），产出 `faceswap.mp4` 挂在镜头上，背景、服装、道具、构图和原音轨全部保留，只换脸。
+
+**做法**（tela 没有独立换脸模型，官方路径是 inpaint facefix）
+- `tela.mjs` 新增 `faceSwap()`：源片按 `TELA_FACESWAP_CHUNK_FRAMES`（默认 96 帧，实际 90 帧/段）均分 → 每段重新算遮罩 + `--canvas 段 --mask 段遮罩:feather=14 --facefix --denoise 0.95 --ref 脸图` 单独渲染 → 段间 `waitGpuRoom()` 等显存 → concat 滤镜重编码拼接（`-c copy` 会丢帧）→ `-map 0:v -map 1:a` 套回源音轨。
+- 新增 `tools/faceswap/face_mask.py`：YuNet 逐帧检测 → 椭圆覆盖（`ax=fw*0.58+grow`、`ay=fh*0.62+grow`）→ 漏检沿用上一帧 → 原分辨率漏检时 2× 放大重试 → **`pick_tracked()` 取离上一帧最近且边长不突变的人脸**（误检撑满画面会让 facefix 的 crop 等于整帧 → 显存规划被压到 4.5 GiB → tela 静默退出）。模型 `yunet.onnx` 放在 `.tela/tools`。
+- 新增 `faceswapPython()`：候选 `TELA_FACEMASK_PY` / `TELA_PYTHON` / `python` / `py` / 各 Python 安装路径，逐个试 `import cv2` 取第一个可用并缓存 —— Electron 和计划任务里的 PATH 与终端不同，裸 `python` 会撞到没装 opencv 的解释器。
+- `jobs.mjs` 加 `runTelaFaceSwap`（`tela-faceswap` 工作流、`setExclusive()` 防预热链 killDaemon 误杀、抽尾帧条件排除 faceswap）；`index.mjs` 加 `queueFaceSwap()` 与 `POST /api/projects/:id/shots/:sid/faceswap`（源片优先级 final → upscale → preview，`faceRel` 支持 `/media/<pid>/...`），adopt 扫描认 `faceswap.mp4`。
+- 前端 `ShotsView`：超分按钮旁「换脸」+ 脸模弹窗（列出项目资产变体）+ 强度滑块 + 换脸产物 chip。
+
+**验证**：`proj_mxyvumpi7f3d22 / n_my5j8ozft`（896×512 / 24fps / 362 帧）走接口 `job_my5y7bwo4a251f` → done；4 段每段 crop `138,0 320x480`（并集占画面 6.2%）；产物 896×512 / **360 帧 / 15.000 s** / aac 音轨，抽 9.5 s 帧对比：白发老人 → 角色卡年轻面孔，白发、眼镜、吊车背景、构图、音轨全保留。安装版 `resources/app` 的 `server` 与 `dist` 已同步。
+
+**注意**：单次渲染 ≤96 帧；362 帧整片一次性渲染在这张 16 GB 卡上必 OOM，分段是必需路径而非可选优化。
+
+## 未发布 — 2026-12-27（点「生图」不再报 connect ECONNREFUSED）
+
+**现象**：点「生图」直接回 `connect ECONNREFUSED 127.0.0.1:8765`；引擎明明 ready 时，`/api/tela/status` 仍长期返回 `{"ok":false,"error":"fetch failed"}`，界面于是把它当成没起，反复把 tela 杀掉重开。
+
+**根因**（两层）
+1. `tela.mjs` 的 `image()` 没有 `ensureServe()` 兜底，只有 `render()`/图片以外的入口有，引擎没在跑时前端第一发就是裸 ECONNREFUSED。
+2. 更隐蔽的一层：`shortJson()` 用的是全局 `fetch`（undici），它默认的 keep-alive 连接池会在 tela 被杀/重启后继续复用旧 socket，于是**引擎正常在跑也一律 ECONNREFUSED** → `ensureServe` 判定「没起」→ `killDaemon()` 把健康进程杀掉重来，形成「一直起不来」的假象。
+
+**改动**
+- `shortJson()` 改用 `node:http` 并 `agent:false` + `Connection: close`，每次新建连接，状态判断不再被脏连接池骗。
+- `image()` 入口补 `await ensureServe({timeoutMs: 300000})`，并在 `requestJson` 命中 `ECONNREFUSED|ECONNRESET|socket hang up` 时再 ensure 重试一次；`render()` 同样 300 s。
+- `ensureServe` → `ensureServeWithRetry`：按 `vramBudget → 12gb → 10gb` 逐档降级，捕获 `out of memory` 就杀掉重来；`ensureServeOnce` 接受 `budget` 覆盖档位。
+- `.tela/config.json`：`vramBudget` 14gb → 10gb，`idleUnloadSec` 180 → 0（16 GB 卡桌面常占约 1.5 GB，14gb 档必 preflight OOM 并卡在 mmap 流式；常驻后不再反复冷启）。
+- 关掉抢引擎的老计划任务 `H3DirectorSrv`（它跑的是 `server\index.mjs --prod` 源码版 8787，起来就 spawn 自己的 tela 抢 8765）。
+
+**验证**：干净环境启动 → 工作台 `ensureServe` 自起引擎 36 s ready（`/api/tela/status` `ok:true, ready:true`）→ `POST /api/gen/image` 出图 `img_my5y2k4r74a3d5.png` 1024×1024 / 120 s / 1.4 MB；`/health` 回报 `idle_unload_seconds:0`、`vram_free_mb:8328`。`node --check` 两处通过。
+
+## 未发布 — 2026-12-27（《看清一点》63 镜提示词补全 + 音色真正接入）
+
+**现象**：分镜台里 63 镜的中文提示词只剩「参考图清单 + subject_definitions + 一行画面」，summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music 五段全丢；提示词里没有任何 `<Audio N>`，`audioRefEntries()` 认不到音色，出片时一条音频参考都没送进 tela，等于全员哑演。
+
+**根因**：12-26 的 `bind-qingkan-refs.mjs` 只保留 `[Shot n]` 之后的画面尾巴并重写头两段，随后 `bind-qingkan-audio.mjs` 追加的音色锚与对白被页面自动保存回写覆盖；且重建时 `[Shot n]` 用的是全片镜号（第 3 镜写成 `[Shot 3]`），单段投喂时对不上。
+
+**改动**
+- 新增 `scripts/fix-qingkan-prompts.mjs` 与 `scripts/fix-qingkan-prompts-v2.mjs`：按「参考图清单 + subject_definitions（原样保留）→ 音色锚与 `<Audio N>` 声明 → summary（`[reference generation]` + `[audio reference]`）→ retention_analysis（逐条 `<Audio N> (出现在 [Shot 1]): reference`）→ detailed_description（风格 + 声音约束 + `[Shot 1]（景别，0-X秒）：画面` + 逐人 `<d>[Chinese] …</d>` 对白）→ overall_soundscape → non_diegetic_music」重建 63 镜；六个段名一律独占一行（`segments.mjs` 的 `SECTION_RE` 与 `missingParts()` 都按行首匹配，写成 `overall_soundscape: xxx` 会被判缺段）；时长取 `length/24` 写进镜号行。
+- 对白按 `周砚/老陈/小满/马姐` 拆人，画外/打断等舞台提示保留在说话人后；座位号按固定顺序分配，与 `<Audio N>` 一一对应；`<d>` 内语言标记统一为 `[Chinese]`。
+- 全片 `[Shot N]` 统一改回 `[Shot 1]`（每镜单独一段投喂），63 镜 `useEnglish=false`，改走中文稿出片；`shot.fields` 同步写六段，六段编辑器可直接改。
+- 静默镜（第 1、63 镜）不挂音色，避免模型凭空说话。
+- 数据已写回 `data/projects/proj_my36jbss7262d4/project.json`，备份 `project.json.bak-fixprompts-1798347339956`、`project.json.bak-h3fmt-1798347428426`。
+
+**验证**：63/63 六个段名独占一行齐全；63/63 为 `[Shot 1]（景别，0-X秒）`；60 个有对白的镜 `<d>` 数与说话人数一致，`audioRefEntries()` 全部命中；3 个无声镜不挂音色；63/63 `shot.fields` 六段齐；`node --check` 通过。提示词长度 775–1813 字。
+
+## 未发布 — 2026-12-26（出片档位改诚实：480P 其实一直是 0.97 MP）
+
+**现象**：项目分辨率下拉写着 360P…1080P 十一个档位，实际出片永远是 1312×736（16:9，0.97 MP）。`server/jobs.mjs` 出片走 `tela.sizeFor(aspect)`，第二参数用默认 `mp = 0.97`，**没有任何调用点把 `project.resolution` 传进去**——档位只进了 workflow 参数和项目记录，纯摆设，还顺带误导了「不清晰是不是分辨率不够」的判断。
+
+**改动**
+- `server/tela.mjs`：新增 `RES_PRESETS`（`auto` 0.97 MP / `high` 1.5 MP / `2k` 2.07 MP）与 `mpFor(resolution)`——老项目的 `360P…1080P` 一律当 `auto`，尺寸不跳变；`sizeFor()` 支持竖画幅（先按横的比例算再交换宽高，否则 9:16 的长边会被 1408 上限卡住，撑不到 2 MP）。
+- `server/jobs.mjs`：`sizeFor(aspect, mpFor(project.resolution))`，档位真接进渲染画布；自动超分门槛（<0.6 MP 才 2×）不变。
+- `server/index.mjs`、`server/store.mjs`：新项目默认档位 `auto`。
+- `src/views/ShotsView.tsx`：下拉换成「自动（0.97 MP · 720p 级）/ 高 1.5 MP / 2K 2.07 MP」，宽度 78→150 放得下文案，切换 toast 打真实档位名；`src/types.ts` 注释同步。
+- 存量数据：14 个项目里的名义档位（360P/480P/540P/1080P）全部经 `PATCH /api/projects/:id` 改成 `auto`，语义不变、只是记诚实。
+
+**映射实测**（32 的倍数取整）
+| 档位 | 16:9 | 9:16 | 1:1 |
+| --- | --- | --- | --- |
+| 自动 0.97 MP | 1312×736 | 736×1312 | 992×992 |
+| 高 1.5 MP | 1600×896 | 896×1600 | 1216×1216 |
+| 2K 2.07 MP | 1920×1088 | 1088×1920 | 1408×1408 |
+
+**验证**：`node --check` 四个服务端文件通过、`tsc --noEmit` 0 错、`vite build` 通过（新入口 `assets/index-Coqb1IFu.js`）；dist 与服务端已同步安装版，重启后 `/api/health` ok，UI 下拉显示「自动（0.97 MP · 720p 级）」；`PATCH resolution=high/auto` 落盘往返正确。
+
+**风险**：2K 档按 2.07 MP 渲染，14 GB 显存预算下比自动档慢约 2.1 倍，可能 OOM；UI title 已写提示。
+
+**补充（同日）**：把「比自动更小一档」补回来——`draft` 草稿 0.46 MP（16:9 落 896×512，真正的 480p 级），排在档位列表最前；自动仍是默认。草稿档低于成片自动超分的 0.6 MP 门槛，所以**草稿只便宜预览，出成品时会自动 2× 到 1792×1024**，等于「先低清试片、再超分交付」。`RES_PRESETS` / `RES_OPTIONS` 各自加一条，`tsc` 与 `vite build` 通过，已同步安装版并重启（新入口 `assets/index-DgudrydZ.js`）。
+
+## 未发布 — 2026-12-26（配音“设男出女声、设老年还是年轻人”）
+
+**现象**：音色面板把性别设成男、年龄设成老年，试音和成片出来的还是年轻女声。
+
+**两个根因**
+1. **试音只发了音色档案名**：`server/index.mjs` 调 `voicestudio.speak()` 时只传 `voice`（默认 `"default"`，即引擎自带的女声示例音），资产上的性别/年龄/音高/描述一个都没发，所以设什么都是同一个声音。
+2. **成片 voice_state 吃默认档位**：`server/voice.mjs` 的 `buildVoiceState()` 只从描述里猜性别，年龄/音高/语速一律写死 `adult / medium / natural`。实测《看清一点》四个角色只有周砚存了 `gender=male`，其余档位全空，于是「描述写老年」的老陈在 voice_state 里是 `female + adult`。
+
+**改动**
+- `server/voicestudio.mjs`：新增 `designText()` / `designInstruct()`——把 性别/年龄/音高 + 原描述拼成一句，交给 VoiceStudio 的 `POST /design/describe` 归一化成它 validate 得过的 `instruct`（例：`male, elderly, low pitch`），连不上就本地拼同词汇。
+- `server/index.mjs`：`engine === "voicestudio"` 且没选具体音色档案时，先取 `designInstruct()` 再随 `speak()` 下发，并把 `instruct` 记进 `asset.sounds[].tts` 便于追溯。
+- `server/voice.mjs`：新增 `guessAge/guessPitch/guessPace`（并导出 `guessGender`），档位为空时从中文描述里推（老年→elder、中年→middle_age、低沉/沙哑→low、高亢/清亮→high、偏慢→slow、偏快→fast），`buildVoiceState()` 与 `buildVoiceStateForPrompt()` 都改用它；`voicestudio.designText()` 复用同一套规则，保证试音和成片是同一个音色判断。
+
+**验证**（同一句台词、同 seed，测中位基频）
+| 设定 | instruct | F0 |
+| --- | --- | --- |
+| 不传（旧行为） | — | 242 Hz（引擎自带女声） |
+| 男 / 成年 / 中 | `male, young adult, moderate pitch` | 209 Hz |
+| 男 / 老年 / 低 | `male, elderly, low pitch` | 155 Hz |
+| 女 / 青年 / 高 | `female, young adult, high pitch` | 267 Hz |
+
+四个角色的描述现已推出：周砚 `male / young_adult / low / slow`、老陈 `male / elder / low / slow`、小满 `female / young_adult / high / fast`、马姐 `female / middle_age / high / fast`。`node --check` 三个文件通过，已同步安装版并重启（`/api/health` ok）。
+
+## 未发布 — 2026-12-26（画面“抖 + 不清晰”：权重没配对、时间码当切点）
+
+**现象与实测**：三条预览都是 1312×736 / 24fps / 3.4–6.4 Mbps，不掉帧不重复；但灰度帧间差在 t=2.00s 出现 17.6 / 32.5 / 57.7 的单帧跳变（正常帧 0.4–3.8），前后帧从老陈近景直接变成三人全景。引擎日志同时报 `running 4 steps on minimax_h3_fl2va_pruned_int8_convrot.safetensors with no LoRA can produce under-denoised video`，进程命令行确认没有 `--lora`。
+
+**两个根因**
+1. **配置读错位置**：安装版 `ROOT` 是 `resources/app`，`savedConfig()` 去读 `resources/app/.tela/config.json`（不存在），静默落回代码默认 FL2VA + `lora: "none"`，而 4 步 lcm 本来是配 4-step 蒸馏 LoRA 的 → 欠去噪：皮肤发蜡、边缘发软、几何每帧轻微漂。
+2. **时间码被当切点**：`timelineText()` 在同一个 `[Shot 1]` 下也写 `00:00.000–00:02.000` / `00:02.000–00:05.000`，H3 把时间码当切镜指令，于是固定机位镜头里硬切一次。
+
+**改动**
+- `server/tela.mjs`：新增 `configFile()`（`TELA_CONFIG` > 引擎 exe 旁的 `.tela/config.json` > `ROOT/.tela/config.json`），`savedConfig()` 与 `saveRuntimeConfig()` 都走它；`ensureServeOnce()` 发现 daemon 里的 `checkpoint` 与配置不一致就直接换进程（权重/LoRA 是启动参数，不会热加载）。
+- `server/jobs.mjs`：采样档位与权重配对——挂着 turbo / 4-step / pika 蒸馏 LoRA 才走 `lcm` + 4 步 + cfg 1.0；没挂就自动退到 `euler` 24 步 + cfg 4.0，并在任务上留一条说明。
+- `server/storyboard.mjs`：`timelineText()` 只在换 `[Shot N]` 时才写时间点，同一个镜头内不再写时间码（首镜按 H3 规范完全不带时间戳）。
+
+**验证**：`node --check` 三个文件通过；重启安装版后 `/api/tela/runtime` 与 `tela.exe` 命令行均为 `minimax_h3_ref2va_pruned_int8_convrot` + `--lora minimax_h3_ref2v_turbo_4step_v0.1_bf16:1.0:branch`，`serve ready ready_s=79.83`。
+
+**存量提示词修正**：`scripts/migrations/20261226-strip-intra-shot-timecodes.mjs`（可重复跑、可传 projectId）。把已落盘的分镜词就地修干净——中文删掉同一 `[Shot N]` 内的整行时间码，英文删掉内联 `At 00:02.000,`，并把翻译拆出来的「同机位 [Shot 2]」并回上一段；不动镜头结构、不重排、不碰已生成的预览。`proj_my36jbss7262d4` 已执行：21 条镜头、`prompt` / `promptEn` / `promptEnSrc` / `fields` 全部 0 残留，备份 `project.json.bak-2026-12-26T06-45-21-748Z`。
+
+## 未发布 — 2026-12-26（「A JavaScript error occurred in the main process: EPIPE: broken pipe, write」弹框）
+
+**根因：安装版是 GUI 启动，主进程没有可用控制台。服务端是同进程 import 进来的，`tela.mjs` 的预热 / 出片进度轮询还在 `console.log`（栈里的 `Module.render` → `runTela` → `pump`），stdout 管道一断，写就抛 `EPIPE`；stdout 没挂 `error` 监听，这个异常被 Electron 当成未捕获异常，直接弹框挡住整个工作台。**
+
+- `electron/main.mjs`：新增 `hardenStdio()`，在拉起服务之前执行——给 `process.stdout` / `process.stderr` 挂 `error` 监听（EPIPE 直接吞掉），`console.log/info/warn/error` 换成写入前判 `destroyed / writableEnded` 且 `try…catch` 的实现，`console.debug` 置空；再加一条 `uncaughtException` 兜底：EPIPE 忽略，其它先落 `desktop.log`，不再弹窗打断。
+- 已同步安装版 `resources/app/electron/main.mjs` 并重启验证：健康检查 `ok`，连续几轮 tela 预热 / 排队日志（启动时打印「已接回 9 条上次没跑完的任务」）没有再弹框，进程存活。
+
+## 未发布 — 2026-12-25（作品的生产项目被短剧流程占用 → 素材 / 分镜切到错的片子）
+
+**现象：从作品点「素材库 / 分镜编辑台」，进去看到的是上一个短剧项目《看清一点》。根因不是跳转没生效，而是互动影游《白骨-验证》的 `projectId` 就是 `proj_mxyvumpi7f3d22`，而这个项目里又跑过《看清一点》的短剧流程——`storyline.saveTopic()` 会把 `project.title` / `intro` 改成选题的剧名和创作方向，于是作品的生产项目直接被改名成《看清一点》，素材（9 个眼镜店资产）和章节（第1集 场1）也混了进去。**
+
+- 数据修正（已执行，脚本留档 `scripts/migrations/20261225-split-qingkan-out-of-baigu.mjs`，原 project.json 备份为 `project.json.bak-…`）：
+  - 《看清一点》拆成独立项目 `proj_my36jbss7262d4`：`story`（选题 / 大纲 / 第1集剧本 / 审核 / 原文）+ 章节「第1集 场1 · 眼镜店店堂」（21 镜）+ 9 个 `ast_` 资产。
+  - `proj_mxyvumpi7f3d22` 恢复为《白骨-验证》的生产项目：11 章 50 镜（5 关 + 结局 + 白骨原文导入的 5 章）、18 个 `ga_` 资产、`story` 清空、标题改回。
+  - 作品的 `game.json.projectId` 不变，节点绑定的镜 id 全部仍在新旧两边的原位，不用重新绑。
+- `server/storyline.mjs`：新增 `assertStoryWritable()`——项目如果属于某部互动影游的生产项目，`importSource()` / `saveTopic()` 直接 400：「「X」是互动影游《Y》的生产项目，短剧流程不能写在这里：请先「新建项目」，再导入剧本。」防止再次污染（也挡住 AI 副驾的写入）。
+- `src/App.tsx`：`openGameProject()` 改成先 `await reloadProjects()` 再切项目（分镜台顶上「产出目标」当场就能认出这件作品），`openProject()` 回传项目，切成功后 toast「已切到「X」的资产库 / 分镜编辑台」，项目丢了会明确报「生产项目没找到」，不再静默停在旧项目上。
+
+## 未发布 — 2026-12-25（③ 分集剧本写完不再「断头」：自动接审核落章拆分镜，流程图下永远给出下一步）
+
+**根因：分步生成把 `only: "episode" / "review"` 当成「只做这一步就停」，`finish()` 只弹一句 toast「接着点④审核」；toast 一闪就没，而④审核卡片的按钮条件又是 `episode && !review`——只要这一集之前审过（review 已存在），卡片上什么按钮都不出现。于是第三步分集剧本写完，既没有自动动作，也没有可点的提示。**
+
+- `server/storyauto.mjs`：去掉 `only === "episode"` 与 `only === "review"` 的两处提前 `finish`，点「写本集剧本 / 审核本集」会从这一步一直跑到 **审核 → 落章 → 分镜表 → 逐镜 H3 提示词**；只有「只补大纲」「只补分镜」这类明确的一步任务还停在原地。
+- `src/views/StoryView.tsx`：
+  - 新增 `nextStep`：按当前数据算出「下一步该干什么」（生成大纲 / 写第 N 集剧本 / 审核第 N 集 / 修正并复审 / 落成章节 / 拆分镜出提示词），流程图下面常驻一颗 `继续：…` 按钮，随数据自动变化，不会再有「没有任何操作入口」的状态。
+  - 自动任务面板（进度、报错、「上一步：…」结果）从「从剧本创作」的导入卡里提出来，`从想法创作` 也照样显示；失败或中途停下时保留最后一次的提示文案，不再只靠 toast。
+  - ④ 审核卡：`review.needsRevision` 时也出按钮，文案「修正并复审」（以前只有完全没审核过才出「审核本集」）。
+  - ③ 卡「写本集剧本」加 title 说明：写完会自动接审核、落章、拆分镜出词。
+- 实测：`tsc --noEmit` 0 错、`node --check server/storyauto.mjs` 通过；构建后同步安装版 `resources/app/dist` + `resources/app/server/storyauto.mjs`。
+
 ## 未发布 — 2026-12-23（分镜提示词按场景关系补全，不再整片空白）
 
 **根因：策划文档只给部分关卡写了分镜提示词（《白骨-验证》25 个节点只有 4 条），建生产项目时把空值原样搬进镜头，分镜编辑台里 21 镜的提示词是空的。现在按「支线是同一场景的另一种走法」这条关系补齐，并且跟节点做双向对账。**
@@ -476,3 +652,21 @@ AI 副驾重做 + 剧本创作流程 + 技能包体系 + 翻译/分镜体验升�
 
 首个可运行版本：项目管理 / 资产库（含角色造型室）/ 分镜编辑台与预览 / 3D 导演台 / 生产台五个栏目，单端口本地运行。
 
+
+## 2026-12-27 白骨-验证 按 8624 文档重建
+- 清空 18 张素材与 25 镜提示词、删 5 个脏章节（备份 data/backup-purge-*）
+- 按《8624》互动影游_分镜提示词.md 重建 11 关 + 5 结局：12 章 18 镜，段名独占行、六段齐全、<d>[Chinese]、16:9、时长=段长×24 帧
+- 素材库重建 30 张卡（28 张文档卡 + 老杜/陈丽），暂无图
+- 9 个角色绑参考音（本机无音色引擎，借用同机已有音色垫音，referenceSoundId 已设）
+- 脚本：scripts/purge-baigu.mjs、import-baigu-8624.mjs、polish-baigu-import.mjs、bind-baigu-voices.mjs、check-baigu-import.mjs
+
+## 2026-12-27 角色卡取景口径改成硬约束
+- games.mjs 新增 ensureCharacterTail：角色卡提示词写入(updateAsset/createAsset)与出图(generateAssetImage)两处强制补回「头肩大特写（头顶到锁骨）·纯浅灰无缝背景·正面平视·右后侧边缘光·竖版9:16·写实质感·无字幕」，并清掉旧写法避免叠加
+- index.mjs 项目素材 PATCH 同步强制
+- 白骨-验证 9 张角色卡统一为 9:16 头肩口径；已同步安装版并重启实测：写入「全身站姿…」会被自动改回带口径
+
+## 2026-12-27 角色卡出图改为三视图口径
+- 角色卡默认直接出「横向三联三视图」3:2：左=正面无头身体、中=180°背面无头身体、右=正面头肩特写（头顶到锁骨），纯浅灰背景、棚拍柔光、格间细线、无文字
+- games.mjs 新增 ensureCharacterCard（替代 ensureCharacterTail），createAsset/updateAsset/generateAssetImage 三处强制；ASPHECTS 增加 3:2
+- index.mjs 项目素材 PATCH 同步；白骨-验证 9 张角色卡已切 3:2 三视图口径
+- 已同步安装版并重启实测：写「头肩大特写…」或「全身…」都会被改回三视图口径

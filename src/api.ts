@@ -310,6 +310,13 @@ export const api = {
     } = {}
   ) => request<{ job: Job; source: string }>(`/api/projects/${pid}/shots/${sid}/upscale`, json(body)),
 
+  /** 换脸：把这一镜的人脸换成 faceRel 那张脸（tela FaceFix，遮罩重绘 + 羽化贴回，背景/运镜/原音不动） */
+  faceswapShot: (
+    pid: string,
+    sid: string,
+    body: { faceRel?: string; faceAbs?: string; denoise?: number; grow?: number; feather?: number; workflowKey?: string } = {}
+  ) => request<{ job: Job }>(`/api/projects/${pid}/shots/${sid}/faceswap`, json(body)),
+
   /** 章级批量超分：把这一章还没超分的镜头一起排队 */
   upscaleChapter: (pid: string, cid: string, body: { onlyMissing?: boolean; source?: "preview" | "final"; detail?: number } = {}) =>
     request<{ jobs: Job[]; skipped: number; noVideo: number }>(`/api/projects/${pid}/chapters/${cid}/upscale`, json(body)),
@@ -366,6 +373,25 @@ export const gen = {
     audio?: string;
     refs: { name?: string; dataUrl: string }[];
   }) => request<{ ok: boolean; video: GenVideo }>("/api/gen/video", json(body)),
+  /** 换脸：源可以是图也可以是视频，脸模一张图；同步等渲染（图约 2–3 分钟，视频按分钟算） */
+  faceswap: (body: {
+    source: { name?: string; dataUrl: string };
+    face: { name?: string; dataUrl: string };
+    denoise?: number;
+    grow?: number;
+    feather?: number;
+  }) =>
+    request<{
+      ok: boolean;
+      kind: "image" | "video";
+      file: string;
+      url: string;
+      width: number;
+      height: number;
+      duration?: number;
+      bytes?: number;
+      seconds?: number;
+    }>("/api/gen/faceswap", json(body)),
   /** 出图历史：data/out 目录里的图与视频，按修改时间倒序 */
   library: () => request<{ ok: boolean; items: GenLibraryItem[] }>("/api/gen/library"),
   /** 在系统文件管理器里打开 data/out；带 file 就在里面选中那个文件 */

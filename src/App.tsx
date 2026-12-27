@@ -338,10 +338,11 @@ export default function App() {
     async (id: string) => {
       setNewStoryMode(null);
       const loaded = await reloadProject(id);
-      if (!loaded) return;
+      if (!loaded) return null;
       const chapter = loaded.chapters[0];
       setSelection({ chapterId: chapter?.id || "", shotId: chapter?.shots[0]?.id || "" });
       setTab("shots");
+      return loaded;
     },
     [reloadProject]
   );
@@ -360,14 +361,21 @@ export default function App() {
 
   /** 作品的「生产项目」拿到手之后：清掉作品上下文，落到短剧那套分镜编辑台 / 资产库 */
   const openGameProject = useCallback(
-    (projectId: string, mode: "shots" | "assets") => {
+    async (projectId: string, mode: "shots" | "assets") => {
       if (!projectId) return;
       setGame(null);
       setGameFocus("");
-      void reloadProjects();
-      void openProject(projectId).then(() => setTab(mode));
+      /* 先刷项目列表：分镜台顶上的「产出目标」要能认出这件作品的项目，不然看着像没切过去 */
+      await reloadProjects();
+      const loaded = await openProject(projectId);
+      if (!loaded) {
+        notify("这件作品的生产项目没找到，可能在项目管理里被删了", true);
+        return;
+      }
+      setTab(mode);
+      notify(`已切到「${loaded.title}」的${mode === "assets" ? "资产库" : "分镜编辑台"}`);
     },
-    [openProject, reloadProjects]
+    [notify, openProject, reloadProjects]
   );
 
   const shotTarget = () => (

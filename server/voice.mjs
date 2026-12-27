@@ -52,10 +52,10 @@ export function buildVoiceState(project) {
       name: asset.name,
       description: desc,
       language: "Chinese",
-      age: voice.age || "adult",
-      gender: voice.gender || "female",
-      pitch: voice.pitch || "medium",
-      pace: voice.pace || "natural",
+      age: voice.age || guessAge(desc),
+      gender: voice.gender || guessGender(desc),
+      pitch: voice.pitch || guessPitch(desc),
+      pace: voice.pace || guessPace(desc),
       seat: roles.length + 1,
       mode: reference ? "reference" : "described",
       reference,
@@ -69,11 +69,40 @@ export function buildVoiceState(project) {
 }
 
 /** 从音色描述里猜性别，猜不到给 female */
-function guessGender(desc, fallback) {
+export function guessGender(desc, fallback) {
   const text = String(desc || "");
-  if (/男/.test(text)) return "male";
-  if (/女/.test(text)) return "female";
+  if (/男|老公|大爷|老头/.test(text)) return "male";
+  if (/女|婆婆|老太|姑娘/.test(text)) return "female";
   return fallback || "female";
+}
+
+/**
+ * 档位没填就从描述里猜。以前只有性别会猜，年龄/音高/语速一律吃默认 adult/medium/natural，
+ * 于是「描述写了老年」的角色在 voice_state 里永远是成年嗓音，「描述写了男」也可能落到默认女声。
+ * 顺序有讲究：先认老年/中年/少年，再认青年，避免「青年偏熟」这类词被后来的规则抢走。
+ */
+export function guessAge(desc, fallback) {
+  const text = String(desc || "");
+  if (/儿童|小孩|童声|孩童/.test(text)) return "child";
+  if (/少年(?!年)/.test(text) && !/青年/.test(text)) return "teenager";
+  if (/老年|老人|苍老|老爷子|老太/.test(text)) return "elder";
+  if (/中年/.test(text)) return "middle_age";
+  if (/青年|年轻|小伙|姑娘/.test(text)) return "young_adult";
+  return fallback || "adult";
+}
+export function guessPitch(desc, fallback) {
+  const text = String(desc || "");
+  if (/很低|极低|闷厚|低频/.test(text)) return "very_low";
+  if (/低沉|低音|低嗓|沙哑|低缓|浑厚|低/.test(text)) return "low";
+  if (/很高|极亮|尖细|高频/.test(text)) return "very_high";
+  if (/高亢|清亮|明亮|高音|上扬|响亮|高/.test(text)) return "high";
+  return fallback || "medium";
+}
+export function guessPace(desc, fallback) {
+  const text = String(desc || "");
+  if (/偏慢|缓慢|放慢|慢条斯理|慢/.test(text)) return "slow";
+  if (/偏快|急促|飞快|加快|快/.test(text)) return "fast";
+  return fallback || "natural";
 }
 
 /**
@@ -137,10 +166,10 @@ export function buildVoiceStateForPrompt(project, promptText) {
       name,
       description: desc,
       language: "Chinese",
-      age: voice.age || "adult",
+      age: voice.age || guessAge(desc),
       gender: voice.gender || guessGender(desc),
-      pitch: voice.pitch || "medium",
-      pace: voice.pace || "natural",
+      pitch: voice.pitch || guessPitch(desc),
+      pace: voice.pace || guessPace(desc),
       seat: no,
       mode: reference ? "reference" : "described",
       reference,

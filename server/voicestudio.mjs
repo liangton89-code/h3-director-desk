@@ -7,6 +7,8 @@
 //             代价是 VoiceStudio 得开着（关了就连不上，自动退回 cosy / spark）。
 import fsp from "node:fs/promises";
 import path from "node:path";
+// 档位没填时从中文音色描述里猜（和出片 voice_state 用同一套规则，避免试音与成片两个声音）
+import { guessGender, guessAge, guessPitch } from "./voice.mjs";
 
 export const BASE_URL = (process.env.VOICESTUDIO_URL || "http://127.0.0.1:3900").replace(/\/+$/, "");
 const MODEL = process.env.VOICESTUDIO_MODEL || ""; // 空 = 用它在跑的引擎
@@ -151,3 +153,57 @@ export async function speak({ text, voice, instruct, speed, seed, language, outP
 }
 
 export const SOURCE = "voicestudio";
+
+/**
+ * 四个档位 → 声音设计描述。VoiceStudio 的 /design/describe 认中文关键词（男 / 青年 / 老年…），
+ * 也认英文（male / elderly / low pitch），所以这里直接拼成它熟悉的那一套。
+ * 只发 voice:"default" 会一律落到引擎自带的女声示例音——「设了男声却出女声、设了老年还很年轻」就是这个原因。
+ */
+const AGE_WORD = {
+  child: "child",
+  teenager: "teenager",
+  young_adult: "young adult",
+  adult: "young adult",
+  middle_age: "middle-aged",
+  elder: "elderly"
+};
+const PITCH_WORD = {
+  very_low: "very low pitch",
+  low: "low pitch",
+  medium: "medium pitch",
+  high: "high pitch",
+  very_high: "very high pitch"
+};
+
+export function designText(voice = {}) {
+  const parts = [];
+  const desc = String(voice.desc || "").trim();
+  const gender = String(voice.gender || "") || (desc ? guessGender(desc, "") : "");
+  if (gender === "male") parts.push("male");
+  else if (gender === "female") parts.push("female");
+  const ageKey = String(voice.age || "") || (desc ? guessAge(desc, "") : "");
+  const age = AGE_WORD[ageKey];
+  if (age) parts.push(age);
+  const pitchKey = String(voice.pitch || "") || (desc ? guessPitch(desc, "") : "");
+  const pitch = PITCH_WORD[pitchKey];
+  if (pitch) parts.push(pitch);
+  if (desc) parts.push(desc);
+  return parts.join(", ");
+}
+
+/** 把描述交给 VoiceStudio 归一化成它 validate 得过的 instruct；连不上就本地拼一份同词的 */
+export async function designInstruct(voice = {}) {
+  const text = designText(voice);
+  if (!text) return "";
+  try {
+    const res = await request("/design/describe", { method: "POST", body: { description: text }, timeout: PROBE_MS * 2 });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const instruct = String(data?.instruct || "").trim();
+      if (instruct) return instruct;
+    }
+  } catch {
+    /* 探不到就落回本地拼法 */
+  }
+  return text.replace(/[，、]/g, ",").replace(/\s*,\s*/g, ", ");
+}

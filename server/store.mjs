@@ -101,7 +101,7 @@ export function emptyProject({ title, intro, aspect, resolution, workflows } = {
     title: title || "未命名项目",
     intro: intro || "",
     aspect: aspect || "9:16",
-    resolution: resolution || "360P",
+    resolution: resolution || "auto",
     createdAt: now,
     updatedAt: now,
     workflows: {

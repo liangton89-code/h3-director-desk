@@ -469,24 +469,30 @@ export function wrapDialogueTags(text, dialogue) {
   return out;
 }
 
-/** 按 H3 的时间轴拼法：一个 [Shot N] 只写一次，之后每拍一行时间段 + 正文 */
+/**
+ * 按 H3 的时间轴拼法：一个 [Shot N] 只写一次；同一个 [Shot N] 下不再写时间码。
+ * 时间码在 H3 里是「切点」——同一台机位的中段要是也写上 00:02.000，模型会在那儿重新构图，
+ * 一条固定机位的镜头里硬切一下（帧间差从 1.5 跳到 30+，观感就是“画面抖了一下”）。
+ */
 function timelineText(items) {
   const out = [];
   let current = "";
+  let wroteAny = false;
   for (const item of Array.isArray(items) ? items : []) {
     const text = String(item?.text || "").trim();
     if (!text) continue;
     const tag = String(item?.shot || "").trim();
-    if (tag) {
-      if (tag !== current) {
-        out.push(tag);
-        current = tag;
-      }
-      out.push(`${stamp(item.start)}–${stamp(item.end)}`);
+    if (tag && tag !== current) {
+      const changed = Boolean(current);
+      current = tag;
+      out.push(tag);
+      // 只有换镜（确实切）才标时间点；首个 [Shot 1] 按 H3 规范不写时间戳
+      if (changed) out.push(`${stamp(item.start)}–${stamp(item.end)}`);
     }
     out.push(text);
+    wroteAny = true;
   }
-  return out.join("\n");
+  return wroteAny ? out.join("\n") : "";
 }
 
 /** 模型回的 h3Prompt → 落盘字段：prompt 是投给视频模型的纯文本，fields 是六段编辑器那套 */

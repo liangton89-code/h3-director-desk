@@ -937,6 +937,12 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
   }
 
   const created = [];
+  // VoiceStudio 没选具体音色档案时，按 性别/年龄/音高/描述 做声音设计。
+  // 以前这里只发 voice:"default"，于是不管资产上设的是男声还是老年，出的都是引擎自带的女声示例音。
+  const vsInstruct =
+    engine === "voicestudio" && (!vsVoice || vsVoice === "default")
+      ? await voicestudio.designInstruct(voice).catch(() => "")
+      : "";
   for (const pick of picks) {
     const soundId = store.newId("snd");
     const absPath = store.assetPath(project.id, asset.id, `${soundId}.wav`);
@@ -946,6 +952,7 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
       const out = await voicestudio.speak({
         text,
         voice: vsVoice,
+        instruct: vsInstruct,
         speed: PACE_SPEED[voice.pace] || 1,
         seed: pick.seed,
         outPath: absPath
@@ -979,7 +986,7 @@ app.post("/api/projects/:id/assets/:aid/sound", wrap(async (req, res) => {
       url: store.toMediaUrl(project.id, absPath),
       voice: { ...voice },
       tts: engine === "voicestudio"
-        ? { engine, voice: vsVoice, speed: PACE_SPEED[voice.pace] || 1, seed: pick.seed }
+        ? { engine, voice: vsVoice, instruct: vsInstruct, speed: PACE_SPEED[voice.pace] || 1, seed: pick.seed }
         : engine === "cosy"
           ? { engine: "cosy", instruct: pick.instruct, speed: pick.speed, seed: pick.seed }
           : pick,
@@ -1124,6 +1131,11 @@ app.patch("/api/projects/:id/assets/:aid", wrap(async (req, res) => {
     for (const key of ["name", "desc", "type", "cover", "tags", "voice", "canvas", "prompt", "locked", "sex"]) {
       if (body[key] !== undefined) asset[key] = body[key];
     }
+    // 角色卡口径：直接出横向三联三视图（右格头肩特写），写入时强制补回
+    if (asset.type === "character" && body.prompt !== undefined) {
+      asset.prompt = games.ensureCharacterCard(asset.prompt);
+      asset.aspect = "3:2";
+    }
     return asset;
   });
   res.json({ ok: true, asset: latest });
@@ -1262,6 +1274,7 @@ async function adoptOrphanVideos(project) {
       remember(shot.preview?.rel);
       remember(shot.final?.rel);
       remember(shot.upscale?.rel);
+      remember(shot.faceswap?.rel);
       remember(shot.edit?.result?.rel);
       for (const ref of shot.previews || []) remember(ref.rel);
       for (const seg of shot.segments || []) remember(seg.media?.rel);
@@ -1283,6 +1296,8 @@ async function adoptOrphanVideos(project) {
         };
         if (/^upscale\.mp4$/i.test(file)) {
           shot.upscale = shot.upscale || record;
+        } else if (/^faceswap\.mp4$/i.test(file)) {
+          shot.faceswap = shot.faceswap || record;
         } else if (/^final\.mp4$/i.test(file)) {
           shot.final = shot.final || record;
         } else if (/^seg-.*\.mp4$/i.test(file)) {
@@ -1401,7 +1416,7 @@ function sequenceParams(project, shot, aspect, voiceState) {
   return {
     seconds: Math.min(30, Math.max(0.2, (Number(shot.length) || 124) / 24)),
     aspect,
-    resolution: project.resolution || "360P",
+    resolution: project.resolution || "auto",
     ...(voiceState ? { voiceState } : {})
   };
 }
@@ -1873,7 +1888,7 @@ app.post("/api/projects/:id/shots/:sid/segments/:segId/preview", wrap(async (req
       prompt: refs.text,
       seconds: Number(segment.seconds) || 5,
       aspect,
-      resolution: project.resolution || "360P",
+      resolution: project.resolution || "auto",
       prefix: `h3desk/${project.id}/${found.shot.id}/seg-${segment.id}`,
       ...(voiceCast ? { voiceState: voiceCast } : {})
     },
@@ -2181,6 +2196,51 @@ app.post("/api/projects/:id/chapters/:cid/upscale", wrap(async (req, res) => {
     else noVideo += 1;
   }
   res.json({ ok: true, jobs: queued, skipped: chapter.shots.length - queued.length, noVideo });
+}));
+
+/* ---------------- 换脸（tela FaceFix：遮罩重绘脸部 + 羽化贴回） ---------------- */
+
+/** 源片优先级：成品 → 超分 → 预览（换脸吃最高清晰度的那一版） */
+async function queueFaceSwap(project, chapter, shot, body = {}) {
+  const src = shot.final?.rel || shot.upscale?.rel || shot.preview?.rel;
+  const srcAbs = src ? store.mediaAbsPath(project.id, src) : "";
+  if (!srcAbs || !fs.existsSync(srcAbs)) return null;
+  const faceRelRaw = String(body.faceRel || "").trim();
+  // 前端可能直接给 /media/<pid>/... 的 url，这里统一削成项目内相对路径
+  const faceRel = faceRelRaw.replace(/^\/?media\/[^/]+\//, "");
+  const faceAbs = faceRel ? store.mediaAbsPath(project.id, faceRel) : String(body.faceAbs || "");
+  if (!faceAbs || !fs.existsSync(faceAbs)) return { error: "换脸用的脸模图没给或不在项目里" };
+  return jobs.enqueue({
+    project,
+    chapter,
+    shot,
+    kind: "faceswap",
+    engine: "tela",
+    workflowKey: body.workflowKey || "tela-faceswap",
+    label: `${shot.title} · 换脸`,
+    params: {
+      srcRel: src,
+      faceRel: faceRel || "",
+      faceAbs: faceRel ? "" : faceAbs,
+      denoise: body.denoise === undefined ? 0.95 : Number(body.denoise),
+      grow: body.grow === undefined ? 6 : Number(body.grow),
+      feather: body.feather === undefined ? 14 : Number(body.feather)
+    }
+  });
+}
+
+app.post("/api/projects/:id/shots/:sid/faceswap", wrap(async (req, res) => {
+  const project = await store.loadProject(req.params.id);
+  const found = store.findShot(project, req.params.sid);
+  if (!found) throw store.httpError(404, "镜头不存在");
+  const shot = found.shot;
+  if (!shot.final?.rel && !shot.upscale?.rel && !shot.preview?.rel) {
+    throw store.httpError(400, "这个镜头还没有视频，先生成预览或成品");
+  }
+  const job = await queueFaceSwap(project, found.chapter, shot, req.body || {});
+  if (!job) throw store.httpError(404, "视频文件不在了");
+  if (job.error) throw store.httpError(400, job.error);
+  res.json({ ok: true, job });
 }));
 
 /* ---------------- 预览版本 ---------------- */
@@ -2667,6 +2727,84 @@ app.post("/api/gen/image", wrap(async (req, res) => {
     refs
   });
   res.json({ ok: true, image: result, i2i: refs.length > 0 });
+}));
+
+/* 换脸（图像视图）：源可以是图也可以是视频，脸模一张图。
+   - 图：--canvas 图 + 单张遮罩 + --facefix，出 png
+   - 视频：分段 FaceFix 后拼回整片，音轨沿用源片 */
+app.post("/api/gen/faceswap", wrap(async (req, res) => {
+  const body = req.body || {};
+  const src = body.source || body.src;
+  const faceRaw = body.face;
+  const readOne = async (item, role) => {
+    const dataUrl = String(typeof item === "string" ? item : item?.dataUrl || item?.data || "");
+    const match = /^data:(image|video)\/[\w.+-]+;base64,(.+)$/i.exec(dataUrl);
+    if (!match) throw store.httpError(400, `${role}必须是图片或视频的 data URL`);
+    const bytes = Buffer.from(match[2], "base64");
+    if (!bytes.length) throw store.httpError(400, `${role}是空的`);
+    if (bytes.length > 240 * 1024 * 1024) throw store.httpError(400, `${role}超过 240 MB`);
+    const mime = match[1].toLowerCase();
+    const ext = mime === "video" ? "mp4" : /jpe?g$/i.test(dataUrl.slice(0, 40)) ? "jpg" : "png";
+    const name = String((typeof item === "object" && item?.name) || `${role}.${ext}`);
+    return { abs: await tela.stageInput(bytes, name), mime, ext, name };
+  };
+  const source = await readOne(src, "源素材");
+  const face = await readOne(faceRaw, "脸模图");
+  if (face.mime !== "image") throw store.httpError(400, "脸模必须是一张图片");
+  const denoise = Number(body.denoise);
+  const grow = Number(body.grow);
+  const feather = Number(body.feather);
+
+  await fsp.mkdir(gen.OUT_DIR, { recursive: true });
+  const started = Date.now();
+  tela.setExclusive(true);
+  try {
+    // 一张卡只跑一个引擎：serve daemon 先放掉显存，并等它真的退出（预热加载中起 CLI 会静默退出）
+    await tela.killDaemon();
+    const idle = await tela.waitGpuIdle(11000, 180000);
+    if (!idle) throw store.httpError(503, "显卡还没空出来（后台引擎在加载权重），等一会儿再点换脸");
+    if (source.mime === "image") {
+      const id = store.newId("fsimg");
+      const file = `${id}.png`;
+      const abs = path.join(gen.OUT_DIR, file);
+      const result = await tela.faceSwapImage(source.abs, face.abs, abs, { denoise, grow, feather });
+      const size = await probeSize(abs).catch(() => ({ width: 0, height: 0 }));
+      res.json({
+        ok: true,
+        kind: "image",
+        file,
+        url: `/api/gen/file/${encodeURIComponent(file)}`,
+        width: size.width,
+        height: size.height,
+        bytes: result.bytes,
+        seconds: Math.round((Date.now() - started) / 100) / 10
+      });
+      return;
+    }
+    const id = store.newId("fsvid");
+    const file = `${id}.mp4`;
+    const abs = path.join(gen.OUT_DIR, file);
+    const result = await tela.faceSwap(source.abs, face.abs, abs, { denoise, grow, feather });
+    const size = await probeSize(abs).catch(() => ({ width: 0, height: 0 }));
+    const duration = await probeDuration(abs).catch(() => 0);
+    res.json({
+      ok: true,
+      kind: "video",
+      file,
+      url: `/api/gen/file/${encodeURIComponent(file)}`,
+      width: size.width,
+      height: size.height,
+      duration: Math.round(duration * 10) / 10,
+      bytes: result.bytes,
+      seconds: Math.round((Date.now() - started) / 100) / 10
+    });
+  } finally {
+    tela.setExclusive(false);
+    await fsp.rm(source.abs, { force: true }).catch(() => {});
+    await fsp.rm(face.abs, { force: true }).catch(() => {});
+    // 跑完 daemon 是冷的，后台热起来，下一次出图不用再等读权重
+    void tela.ensureServe().catch(() => {});
+  }
 }));
 
 /* 图生视频：图像视图里拿一张图当首帧，直接出一条 3–15 秒的片子（同步等渲染，几分钟内出片） */

@@ -9,6 +9,18 @@ import { IconCamera, IconPlay, IconPlus, IconCopy, IconTrash, IconSpark, IconFil
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "4:3"];
 const SHOOT_FPS = 24;
 
+/**
+ * 出片画布档位：名字就是真实像素量，不再用 360P…1080P 那些名义档位（历史上一直按 0.97 MP 出，纯误导）。
+ * 与 server/tela.mjs 的 RES_PRESETS 一一对应。
+ */
+const RES_OPTIONS = [
+  { key: "draft", label: "草稿 0.46 MP（480p 级）" },
+  { key: "auto", label: "自动（0.97 MP · 720p 级）" },
+  { key: "high", label: "高 1.5 MP" },
+  { key: "2k", label: "2K 2.07 MP" }
+];
+const RES_KEYS = RES_OPTIONS.map((r) => r.key);
+
 /** 「填入模板」用：与 templates/剧本分镜导入模板.txt 同文 */
 const SCRIPT_TEMPLATE = `第1章 雨巷
 
@@ -748,6 +760,12 @@ function Stage({
   const [upBusy, setUpBusy] = useState(false);
   /** 超分引擎：relayvsr 是通用 2×；refvsr 是 TaoMate-RefVSR 的 2 步 2K（参照引导，吃 Ref2VA 基座） */
   const [upEngine, setUpEngine] = useState<"relayvsr" | "refvsr">("relayvsr");
+  /** 换脸：选一张脸模图 + 重绘强度（0.95 是实测能真正换过去的口径，低于 0.8 只会微调） */
+  const [facePick, setFacePick] = useState(false);
+  const [faceQuery, setFaceQuery] = useState("");
+  const [faceTarget, setFaceTarget] = useState("");
+  const [faceDenoise, setFaceDenoise] = useState(0.95);
+  const [faceBusy, setFaceBusy] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const editClips = shot.edit?.clips || [];
   /** 某个版本的总时长（秒），用来限制裁切范围 */
@@ -774,6 +792,9 @@ function Stage({
   );
   const upscaleJob = jobs.find(
     (j) => j.shotId === shot.id && j.kind === "upscale" && (j.status === "running" || j.status === "queued")
+  );
+  const faceswapJob = jobs.find(
+    (j) => j.shotId === shot.id && j.kind === "faceswap" && (j.status === "running" || j.status === "queued")
   );
   // 这个镜头最近一次预览/生产如果失败了，就在镜头上明说失败原因，
   // 不然点完「一键预览」只看到一句「已排队」，任务在后台悄悄挂掉没人知道。
@@ -820,6 +841,24 @@ function Stage({
       toastError(error);
     } finally {
       setUpBusy(false);
+    }
+  };
+
+  const runFaceswap = async () => {
+    if (!faceTarget) {
+      toast("先在弹窗里选一张脸模图（角色卡变体都行）");
+      return;
+    }
+    setFaceBusy(true);
+    try {
+      await api.faceswapShot(project.id, shot.id, { faceRel: faceTarget, denoise: faceDenoise });
+      toast(`已排上换脸（强度 ${faceDenoise}）· 只重绘脸部再贴回，背景与音轨沿用原片`);
+      setFacePick(false);
+      await onRefresh();
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setFaceBusy(false);
     }
   };
 
@@ -935,6 +974,15 @@ function Stage({
   const pickableAssets = stageAssets.filter((a) => a.variants.some((v) => v.url));
   const matQ = matQuery.trim().toLowerCase();
   const shownAssets = matQ ? pickableAssets.filter((a) => a.name.toLowerCase().includes(matQ)) : pickableAssets;
+  /** 换脸弹窗的脸模候选：资产库里每一张有实体文件的图（角色卡变体都在里面） */
+  const faceQ = faceQuery.trim().toLowerCase();
+  const faceChoices = (project.assets || [])
+    .flatMap((a) =>
+      a.variants
+        .filter((v) => v.url && v.file)
+        .map((v) => ({ asset: a, variant: v, rel: `assets/${a.id}/${v.file}` }))
+    )
+    .filter((x) => !faceQ || x.asset.name.toLowerCase().includes(faceQ));
   // 加音弹窗：只有角色能当音色参考，绑了样音的排前面
   const pickableAudios = stageAssets
     .filter((a) => a.type === "character")
@@ -1007,17 +1055,17 @@ function Stage({
           </span>        )}
         <select
           className="select"
-          title="出片画布分辨率（预览、分段重抽都跟着它；越往右越慢）"
-          style={{ width: 78, height: 28, padding: "0 8px" }}
-          value={project.resolution || "360P"}
+          title="出片画布档位：草稿 0.46 MP（896×512，480p 级）/ 自动 0.97 MP（16:9 落 1312×736，720p 级）/ 高 1.5 MP / 2K 2.07 MP。预览、分段重抽都跟着它；越往上越慢，2K 在 14 GB 显存上可能 OOM（草稿档低于 0.6 MP，出成品时会自动 2× 超分）"
+          style={{ width: 150, height: 28, padding: "0 8px" }}
+          value={RES_KEYS.includes(String(project.resolution || "auto")) ? String(project.resolution || "auto") : "auto"}
           onChange={(e) => {
             const next = e.target.value;
-            void onProjectPatch({ resolution: next }).then(() => toast(`分辨率改为 ${next}`));
+            void onProjectPatch({ resolution: next }).then(() => toast(`出片档位改为 ${RES_OPTIONS.find((r) => r.key === next)?.label || next}`));
           }}
         >
-          {["360P", "416P", "480P", "540P", "640P", "720P", "768P", "832P", "928P", "1024P", "1080P"].map((r) => (
-            <option key={r} value={r}>
-              {r}
+          {RES_OPTIONS.map((r) => (
+            <option key={r.key} value={r.key}>
+              {r.label}
             </option>
           ))}
         </select>
@@ -1518,6 +1566,14 @@ function Stage({
           <IconSpark size={13} /> {upscaleJob ? "超分中…" : upEngine === "refvsr" ? "2K 超分" : "2× 超分"}
         </button>
         <button
+          className="btn"
+          onClick={() => setFacePick(true)}
+          disabled={!videoSrc || faceBusy || !!faceswapJob}
+          title="换脸：圈出这一镜里的人脸，按选定的脸模重绘后再羽化贴回；背景、运镜、原音轨都不动（tela FaceFix）"
+        >
+          <IconLayers size={13} /> {faceswapJob ? "换脸中…" : "换脸"}
+        </button>
+        <button
           className="btn ghost"
           onClick={() => {
             const target = shot.final?.rel || shot.upscale?.rel || shot.preview?.rel || "";
@@ -1545,9 +1601,88 @@ function Stage({
             超分 {shot.upscale.width || "?"}×{shot.upscale.height || "?"}
           </a>
         ) : null}
+        {shot.faceswap?.rel ? (
+          <a
+            className="meta-chip mono"
+            href={mediaUrl(project.id, shot.faceswap.rel)}
+            target="_blank"
+            rel="noreferrer"
+            title="打开换脸后的片子（新窗口）· 背景与音轨沿用源片，只重绘了人脸区"
+          >
+            换脸 {shot.faceswap.width || "?"}×{shot.faceswap.height || "?"}
+          </a>
+        ) : null}
         {shot.from3d && <span className="tag accent">3D 场号已存</span>}
         {shot.useEnglish && shot.promptEn ? <span className="tag ok" title="预览/生产投给模型的是英文版">用英文版</span> : null}
       </div>
+
+      {facePick && (
+        <div className="overlay" onClick={() => !faceBusy && setFacePick(false)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>换脸 · 选脸模</h3>
+              <input
+                className="input"
+                style={{ width: 180, height: 28 }}
+                placeholder="搜角色名"
+                value={faceQuery}
+                onChange={(e) => setFaceQuery(e.target.value)}
+              />
+              <div className="spacer" />
+              <button className="btn ghost sm" onClick={() => setFacePick(false)}>
+                关闭
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="dialog-hint">
+                挑一张脸 → 这一镜里的人会换成它：整段先圈出人脸区，再由 tela 按这张脸重绘、羽化贴回。
+                原片的背景、运镜、光影和音轨都不动，眼镜、帽子这类遮挡也会跟着保留。
+              </p>
+              <div className="mat-pick-grid">
+                {faceChoices.map(({ asset, variant, rel }) => (
+                  <button
+                    key={`${asset.id}-${variant.id}`}
+                    className={`mat-pick${faceTarget === rel ? " on" : ""}`}
+                    disabled={faceBusy}
+                    title={`${asset.name}${variant.label ? ` · ${variant.label}` : ""}`}
+                    onClick={() => setFaceTarget(rel)}
+                  >
+                    <span className="mp-img">
+                      <img src={variant.url} alt="" loading="lazy" />
+                    </span>
+                    <span className="mp-name">{asset.name}</span>
+                    <span className="mono">{faceTarget === rel ? "✓ 已选" : variant.label || "变体"}</span>
+                  </button>
+                ))}
+                {!faceChoices.length && <div className="sm-empty">资产库里还没有带图的脸模：先去资产库给角色出一张图。</div>}
+              </div>
+              <div className="row" style={{ gap: 12, marginTop: 14, alignItems: "center" }}>
+                <span className="mono">重绘强度 {faceDenoise.toFixed(2)}</span>
+                <input
+                  type="range"
+                  min={0.6}
+                  max={1}
+                  step={0.05}
+                  value={faceDenoise}
+                  onChange={(e) => setFaceDenoise(Number(e.target.value))}
+                  style={{ flex: 1, maxWidth: 260 }}
+                />
+                <span className="dialog-hint" style={{ margin: 0 }}>
+                  0.95 才真正换得过去；0.8 以下只会轻微改脸，更像修容
+                </span>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button className="btn ghost" disabled={faceBusy} onClick={() => setFacePick(false)}>
+                取消
+              </button>
+              <button className="btn primary" disabled={!faceTarget || faceBusy || !!faceswapJob} onClick={() => void runFaceswap()}>
+                {faceBusy ? "排队中…" : faceswapJob ? "换脸中…" : "开始换脸"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {matPick && (
         <div className="overlay" onClick={() => !matBusy && setMatPick(false)}>

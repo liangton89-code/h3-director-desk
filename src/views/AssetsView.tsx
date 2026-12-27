@@ -1546,9 +1546,10 @@ function AssetInspector({
             <div className="spacer" />
             <span className="label">{sounds.length} 条</span>
           </div>
-          <div className="row">
+          <div className="row" style={{ flexWrap: "wrap", rowGap: 6 }}>
             <input
               className="input"
+              style={{ flex: "1 1 150px", minWidth: 130 }}
               value={sampleText}
               placeholder="输入一句台词做样音"
               onChange={(e) => setSampleText(e.target.value)}
@@ -1558,7 +1559,7 @@ function AssetInspector({
             />
             <select
               className="select"
-              style={{ width: 148, flex: "0 0 auto" }}
+              style={{ flex: "1 1 110px", minWidth: 90 }}
               title={
                 vs?.ok
                   ? `VoiceStudio 服务 ${vs.baseUrl}｜引擎 ${vs.engineName || vs.engine || ""}｜${vs.device || ""}`
@@ -1576,7 +1577,7 @@ function AssetInspector({
             {soundEngine === "voicestudio" && (
               <select
                 className="select"
-                style={{ width: 150, flex: "0 0 auto" }}
+                style={{ flex: "1 1 110px", minWidth: 90 }}
                 title="VoiceStudio 里建好的音色档案；选「引擎默认音」就用它当前的默认嗓音"
                 value={vsVoice}
                 onChange={(e) => setVsVoice(e.target.value)}
@@ -1591,7 +1592,7 @@ function AssetInspector({
             )}
             <select
               className="select"
-              style={{ width: 96, flex: "0 0 auto" }}
+              style={{ flex: "0 0 auto", width: 96 }}
               value={soundCount}
               onChange={(e) => setSoundCount(Number(e.target.value))}
             >

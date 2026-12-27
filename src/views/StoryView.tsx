@@ -479,7 +479,7 @@ export function StoryView({
     }
   };
 
-  // 分步生成：哪一步还空着就点那一步的按钮，服务端只跑到这一步就停
+  // 分步生成：哪一步还空着就点那一步的按钮；除大纲外，点下去会从这一步一直跑到分镜提示词
   const startStage = async (stage: "outline" | "episode" | "review", fromEpisode = 0) => {
     if (busy) return;
     setBusy("auto");
@@ -495,13 +495,32 @@ export function StoryView({
           stage === "outline"
             ? "已开始生成大纲"
             : stage === "episode"
-              ? `已开始写第 ${fromEpisode} 集剧本`
-              : `已开始审核第 ${fromEpisode} 集`
+              ? `已开始写第 ${fromEpisode} 集剧本，接着自动审核、落章、拆分镜出词`
+              : `已开始审核第 ${fromEpisode} 集，接着自动落章、拆分镜出词`
         );
       } else {
         setBusy("");
         if (st.error) toastError(`没启动：${st.error}`);
         else toast(st.message || "这一步已经完成，不用再生成");
+      }
+    } catch (error) {
+      setBusy("");
+      toastError(error);
+    }
+  };
+
+  /** 只补分镜表与逐镜提示词（落章之后用） */
+  const startBoard = async (episodeNo: number) => {
+    if (busy) return;
+    setBusy("auto");
+    try {
+      const st = await api.storyAuto(project.id, { only: "storyboard", fromEpisode: episodeNo, agentKey: "" });
+      setAuto(st);
+      if (st.running) toast(`已开始拆分镜并生成第 ${episodeNo} 集提示词`);
+      else {
+        setBusy("");
+        if (st.error) toastError(`没启动：${st.error}`);
+        else toast(st.message || "这一步不用再生成");
       }
     } catch (error) {
       setBusy("");
@@ -567,7 +586,62 @@ export function StoryView({
       return res.project;
     });
 
-  /* ---------------- 剧本手改 ---------------- */
+  // 「下一步」提示：自动跑完或中途停下后，永远告诉用户现在该点哪一步，
+  // 免得第三步分集剧本写完后就停在那儿、既没自动动作也没有可点的按钮。
+  const nextStep: { label: string; run: () => void } | null = (() => {
+    if (!topic) return null;
+    if (!outline) return { label: "生成分集大纲", run: () => void startStage("outline") };
+    if (!episode) return { label: `写第 ${no} 集剧本`, run: () => void startStage("episode", no) };
+    if (!review) return { label: `审核第 ${no} 集`, run: () => void startStage("review", no) };
+    if (review.needsRevision) return { label: `修正第 ${no} 集问题并复审`, run: () => void startStage("review", no) };
+    const chapter = project.chapters.find((ch) => String(ch.title || "").startsWith(`第${no}集`));
+    if (!chapter) return { label: `把第 ${no} 集落成章节`, run: () => void apply() };
+    const shots = chapter.shots || [];
+    if (!shots.length || shots.some((shot) => !String(shot.prompt || "").trim())) {
+      return { label: `拆分镜并生成第 ${no} 集提示词`, run: () => void startBoard(no) };
+    }
+    return null;
+  })();
+
+  const autoBar = (
+    <>
+      {auto?.running ? (
+        <div className="st-auto" role="status" aria-live="polite">
+          <span className="st-spinner" aria-hidden="true" />
+          <b>{auto.message || "正在自动生成…"}</b>
+          <span className="st-auto__count">
+            {Math.min(auto.done, auto.total)}/{auto.total}
+          </span>
+        </div>
+      ) : null}
+      {auto && !auto.running && auto.error ? (
+        <div className="st-auto st-auto--err" role="alert">
+          <b>自动生成已停止：</b>
+          <span>{auto.error}</span>
+        </div>
+      ) : null}
+      {auto && !auto.running && !auto.error && auto.message && auto.stage === "done" ? (
+        <div className="st-auto" role="status">
+          <b>上一步：</b>
+          <span>{auto.message}</span>
+        </div>
+      ) : null}
+      {!autoRunning && !busy && (nextStep || autoIncomplete) ? (
+        <div className="st-actions" style={{ marginTop: 10 }}>
+          {nextStep ? (
+            <button className="btn sm primary" onClick={nextStep.run}>
+              继续：{nextStep.label}
+            </button>
+          ) : null}
+          {autoIncomplete ? (
+            <button className="btn sm" onClick={() => void startAuto()}>
+              从当前进度全自动跑完
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
 
   const beginEditScript = () => {
     if (!episode) return;
@@ -847,28 +921,7 @@ export function StoryView({
                 ))}
               </div>
 
-              {auto?.running ? (
-                <div className="st-auto" role="status" aria-live="polite">
-                  <span className="st-spinner" aria-hidden="true" />
-                  <b>{auto.message || "正在自动生成…"}</b>
-                  <span className="st-auto__count">
-                    {Math.min(auto.done, auto.total)}/{auto.total}
-                  </span>
-                </div>
-              ) : null}
-              {auto && !auto.running && auto.error ? (
-                <div className="st-auto st-auto--err" role="alert">
-                  <b>自动生成已停止：</b>
-                  <span>{auto.error}</span>
-                </div>
-              ) : null}
-              {autoIncomplete && !busy ? (
-                <div className="st-actions" style={{ marginTop: 10 }}>
-                  <button className="btn sm" onClick={() => void startAuto()}>
-                    自动继续完成后续步骤
-                  </button>
-                </div>
-              ) : null}
+              {autoBar}
 
               {analyzing ? (
                 <div className="st-analysis" role="status" aria-live="polite">
@@ -1021,6 +1074,11 @@ export function StoryView({
                 </div>
               )}
             </div>
+          ) : null}
+
+          {/* 从想法创作没有流程图，进度、报错与「下一步」也照样给出来 */}
+          {!isScript && (auto?.running || auto?.error || auto?.message || nextStep) ? (
+            <div className="st-card">{autoBar}</div>
           ) : null}
 
           {/* ① 选题 */}
@@ -1193,6 +1251,7 @@ export function StoryView({
                   className="btn sm primary"
                   onClick={() => void startStage("episode", no)}
                   disabled={Boolean(busy)}
+                  title="写完本集剧本会接着自动审核、落章、拆分镜出词"
                 >
                   {autoRunning && auto?.stage === "script" && auto?.episode === no ? "写剧本中…" : "写本集剧本"}
                 </button>
@@ -1340,13 +1399,17 @@ export function StoryView({
               <span className="st-card-title">审核</span>
               <span className="st-chip">{review ? (review.needsRevision ? "要改" : "通过") : "还没查"}</span>
               <span style={{ flex: 1 }} />
-              {episode && !review ? (
+              {episode && (!review || review.needsRevision) ? (
                 <button
                   className="btn sm primary"
                   onClick={() => void startStage("review", no)}
                   disabled={Boolean(busy)}
                 >
-                  {autoRunning && auto?.stage === "review" && auto?.episode === no ? "审核中…" : "审核本集"}
+                  {autoRunning && auto?.stage === "review" && auto?.episode === no
+                    ? "审核中…"
+                    : review?.needsRevision
+                      ? "修正并复审"
+                      : "审核本集"}
                 </button>
               ) : null}
             </div>
